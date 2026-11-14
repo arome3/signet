@@ -47,7 +47,7 @@ describe("spend reservations", () => {
     expect(eggs.status === "denied" && eggs.stage).toBe("consent");
     expect(eggs.status === "denied" && eggs.reasons).toContain("daily_limit_exceeded");
     const eggsCheck = s.kitLedger.all.filter((e) => e.type === "mandate_check").at(-1)!;
-    expect(eggsCheck.data).toMatchObject({ decision: "consent", spentToday: USDR(45) + USDR(4.3) }); // held at reservation time
+    expect(eggsCheck.data).toMatchObject({ decision: "consent", spentToday: String(USDR(45) + USDR(4.3)) }); // held at reservation time (ledger data is canonical: bigints as strings)
 
     owner.release(true);
     expect((await champagne).status).toBe("paid");

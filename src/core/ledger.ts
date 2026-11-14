@@ -1,5 +1,5 @@
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
-import { hashOf, type MerkleStep, merkleProof, merkleRoot, sha256Hex } from "./canonical.js";
+import { canonicalJson, hashOf, type MerkleStep, merkleProof, merkleRoot, sha256Hex } from "./canonical.js";
 
 /**
  * Hash-chained, append-only accountability log.
@@ -86,7 +86,9 @@ export class AuditLedger {
       type: e.type,
       actor: e.actor,
       orderId: e.orderId,
-      data: e.data ?? {},
+      // Kept in the canonical form it is hashed in (bigints as decimal strings), so the entry in memory, on
+      // disk and after a reload is the same value; plain JSON.stringify would throw on a bigint.
+      data: JSON.parse(canonicalJson(e.data ?? {})) as Record<string, unknown>,
       dataHash: e.privateRecord === undefined ? undefined : hashOf(e.privateRecord),
       prevHash: this.head,
     };
