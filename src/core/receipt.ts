@@ -91,7 +91,8 @@ export async function verifyReceipt(
     if (e.type !== "delivery") return "entry_not_delivery";
     if (e.orderId !== r.orderId) return "entry_order_mismatch";
     if (e.actor !== r.merchant) return "entry_actor_not_merchant";
-    if (e.data.receiptHash !== rh || e.dataHash !== rh) return "entry_receipt_hash_mismatch";
+    // data.receiptHash is covered by the entry hash; dataHash is the salted private commitment, not the receipt hash.
+    if (e.data.receiptHash !== rh) return "entry_receipt_hash_mismatch";
     return undefined;
   });
 

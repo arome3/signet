@@ -23,7 +23,7 @@ It plugs into any agent through an **MCP server** (`signet_buy`, `signet_audit`,
 
 ```bash
 npm install
-npm test          # 133 tests: mandate engine, ledger, anchors, receipts, order memos, directory, protocol attacks, SDK signing
+npm test          # 140 tests: mandate engine, ledger, anchors, receipts, order memos, directory, protocol attacks, SDK signing
 npm run demo      # 7-scenario shopping demo on a local mock of Concordium
 ```
 
