@@ -12,9 +12,15 @@ import type {
   BadgeVerdict,
   ChainReader,
   DomainVerifier,
+  AtomicStatement,
+  CheckedPresentation,
   OwnerKind,
   PaymentRail,
+  PresentationChecker,
+  PresentationWallet,
+  ProofRequester,
 } from "../core/types.js";
+import { atomicStatements, issuerIndex, readRequest } from "../core/proofs.js";
 
 /**
  * Offline stand-in for Concordium testnet: accounts with ed25519 keys and identity-provider
@@ -32,6 +38,8 @@ interface Account {
   priv: KeyObject;
   ipIdentity: number;
   dob?: string;
+  /** Identity attributes in Concordium form (dob and idDocExpiresAt as YYYYMMDD, legalName, ...). */
+  attributes: Record<string, string>;
   balances: Map<string, bigint>;
 }
 
@@ -60,10 +68,11 @@ export class MockWorld {
     this.facilitator = this.createAccount("human").address;
   }
 
-  createAccount(kind: Exclude<OwnerKind, "unknown">, opts: { dob?: string } = {}): Account {
+  createAccount(kind: Exclude<OwnerKind, "unknown">, opts: { dob?: string; attributes?: Record<string, string> } = {}): Account {
     const { publicKey, privateKey } = generateKeyPairSync("ed25519");
     const address = "mock" + randomHex(20);
-    const acc: Account = { address, pub: publicKey, priv: privateKey, ipIdentity: MOCK_IDP[kind], dob: opts.dob, balances: new Map() };
+    const attributes: Record<string, string> = { idDocExpiresAt: "20991231", ...(opts.dob ? { dob: opts.dob.replaceAll("-", "") } : {}), ...opts.attributes };
+    const acc: Account = { address, pub: publicKey, priv: privateKey, ipIdentity: MOCK_IDP[kind], dob: opts.dob, attributes, balances: new Map() };
     this.accounts.set(address, acc);
     return acc;
   }
@@ -182,6 +191,118 @@ export class MockWorld {
         if (!a || proof.account !== account || !proof.holds) return false;
         const statement = canonicalJson({ kind: p.kind, threshold: p.threshold, challenge, holds: true });
         return edVerify(null, Buffer.from(statement), a.pub, Buffer.from(proof.sig, "hex"));
+      },
+    };
+  }
+
+  // ---- verifiable presentations (stand-in for Verify & Access V1) ---------------------------------
+
+  /** Anchors a request (CCDVRA stand-in) and returns it in VerificationRequestV1.JSON shape. */
+  proofRequester(sender: string): ProofRequester {
+    return {
+      create: async (spec) => {
+        const body = {
+          type: "ConcordiumVerificationRequestV1",
+          context: {
+            type: "ConcordiumContextInformationV1",
+            given: [
+              { label: "Nonce", context: randomHex(32) },
+              { label: "ConnectionID", context: randomHex(8) },
+              { label: "ResourceID", context: spec.resourceId },
+              { label: "ContextString", context: spec.contextString },
+            ],
+            requested: [{ label: "BlockHash" }],
+          },
+          subjectClaims: [{ type: "identity", source: ["accountCredential"], statements: atomicStatements(spec.statements), issuers: spec.issuers.map((i) => `did:ccd:mock:idp:${i}`) }],
+        };
+        const txHash = randomHex(32);
+        this.dataRegistrations.push({ txHash, sender, data: Buffer.from(canonicalJson({ type: "CCDVRA", hash: hashOf(body), public: spec.info ?? {} })).toString("hex"), ts: new Date().toISOString() });
+        return { ...body, transactionRef: txHash };
+      },
+    };
+  }
+
+  /** What a wallet can prove from this account's identity, or undefined if a statement does not hold. */
+  private proveStatements(a: Account, stmts: AtomicStatement[]): AtomicStatement[] | undefined {
+    const out: AtomicStatement[] = [];
+    for (const st of stmts) {
+      const v = a.attributes[st.attributeTag];
+      if (v === undefined) return undefined;
+      if (st.type === "RevealAttribute") out.push({ type: "AttributeValue", attributeTag: st.attributeTag, attributeValue: v });
+      else if (st.type === "AttributeInRange") {
+        if (!(v >= st.lower && v < st.upper)) return undefined;
+        out.push(st);
+      } else if (st.type === "AttributeInSet" || st.type === "AttributeNotInSet") {
+        if (st.set.includes(v) !== (st.type === "AttributeInSet")) return undefined;
+        out.push(st);
+      } else if (st.type === "AttributeValue") {
+        if (v !== st.attributeValue) return undefined;
+        out.push(st);
+      } else return undefined;
+    }
+    return out;
+  }
+
+  /**
+   * The person's wallet holding `address`. `answer` decides per request (true = approve); a request it
+   * cannot prove (wrong issuer, attribute missing or out of range) is declined like a real wallet would.
+   */
+  wallet(address: string, answer: boolean | ((request: unknown, display: { title: string; text: string }) => boolean) = true): PresentationWallet & { shown: { title: string; text: string }[] } {
+    const a = this.mustAccount(address);
+    const shown: { title: string; text: string }[] = [];
+    return {
+      shown,
+      present: async (request, display) => {
+        shown.push(display);
+        if (!(typeof answer === "function" ? answer(request, display) : answer)) return undefined;
+        const v = readRequest(request);
+        if (!v) return undefined;
+        const credentials = [];
+        for (const c of v.claims) {
+          if (!c.issuers.map(issuerIndex).includes(a.ipIdentity)) return undefined;
+          const statements = this.proveStatements(a, c.statements);
+          if (!statements) return undefined;
+          credentials.push({ account: address, issuer: a.ipIdentity, statements });
+        }
+        const { transactionRef: _t, ...body } = request as Record<string, unknown>;
+        const signed = { requestHash: hashOf(body), credentials };
+        return { type: "MockPresentationV1", ...signed, sig: edSign(null, Buffer.from(canonicalJson(signed)), a.priv).toString("hex") };
+      },
+    };
+  }
+
+  /**
+   * Checks like VerificationAuditRecordV1.createChecked: request anchored, presentation for this exact
+   * request, signed by each credential's account, statements as requested and true for that identity
+   * (the ZK soundness stand-in). With `auditSender`, anchors a CCDVAA stand-in.
+   */
+  presentationChecker(auditSender?: string): PresentationChecker {
+    return {
+      check: async (request, presentation, info): Promise<CheckedPresentation> => {
+        const fail = (error: string): CheckedPresentation => ({ ok: false, error, subjects: [] });
+        const v = readRequest(request);
+        if (!v || !v.anchorTx) return fail("bad request");
+        const { transactionRef: _t, ...body } = request as Record<string, unknown>;
+        const anchor = this.dataRegistrations.find((d) => d.txHash === v.anchorTx);
+        if (!anchor || JSON.parse(Buffer.from(anchor.data, "hex").toString("utf8")).hash !== hashOf(body)) return fail("request anchor not found");
+        const p = presentation as { type?: string; requestHash?: string; credentials?: { account: string; issuer: number; statements: AtomicStatement[] }[]; sig?: string };
+        if (p?.type !== "MockPresentationV1" || p.requestHash !== hashOf(body) || !Array.isArray(p.credentials) || p.credentials.length !== v.claims.length) return fail("presentation does not match request");
+        for (let i = 0; i < v.claims.length; i++) {
+          const c = p.credentials[i];
+          const acc = this.accounts.get(c?.account);
+          if (!acc || acc.ipIdentity !== c.issuer || !v.claims[i].issuers.map(issuerIndex).includes(c.issuer)) return fail("credential issuer not accepted");
+          const truth = this.proveStatements(acc, v.claims[i].statements);
+          if (!truth || canonicalJson(truth) !== canonicalJson(c.statements)) return fail("statements not proven");
+        }
+        const signed = { requestHash: p.requestHash, credentials: p.credentials };
+        const signers = new Set(p.credentials.map((c) => c.account));
+        for (const s of signers) if (!edVerify(null, Buffer.from(canonicalJson(signed)), this.mustAccount(s).pub, Buffer.from(String(p.sig), "hex"))) return fail("bad signature");
+        let auditAnchorTx: string | undefined;
+        if (auditSender) {
+          auditAnchorTx = randomHex(32);
+          this.dataRegistrations.push({ txHash: auditAnchorTx, sender: auditSender, data: Buffer.from(canonicalJson({ type: "CCDVAA", hash: hashOf({ request, presentation }), public: info ?? {} })).toString("hex"), ts: new Date().toISOString() });
+        }
+        return { ok: true, subjects: p.credentials.map((c) => ({ account: c.account, issuer: c.issuer, statements: c.statements })), auditAnchorTx };
       },
     };
   }

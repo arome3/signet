@@ -1,6 +1,8 @@
 import { AuditLedger } from "./core/ledger.js";
 import { loadSignedMandate } from "./core/mandate-file.js";
-import { TerminalConsent } from "./core/consent.js";
+import { TerminalConsent, WalletConsent } from "./core/consent.js";
+import { WalletAttributeProver, type CompanyProof } from "./core/proofs.js";
+import { BrowserWalletPage } from "./owner/wallet-page.js";
 import type { ConsentProvider } from "./core/types.js";
 import { SignetBuyer } from "./buyer/agent.js";
 import { createMerchantApp, type CatalogItem } from "./seller/merchant.js";
@@ -9,9 +11,9 @@ import { ConcordiumAnchorSink } from "./concordium/anchor.js";
 import { ConcordiumChainReader } from "./concordium/chain.js";
 import { DnsDomainVerifier } from "./concordium/domain.js";
 import type { SignedDirectory } from "./core/directory.js";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { grpcClient, loadConfig, loadWalletExport } from "./concordium/config.js";
-import { ConcordiumAttributeVerifier, createAgeRequest } from "./concordium/identity.js";
+import { ConcordiumPresentationChecker, ConcordiumProofRequester } from "./concordium/proofs.js";
 import { ConcordiumRail } from "./concordium/rail.js";
 import { ConcordiumRegistry } from "./concordium/registry.js";
 
@@ -38,6 +40,11 @@ function loadDirectory() {
   return { listings, operator: need("DIRECTORY_OPERATOR"), domains: new DnsDomainVerifier(), allowLoopbackEndpoints: process.env.SIGNET_ALLOW_LOOPBACK_ENDPOINTS === "1" };
 }
 
+const indices = (v: string | undefined, dflt: number[]) => (v ? v.split(",").filter(Boolean).map(Number) : dflt);
+
+/** Global FinReg Testnet issues company identities on testnet (IdP 4). */
+export const businessIssuers = () => indices(process.env.BUSINESS_IDP_INDICES, [4]);
+
 export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string } = {}) {
   const cfg = loadConfig();
   const grpc = grpcClient(cfg);
@@ -50,20 +57,27 @@ export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string
   // Without it, orders that need approval are refused by merchants (fail closed) until ID App approval lands.
   const owner = process.env.OWNER_WALLET_FILE ? loadWalletExport(process.env.OWNER_WALLET_FILE) : undefined;
   const ledger = new AuditLedger(opts.ledgerFile ?? process.env.AGENT_LEDGER_FILE ?? "out/agent-ledger.jsonl");
+  // The owner answers approvals and age requests in their Concordium Browser Wallet, on a local page.
+  const ownerPage = new BrowserWalletPage({ port: Number(process.env.OWNER_PAGE_PORT ?? 4031) });
+  const ownerIssuers = indices(process.env.OWNER_IDPS, [0, 1, 2, 3, 4, 5]);
+  const walletConsent = new WalletConsent(new ConcordiumProofRequester(cfg, grpc, sponsor ?? agent), ownerPage, { issuers: ownerIssuers });
+  const consent = opts.consent ?? (process.env.OWNER_APPROVAL === "wallet" ? walletConsent : new TerminalConsent(owner ? new ConcordiumAccountProver(owner) : undefined));
   const buyer = new SignetBuyer({
     badge,
     mandate,
     prover: new ConcordiumAccountProver(agent),
-    // Live age proofs need the agent's identity commitment input (Agent IDP). Until then, merchants
-    // that sell age-restricted goods will refuse, which is the safe default.
+    // Verify & Pay: the merchant's order-bound age request goes to the owner's wallet (after the agent
+    // checked it asks for the age range only); the proof is about the mandate owner's account.
+    attributes: new WalletAttributeProver(ownerPage, mandate.mandate.owner),
     rail: new ConcordiumRail(cfg, { payer: agent }),
     registry: new ConcordiumRegistry(cfg, grpc),
     verifier: new ConcordiumAccountVerifier(grpc),
-    consent: opts.consent ?? new TerminalConsent(owner ? new ConcordiumAccountProver(owner) : undefined),
+    consent,
     ledger,
     directory: loadDirectory(),
+    proofs: { checker: new ConcordiumPresentationChecker(cfg, grpc), businessIssuers: businessIssuers(), requireCompanyProof: process.env.SIGNET_REQUIRE_COMPANY_PROOF === "1" },
   });
-  return { cfg, grpc, buyer, ledger, badge, anchorSink: new ConcordiumAnchorSink(cfg, grpc, agent, sponsor), chain: new ConcordiumChainReader(cfg, grpc), registry: new ConcordiumRegistry(cfg, grpc), verifier: new ConcordiumAccountVerifier(grpc) };
+  return { cfg, grpc, buyer, ledger, badge, ownerPage, anchorSink: new ConcordiumAnchorSink(cfg, grpc, agent, sponsor), chain: new ConcordiumChainReader(cfg, grpc), registry: new ConcordiumRegistry(cfg, grpc), verifier: new ConcordiumAccountVerifier(grpc) };
 }
 
 export function liveMerchant(catalog: CatalogItem[], opts: { ledgerFile?: string } = {}) {
@@ -73,7 +87,9 @@ export function liveMerchant(catalog: CatalogItem[], opts: { ledgerFile?: string
   const facilitator = process.env.FACILITATOR_WALLET_FILE ? loadWalletExport(process.env.FACILITATOR_WALLET_FILE) : merchant;
   const badge = need("MERCHANT_BADGE");
   const ledger = new AuditLedger(opts.ledgerFile ?? process.env.MERCHANT_LEDGER_FILE ?? "out/merchant-ledger.jsonl");
-  const issuers = (process.env.AGE_PROOF_IDPS ?? "0,1,2,3").split(",").map(Number);
+  const ageIssuers = indices(process.env.AGE_PROOF_IDPS, [0, 1, 2, 3, 4, 5]);
+  const companyFile = process.env.COMPANY_PROOF_FILE ?? "out/company-proof.json";
+  const companyProof = existsSync(companyFile) ? (JSON.parse(readFileSync(companyFile, "utf8")) as CompanyProof) : undefined;
   const app = createMerchantApp({
     name: process.env.MERCHANT_NAME ?? "FreshMart",
     domain: process.env.MERCHANT_DOMAIN,
@@ -85,9 +101,10 @@ export function liveMerchant(catalog: CatalogItem[], opts: { ledgerFile?: string
     rail: new ConcordiumRail(cfg, { facilitator }),
     registry: new ConcordiumRegistry(cfg, grpc),
     verifier: new ConcordiumAccountVerifier(grpc),
-    attributes: new ConcordiumAttributeVerifier(cfg, grpc, merchant),
     stateFile: process.env.MERCHANT_STATE_FILE ?? "out/merchant-state.json",
-    makeAgeRequest: (threshold) => createAgeRequest(cfg, grpc, merchant, threshold, process.env.MERCHANT_DOMAIN ?? "freshmart.example", issuers),
+    // Age requests (CCDVRA) and checks with audit anchors (CCDVAA), paid by the merchant.
+    proofs: { requester: new ConcordiumProofRequester(cfg, grpc, merchant), checker: new ConcordiumPresentationChecker(cfg, grpc, merchant), ageIssuers },
+    companyProof,
     ledger,
   });
   return { cfg, app, ledger, badge, anchorSink: new ConcordiumAnchorSink(cfg, grpc, merchant) };

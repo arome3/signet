@@ -5,7 +5,9 @@
 A Verified-by-Concordium badge proves a verified human or business stands behind an agent. It does *not* prove the agent has permission to spend. Signet adds that missing piece:
 
 - **Mandates.** The owner signs spending limits for the agent: per payment, per day, a hard cap, blocked categories, and "verified businesses only". The mandate's hash is published in the agent's CIS-8004 metadata, so counterparties can see the agent's declared limits.
-- **Human consent.** Anything outside the mandate goes to the owner as a Concordium ID App consent request. The request and the approval are both anchored on-chain (CCDVRA / CCDVAA), so the approval can't be disputed later.
+- **Human consent.** Anything outside the mandate goes to the owner, who approves in their own Concordium wallet. The request is anchored on-chain (CCDVRA) with the hash of exactly that approval as its context and the order as its resource. The wallet answers with a zero-knowledge proof from the owner's account credential. The merchant checks that proof on chain, checks that it comes from the mandate owner, and anchors the check (CCDVAA).
+- **Verify & Pay.** For age-restricted goods, the merchant's age request is bound to the order and is checked together with the payment. The agent refuses to pass a request to its owner's wallet if it asks for more than the age range.
+- **Proven merchants.** A merchant proves its legal name and country from its company identity (Global FinReg). With `SIGNET_REQUIRE_COMPANY_PROOF=1`, "business" means a proven company, not just an account from a business identity provider.
 - **Verified counterparties, both ways.**
   - The buyer checks the merchant's badge, the Agent Card hash and the business identity.
   - The merchant checks the buyer's badge and whether the account is an agent account.
@@ -23,7 +25,7 @@ It plugs into any agent through an **MCP server** (`signet_buy`, `signet_audit`,
 
 ```bash
 npm install
-npm test          # 140 tests: mandate engine, ledger, anchors, receipts, order memos, directory, protocol attacks, SDK signing
+npm test          # 157 tests: mandate engine, ledger, anchors, receipts, order memos, directory, wallet proofs, protocol attacks, SDK signing
 npm run demo      # 7-scenario shopping demo on a local mock of Concordium
 ```
 
@@ -81,7 +83,8 @@ src/core        mandate engine + signatures, hash-chained ledger, anchors, chall
 src/buyer       SignetBuyer: verify merchant -> mandate -> consent -> prove -> pay -> log
 src/seller      Express merchant: gate unverified agents, quote over x402, ZK age check, verify+settle
 src/concordium  live adapters: Agent Registry MCP + gRPC, @x402/concordium rail, RegisterData anchors,
-                Verify & Access age requests, ID App consent
+                Verify & Access approvals, age and company proofs (Browser Wallet)
+src/owner       owner approval page: hands anchored proof requests to the Concordium Browser Wallet
 src/mock        offline Concordium stand-in used by tests and the demo
 src/mcp         MCP server for any agent framework
 scripts         mandate:sign, directory:build (testnet setup)

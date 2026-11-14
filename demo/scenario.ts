@@ -1,13 +1,14 @@
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { AutoConsent } from "../src/core/consent.js";
+import { AutoConsent, WalletConsent } from "../src/core/consent.js";
+import { companySpec, WalletAttributeProver, type CompanyProof } from "../src/core/proofs.js";
 import { AuditLedger } from "../src/core/ledger.js";
 import { mandateHash, parseMandate, signMandate, type Mandate } from "../src/core/mandate.js";
 import type { ConsentProvider, ConsentRequest } from "../src/core/types.js";
 import { SignetBuyer, type PurchaseOutcome } from "../src/buyer/agent.js";
 import { buildDirectory, signListing } from "../src/core/directory.js";
 import { catalogListing, createMerchantApp, type CatalogItem } from "../src/seller/merchant.js";
-import { MockWorld } from "../src/mock/world.js";
+import { MOCK_IDP, MockWorld } from "../src/mock/world.js";
 
 export const USDR = (n: number) => BigInt(Math.round(n * 1_000_000));
 
@@ -60,6 +61,11 @@ export async function buildMockScenario(
     approvalTimeoutMs?: number;
     /** Persist FreshMart's order state here (enables restartShop to keep it). */
     shopStateFile?: string;
+    /**
+     * The live design: Ada approves and proves her age in her own wallet (verifiable presentations
+     * checked against the chain), FreshMart proves its legal name, and Kit requires that company proof.
+     */
+    walletProofs?: boolean;
   } = {},
 ) {
   const world = new MockWorld();
@@ -71,7 +77,7 @@ export async function buildMockScenario(
   const kitBadge = world.registerAgent(ada.address, { agentWallet: kitAccount.address });
   world.mint(kitAccount.address, "USDR", USDR(150));
 
-  const shop = world.createAccount("business");
+  const shop = world.createAccount("business", { attributes: { legalName: "FreshMart Groceries Ltd", legalCountry: "NG" } });
   const shopBadge = world.registerAgent(shop.address);
 
   const fake = world.createAccount("business");
@@ -83,6 +89,15 @@ export async function buildMockScenario(
   world.mint(teen.address, "USDR", USDR(50));
 
   const merchantLedger = new AuditLedger();
+  const wp = opts.walletProofs;
+  const adaWallet = world.wallet(ada.address);
+  // FreshMart answers its own company request once, from its business account, and serves the proof.
+  let companyProof: CompanyProof | undefined;
+  if (wp) {
+    const request = await world.proofRequester(shop.address).create(companySpec(shopBadge, "freshmart.example", [MOCK_IDP.business]));
+    companyProof = { v: 1, badge: shopBadge, request, presentation: await world.wallet(shop.address).present(request, { title: "Prove your company", text: "legalName, legalCountry" }) };
+  }
+  const shopProofs = wp ? { requester: world.proofRequester(shop.address), checker: world.presentationChecker(shop.address), ageIssuers: [MOCK_IDP.human, MOCK_IDP.agent] } : undefined;
   const makeShop = () =>
     createMerchantApp({
       name: "FreshMart",
@@ -98,6 +113,8 @@ export async function buildMockScenario(
       attributes: world.attributeVerifier(),
       ledger: merchantLedger,
       stateFile: opts.shopStateFile,
+      proofs: shopProofs,
+      companyProof,
     });
   const fakeApp = createMerchantApp({
     name: "FreshMart",
@@ -141,12 +158,13 @@ export async function buildMockScenario(
     badge: kitBadge,
     mandate: signedMandate,
     prover: world.prover(kitAccount.address),
-    attributes: world.attributeProver(kitAccount.address),
+    attributes: wp ? new WalletAttributeProver(adaWallet, ada.address) : world.attributeProver(kitAccount.address),
     rail: world.rail(kitAccount.address),
     registry: world.registry(),
     verifier: world.verifier(),
-    // Simulated Ada: approves and signs with her key, so FreshMart can check the approval itself.
-    consent: opts.consent ?? new AutoConsent(opts.approve ?? true, world.prover(ada.address)),
+    // Simulated Ada: approves and signs with her key (or, with walletProofs, in her wallet), so FreshMart can check the approval itself.
+    consent: opts.consent ?? (wp ? new WalletConsent(world.proofRequester(kitAccount.address), adaWallet, { issuers: [MOCK_IDP.human] }) : new AutoConsent(opts.approve ?? true, world.prover(ada.address))),
+    proofs: wp ? { checker: world.presentationChecker(), businessIssuers: [MOCK_IDP.business], requireCompanyProof: true } : undefined,
     ledger: kitLedger,
     directory: directoryCfg,
     approvalTimeoutMs: opts.approvalTimeoutMs,
@@ -159,7 +177,7 @@ export async function buildMockScenario(
     badge: teenBadge,
     mandate: await signMandate(teenMandate, world.prover(teen.address)),
     prover: world.prover(teen.address),
-    attributes: world.attributeProver(teen.address),
+    attributes: wp ? new WalletAttributeProver(world.wallet(teen.address), teen.address) : world.attributeProver(teen.address),
     rail: world.rail(teen.address),
     registry: world.registry(),
     verifier: world.verifier(),
@@ -186,7 +204,7 @@ export async function buildMockScenario(
     shopSrv = await listen(makeShop(), port);
   };
 
-  return { world, ada, kitAccount, kitBadge, kit, kitLedger, signedMandate, directory, directoryCfg, refusedListings, operator, fake, fakeBadge, shop, shopBadge, shopUrl: shopSrv.url, fakeUrl: fakeSrv.url, merchantLedger, teenAgent, teenBadge, close, restartShop };
+  return { world, ada, adaWallet, companyProof, kitAccount, kitBadge, kit, kitLedger, signedMandate, directory, directoryCfg, refusedListings, operator, fake, fakeBadge, shop, shopBadge, shopUrl: shopSrv.url, fakeUrl: fakeSrv.url, merchantLedger, teenAgent, teenBadge, close, restartShop };
 }
 
 export type Scenario = Awaited<ReturnType<typeof buildMockScenario>>;

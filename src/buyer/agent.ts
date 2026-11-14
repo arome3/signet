@@ -10,6 +10,7 @@ import type { AuditLedger } from "../core/ledger.js";
 import { H, type MandateHeader, type Receipt, type ReceiptProof, type SignetOffer } from "../core/protocol.js";
 import { receiptBody } from "../core/receipt.js";
 import { verifySigned } from "../core/signing.js";
+import { checkAgeRequest, checkCompanyProof, type CompanyProof, type CompanyVerdict } from "../core/proofs.js";
 import type {
   AccountProver,
   AccountVerifier,
@@ -21,6 +22,7 @@ import type {
   ConsentResult,
   DomainVerifier,
   PaymentRail,
+  PresentationChecker,
 } from "../core/types.js";
 
 export interface BuyerConfig {
@@ -44,6 +46,13 @@ export interface BuyerConfig {
     /** Mock and local development only. */
     allowLoopbackEndpoints?: boolean;
   };
+  /**
+   * Concordium verifiable presentations. With it, the agent checks each merchant's company proof
+   * (legalName and legalCountry from a business identity provider) and records the legal name.
+   * `requireCompanyProof`: a merchant counts as a business only with a valid company proof, not just
+   * because its account came from a business IdP.
+   */
+  proofs?: { checker: PresentationChecker; businessIssuers: number[]; requireCompanyProof?: boolean };
   /** How long to wait for the owner's answer before treating it as "no". Default 10 minutes. */
   approvalTimeoutMs?: number;
   fetch?: typeof fetch;
@@ -110,6 +119,11 @@ export class SignetBuyer {
     }
   }
 
+  private async companyOf(merchantUrl: string, merchant: BadgeVerdict): Promise<CompanyVerdict> {
+    const p = this.cfg.proofs!;
+    return checkCompanyProof(await fetchCompanyProof(this.f, merchantUrl), { badge: merchant.badge, accounts: [merchant.owner, merchant.agentWallet], businessIssuers: p.businessIssuers }, p.checker);
+  }
+
   private async purchaseNow(merchantUrl: string, items: { sku: string; qty: number }[], hold: Hold): Promise<PurchaseOutcome> {
     const { badge, ledger } = this.cfg;
     const nonce = randomHex(16);
@@ -170,13 +184,29 @@ export class SignetBuyer {
     );
     merchantIssues.push(...listed.issues);
     if (listed.listing) merchantIssues.push(...checkPrices(offer.order, listed.listing, items));
+    // Verify & Pay: the age request goes to our owner's wallet, so it must be for this order and ask
+    // for the age range only. A merchant fishing for name, nationality or more is refused here.
+    if (offer.requires.ageOver && offer.requires.ageRequest) merchantIssues.push(...checkAgeRequest(offer.requires.ageRequest, offer.orderHash, offer.requires.ageOver));
+    const company = this.cfg.proofs ? await this.companyOf(merchantUrl, merchant) : undefined;
+    const business = merchant.ownerKind === "business" && (company?.ok || !this.cfg.proofs?.requireCompanyProof);
     const merchantOk = merchant.verified && merchantIssues.length === 0;
-    ledger.append({ type: "counterparty_check", actor: badge, orderId, data: { ...summarizeVerdict(merchant, merchantOk, merchantIssues), brand: listed.listing?.brand, domain: listed.listing?.domain } });
+    ledger.append({
+      type: "counterparty_check",
+      actor: badge,
+      orderId,
+      data: {
+        ...summarizeVerdict(merchant, merchantOk, merchantIssues),
+        brand: listed.listing?.brand,
+        domain: listed.listing?.domain,
+        ...(company ? { company: { ok: company.ok, legalName: company.legalName, legalCountry: company.legalCountry, issuer: company.issuer, issues: company.issues } } : {}),
+        business,
+      },
+    });
 
     // 3. Mandate, against settled spend plus everything held by purchases in progress; reserve.
     const amount = BigInt(req.amount);
     const intent = {
-      merchant: { badge: merchant.badge, verified: merchantOk, business: merchant.ownerKind === "business" },
+      merchant: { badge: merchant.badge, verified: merchantOk, business },
       asset: req.asset,
       amount,
       categories: offer.order.categories,
@@ -232,7 +262,12 @@ export class SignetBuyer {
     const attest: AttributeProof[] = [];
     if (offer.requires.ageOver) {
       if (!this.cfg.attributes) return { status: "denied", stage: "seller", reasons: ["age_proof_required_but_no_prover"], evaluation };
-      attest.push(await this.cfg.attributes.prove("age_over", offer.requires.ageOver, offer.challenge.nonce, offer.requires.ageRequest));
+      try {
+        attest.push(await this.cfg.attributes.prove("age_over", offer.requires.ageOver, offer.challenge.nonce, offer.requires.ageRequest));
+      } catch (e) {
+        ledger.append({ type: "payment_rejected", actor: badge, orderId, data: { reasons: ["age_proof_not_given"], error: String((e as Error).message).slice(0, 120) } });
+        return { status: "denied", stage: "seller", reasons: ["age_proof_not_given"], evaluation };
+      }
     }
     const payment = await this.cfg.rail.createPayment(req);
     ledger.append({ type: "payment_signed", actor: badge, orderId, data: { amount: req.amount, asset: req.asset, payTo: req.payTo, network: req.network } });
@@ -315,6 +350,19 @@ export const DEFAULT_APPROVAL_TIMEOUT_MS = 10 * 60_000;
 export async function fetchReceiptProof(merchantUrl: string, orderId: string, f: typeof fetch = fetch): Promise<ReceiptProof | undefined> {
   const r = await f(new URL(`/receipts/${encodeURIComponent(orderId)}`, merchantUrl));
   return r.status === 200 ? ((await r.json()) as ReceiptProof) : undefined;
+}
+
+/** Fetches and checks the merchant's company proof; any failure is a "not proven" verdict, never an exception. */
+async function fetchCompanyProof(f: typeof fetch, merchantUrl: string): Promise<CompanyProof | undefined> {
+  try {
+    const r = await f(new URL("/.well-known/signet-company", merchantUrl));
+    if (r.status !== 200) return undefined;
+    const text = await r.text();
+    if (text.length > 256 * 1024) return undefined;
+    return JSON.parse(text) as CompanyProof;
+  } catch {
+    return undefined;
+  }
 }
 
 export function summarizeVerdict(v: BadgeVerdict, ok: boolean, issues: string[]) {

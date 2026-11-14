@@ -12,9 +12,10 @@ const say = (s = "") => console.log(s);
 say(`${c.bold}Signet demo: a shopping agent that can prove who answers for it${c.reset}`);
 say(`${c.dim}Mode: offline mock of Concordium (registry, identity, PLT, sponsored tx, RegisterData).${c.reset}\n`);
 
-const s = await buildMockScenario();
+// The live design, offline: Ada approves and proves her age in her wallet, FreshMart proves its company.
+const s = await buildMockScenario({ walletProofs: true });
 say(`Owner Ada (human identity)     ${c.dim}${s.ada.address}${c.reset}`);
-say(`Agent "Kit" badge              ${s.kitBadge}  ${c.dim}(agent-IDP account, owner revealed only date of birth)${c.reset}`);
+say(`Agent "Kit" badge              ${s.kitBadge}  ${c.dim}(owned by Ada; she approves and proves her age in her own wallet)${c.reset}`);
 say(`Merchant FreshMart badge       ${s.shopBadge}  ${c.dim}(business identity)${c.reset}`);
 say(`Directory                      ${s.directory.directory.listings.map((l) => `${l.listing.brand} (${l.listing.domain})`).join(", ")} listed${s.refusedListings.map((r) => `; impostor "${r.brand}" refused: ${r.reasons.join(", ")}`).join("")}`);
 say(`Mandate ${c.dim}${s.kit.mandateHash.slice(0, 16)}${c.reset}: up to 20 USDR per payment, 50 USDR per day, never tobacco, verified businesses only\n`);
@@ -29,7 +30,7 @@ for (const [i, step] of STEPS.entries()) {
   pass += ok ? 1 : 0;
   say(`${c.bold}${i + 1}. ${step.title}${c.reset}`);
   if (o.status === "paid") {
-    const consent = o.consent ? `${c.yellow}owner consent: approved${c.reset}  ` : "";
+    const consent = o.consent ? `${c.yellow}owner approved${o.consent.method === "concordium-wallet" ? " in her wallet (proof checked on chain)" : ""}${c.reset}  ` : "";
     say(`   ${c.green}PAID${c.reset} ${formatAmount(o.receipt.paid, 6, o.receipt.asset)}  ${consent}${c.dim}tx ${o.receipt.txHash.slice(0, 16)}  mandate: ${o.evaluation.reasons.join(", ")}${c.reset}`);
   } else if (o.status === "denied") {
     say(`   ${c.red}REFUSED${c.reset} at ${o.stage}: ${o.reasons.join(", ")}`);

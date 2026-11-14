@@ -5,13 +5,14 @@ import { hashOf, randomHex } from "../core/canonical.js";
 import { orderMemo } from "../core/memo.js";
 import { type BadgeProof, type Challenge, checkBadgeProof, decodeHeader, newChallenge, proveBadge } from "../core/challenge.js";
 import { checkApproval } from "../core/consent.js";
+import { ageSpec, checkAgePresentation, type CompanyProof } from "../core/proofs.js";
 import type { Listing } from "../core/directory.js";
 import type { AuditLedger } from "../core/ledger.js";
 import { checkSignedMandate, checkSpend, evaluateMandate, type MandateEvaluation } from "../core/mandate.js";
 import { H, type MandateHeader, type Order, type OrderLine, type Receipt, type SignetOffer } from "../core/protocol.js";
 import { buildReceiptProof, signReceipt } from "../core/receipt.js";
 import { MerchantStore } from "./store.js";
-import type { AccountProver, AccountVerifier, AgentRegistry, AttributeProof, AttributeVerifier, ConsentResult, PaymentRail } from "../core/types.js";
+import type { AccountProver, AccountVerifier, AgentRegistry, AttributeProof, AttributeVerifier, ConsentResult, PaymentRail, PresentationChecker, ProofRequester } from "../core/types.js";
 
 export interface CatalogItem {
   sku: string;
@@ -55,7 +56,8 @@ export interface SellerConfig {
   rail: PaymentRail;
   registry: AgentRegistry;
   verifier: AccountVerifier;
-  attributes: AttributeVerifier;
+  /** Simulated attribute proofs (offline mock). Live merchants use `proofs` instead. */
+  attributes?: AttributeVerifier;
   ledger: AuditLedger;
   policy?: Partial<SellerPolicy>;
   /**
@@ -63,8 +65,14 @@ export interface SellerConfig {
    * out/merchant-state.json). Without it, state is in memory and a restart forgets paid orders.
    */
   stateFile?: string;
-  /** Live mode: create and anchor a Verify & Access request for "owner is at least N". */
-  makeAgeRequest?: (threshold: number, orderHash: string) => Promise<unknown>;
+  /**
+   * Concordium verifiable presentations: age requests bound to each order (Verify & Pay), checked
+   * against the chain; owner approvals given in the owner's wallet. Without it, wallet approvals are
+   * refused (fail closed) and age checks fall back to `attributes`.
+   */
+  proofs?: { requester: ProofRequester; checker: PresentationChecker; ageIssuers: number[] };
+  /** The merchant's own company proof (legalName, legalCountry from a business IdP), served to buyers. */
+  companyProof?: CompanyProof;
 }
 
 /**
@@ -84,6 +92,11 @@ export function createMerchantApp(cfg: SellerConfig) {
     cfg.ledger.append({ type: "payment_rejected", actor, orderId, data: { reasons, by: cfg.badge } });
     res.status(status).json({ error: "signet_rejected", reasons });
   };
+
+  app.get("/.well-known/signet-company", (_req, res) => {
+    if (!cfg.companyProof) return res.status(404).json({ error: "no_company_proof" });
+    res.json(cfg.companyProof);
+  });
 
   app.get("/.well-known/signet", (_req, res) => {
     res.json({ merchant: cfg.name, badge: cfg.badge, asset: cfg.asset, network: cfg.rail.network, catalog: cfg.catalog.map((c) => ({ ...c, unitPrice: c.unitPrice.toString() })) });
@@ -145,7 +158,7 @@ export function createMerchantApp(cfg: SellerConfig) {
     const challenge = newChallenge(cfg.badge, orderHash, { session });
     const merchantProof: BadgeProof = await proveBadge(cfg.badge, cfg.prover, newChallenge(buyerBadge, orderHash, { session, nonce: buyerNonce, ttlSeconds: 300 }));
     const requirements = await cfg.rail.requirements({ payTo: cfg.payTo, asset: cfg.asset, amount: total, memo: orderMemo(orderHash) });
-    const ageRequest = ageOver && cfg.makeAgeRequest ? await cfg.makeAgeRequest(ageOver, orderHash) : undefined;
+    const ageRequest = ageOver && cfg.proofs ? await cfg.proofs.requester.create(ageSpec(ageOver, orderHash, cfg.proofs.ageIssuers)) : undefined;
     pending.set(order.id, { state: "quoted", order, orderHash, session, challenge, requirements, buyerBadge, ageOver, ageRequest });
     store.save();
 
@@ -209,6 +222,7 @@ export function createMerchantApp(cfg: SellerConfig) {
     // mandate check still cannot get paid outside the owner's limits.
     const mandateHeader = decodeHeader<MandateHeader>(req.header(H.mandate));
     let mandateCheck: { hash?: string; evaluation?: MandateEvaluation } = {};
+    let approvalAuditTx: string | undefined;
     if (!mandateHeader) issues.push("mandate_missing");
     else {
       const m = await checkSignedMandate(mandateHeader.mandate, { agent: p.buyerBadge, owner: verdict.owner, publishedHash: verdict.mandateHash }, cfg.verifier);
@@ -240,17 +254,27 @@ export function createMerchantApp(cfg: SellerConfig) {
               consent,
               { owner: m.mandate.owner, agent: p.buyerBadge, orderHash: p.orderHash, merchant: cfg.badge, amount: p.requirements.amount, asset: p.requirements.asset },
               cfg.verifier,
+              cfg.proofs?.checker,
             );
-            issues.push(...approval);
+            issues.push(...approval.issues);
+            approvalAuditTx = approval.auditAnchorTx;
           }
         }
       }
     }
 
-    // Age-restricted goods: zero-knowledge proof about the accountable owner.
+    // Age-restricted goods: zero-knowledge proof about the accountable owner (mandate owner) or the
+    // agent's own account (Agent IDP), bound to this order. Verify & Pay: checked with the payment.
+    let ageCheck: { subject?: string; auditAnchorTx?: string } | undefined;
     if (p.ageOver) {
       const a = attest.find((x) => x.kind === "age_over" && x.threshold >= p.ageOver!);
-      const ok = a ? await cfg.attributes.verify(proof.account, a, p.challenge.nonce, p.ageRequest) : false;
+      let ok = false;
+      if (a && p.ageRequest && cfg.proofs) {
+        const r = await checkAgePresentation(p.ageRequest, a.proof, { threshold: p.ageOver, orderHash: p.orderHash, accounts: [verdict.owner, proof.account] }, cfg.proofs.checker);
+        ok = r.ok;
+        ageCheck = { subject: r.subject, auditAnchorTx: r.auditAnchorTx };
+        if (!r.ok) issues.push(...r.issues);
+      } else if (a && !p.ageRequest && cfg.attributes) ok = await cfg.attributes.verify(proof.account, a, p.challenge.nonce);
       if (!ok) issues.push(`age_over_${p.ageOver}_not_proven`);
     }
 
@@ -272,7 +296,8 @@ export function createMerchantApp(cfg: SellerConfig) {
         mandateDecision: mandateCheck.evaluation?.decision,
         mandateReasons: mandateCheck.evaluation?.reasons,
         spentBefore: mandateCheck.evaluation?.spentToday,
-        consent: consent ? { method: consent.method, textHash: consent.textHash, auditAnchorTx: consent.auditAnchorTx } : undefined,
+        consent: consent ? { method: consent.method, textHash: consent.textHash, requestAnchorTx: consent.requestAnchorTx, auditAnchorTx: approvalAuditTx ?? consent.auditAnchorTx } : undefined,
+        age: ageCheck,
       },
     });
 

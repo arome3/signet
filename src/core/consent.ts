@@ -2,7 +2,8 @@ import { createInterface } from "node:readline/promises";
 import { sha256Hex } from "./canonical.js";
 import { formatAmount } from "./mandate.js";
 import { signAs, verifySigned } from "./signing.js";
-import type { AccountProver, AccountVerifier, ConsentProvider, ConsentRequest, ConsentResult } from "./types.js";
+import { approvalContext, checkWalletApproval, orderResource, readRequest } from "./proofs.js";
+import type { AccountProver, AccountVerifier, ConsentProvider, ConsentRequest, ConsentResult, PresentationChecker, PresentationWallet, ProofRequester, ProofStatement } from "./types.js";
 
 /** The exact sentence the owner approves. Its hash is what the audit trail commits to. */
 export function consentText(r: ConsentRequest, decimals = 6): string {
@@ -53,15 +54,58 @@ export class TerminalConsent implements ConsentProvider {
   }
 }
 
-/** Merchant side: is this a verifiable owner approval of exactly this order? */
+/**
+ * The owner approves in their own Concordium wallet (Browser Wallet or ID App), not by handing the
+ * agent a key. The agent anchors a request (CCDVRA) whose context string is the hash of exactly this
+ * approval and whose resource is the order; the owner's wallet shows it and answers with a zero-knowledge
+ * presentation from the owner's account credential (by default: "my ID document is valid", nothing
+ * revealed). The merchant checks that presentation against the chain and the mandate owner.
+ */
+export class WalletConsent implements ConsentProvider {
+  constructor(
+    private readonly requester: ProofRequester,
+    private readonly wallet: PresentationWallet,
+    private readonly opts: { issuers: number[]; statements?: ProofStatement[] },
+  ) {}
+
+  async request(r: ConsentRequest): Promise<ConsentResult> {
+    const text = consentText(r);
+    const textHash = sha256Hex(text);
+    const request = await this.requester.create({
+      resourceId: orderResource(r.orderHash),
+      contextString: approvalContext({ ...r, merchant: r.merchantBadge, textHash }),
+      issuers: this.opts.issuers,
+      statements: this.opts.statements ?? [{ type: "valid_id" }],
+      info: { app: "signet", kind: "approval", order: r.orderHash, textHash },
+    });
+    const requestAnchorTx = readRequest(request)?.anchorTx;
+    const presentation = await this.wallet.present(request, { title: "Approve a payment by your agent", text });
+    if (!presentation) return { approved: false, method: "concordium-wallet", textHash, requestAnchorTx };
+    return { approved: true, method: "concordium-wallet", textHash, requestAnchorTx, wallet: { request, presentation } };
+  }
+}
+
+/**
+ * Merchant side: is this a verifiable owner approval of exactly this order? Either a signature by the
+ * owner's account, or a wallet presentation from the owner's account credential (needs `checker`;
+ * without one a wallet approval is refused: fail closed).
+ */
 export async function checkApproval(
   c: ConsentResult | undefined,
   expected: { owner: string; agent: string; orderHash: string; merchant: string; amount: string; asset: string },
   verifier: AccountVerifier,
-): Promise<string[]> {
-  if (!c) return ["approval_required"];
-  if (c.approved !== true) return ["approval_not_given"];
-  if (!c.ownerSignature) return ["approval_unverifiable"];
-  const ok = await verifySigned(verifier, c.ownerSignature, "signet-approval", approvalPayload({ ...expected, textHash: c.textHash }), [expected.owner]);
-  return ok ? [] : ["approval_bad_signature"];
+  checker?: PresentationChecker,
+): Promise<{ issues: string[]; auditAnchorTx?: string }> {
+  if (!c) return { issues: ["approval_required"] };
+  if (c.approved !== true) return { issues: ["approval_not_given"] };
+  if (typeof c.textHash !== "string") return { issues: ["approval_unverifiable"] };
+  if (c.ownerSignature) {
+    const ok = await verifySigned(verifier, c.ownerSignature, "signet-approval", approvalPayload({ ...expected, textHash: c.textHash }), [expected.owner]);
+    return { issues: ok ? [] : ["approval_bad_signature"] };
+  }
+  if (c.wallet && checker) {
+    const r = await checkWalletApproval(c.wallet, { ...expected, textHash: c.textHash }, checker);
+    return { issues: r.issues, auditAnchorTx: r.auditAnchorTx };
+  }
+  return { issues: ["approval_unverifiable"] };
 }
