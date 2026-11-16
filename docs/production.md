@@ -1,0 +1,144 @@
+# Signet: path to production
+
+What it takes to run Signet on Concordium mainnet, in front of real owners, agents and merchants.
+
+**Status (16 Nov 2026):**
+- Every check in Signet is built and tested against a mock of Concordium.
+- On testnet so far: the agent and merchant badges, the merchant's company identity (Global FinReg), the
+  published mandate, and three payments with their order in the transfer memo. All three receipts verify
+  against the chain.
+
+## 1. Most of mainnet is a configuration switch
+
+Signet reads the network from configuration (`src/concordium/config.ts`). Setting `SIGNET_NETWORK=mainnet`
+changes four things:
+- the gRPC endpoint;
+- the x402 network id;
+- the trusted Agent Registry: `<10082,0>` on mainnet, `<12802,0>` on testnet. Badges from any other contract
+  are refused;
+- the explorer links.
+
+Nothing in the protocol depends on testnet.
+
+| Component | Testnet today | Mainnet |
+|---|---|---|
+| Badges (CIS-8004 Agent Registry) | Agent token 1060 and merchant token 1182, Agent Cards pinned | Same flow on `<10082,0>`. The owner registers and owns the agent's badge |
+| Mandate as a CIS-4 credential (the Stop button) | Built on Concordium's template module, no custom contract | Same module. Each owner deploys their own registry |
+| Payments (x402 `exact`, sponsored) | CCD, with an order memo | A stablecoin PLT. Allow-list and deny-list rules are checked before signing |
+| Owner approval and age proofs (Verify & Access) | Browser Wallet, proofs checked and anchored on chain | Same, with mainnet identities |
+| Merchant company proof | Global FinReg Testnet | A mainnet identity provider that issues company identities |
+| Anchors (RegisterData) | Ledger roots and log checkpoints | Same |
+| Public verifier | Runs in the browser over gRPC-web | Same page, pointed at mainnet |
+
+## 2. What has to change before real users
+
+1. **Keys out of files.**
+   - *Today:* testnet keys are wallet exports on disk.
+   - *Agent's key:* goes into a key store with signing-only access (a cloud KMS or the host's secure
+     enclave). It also signs requests as the credential holder.
+   - *Merchant's sponsor and signing keys:* become secrets of the merchant service.
+   - *Owner's keys:* stay in the owner's wallet. Signet never needs them; the owner signs mandates and
+     approvals there.
+   - *Rotation:* key rotation and a documented response to a leaked key are part of launch. A leaked agent
+     key is contained by the existing Stop button (revoke the credential) and the agent account's small balance.
+
+2. **A real stablecoin.**
+   - Payments move from CCD to a mainnet PLT stablecoin. The token id is configuration.
+   - Signet already reads the token's rules (allow list, deny list, pause) and refuses a transfer that would
+     fail on chain.
+   - The owner keeps most funds in their own account and tops the agent up to its daily limit
+     (`npm run allowance`).
+
+3. **Protocol-level locks replace the allowance account.**
+   - *Timing:* Concordium's roadmap puts simple locks in January 2027 and locks with daily allowances in
+     March 2027. Both are PLT-only.
+   - *What the lock does:* the mandate's fields map one to one onto a lock: approved merchants become
+     recipients, the asset becomes the token, the limit becomes the amount, and the mandate's end becomes the
+     expiry. The owner creates, funds and can release the lock; the agent holds only the right to send. That
+     moves the hard cap from "the agent's balance" to the protocol itself.
+   - *Until then:* the cap is the agent's balance, so all three checks (agent, merchant, chain) stay in place.
+
+4. **Hosting.**
+   - *Merchant:* runs its own x402 facilitator and sponsor; nobody hosts one for Concordium. The plan is a
+     Cloudflare Worker with a Durable Object for the ledger and order state.
+   - *Public verifier:* a static site.
+   - *Agent:* runs where the owner runs it, through the MCP server (`npm run mcp`) or the Claude Agent SDK.
+
+5. **Independent witnesses.**
+   - A witness only helps if someone other than the merchant runs it. The witness server follows C2SP
+     `tlog-witness`, so any operator of that protocol can cosign Signet checkpoints.
+   - Launch needs at least one witness that is not the merchant, for example another merchant, an industry
+     body or a public C2SP witness network.
+
+6. **Owner and merchant consoles.**
+   - *Owner:* set limits, approve, press Stop, read the evidence pack.
+   - *Merchant:* see orders, deliveries, complaints and rulings.
+   - Today these are command-line scripts.
+
+7. **Operations.**
+   - Monitoring for failed settlements, unwitnessed checkpoints, and credentials that change state.
+   - Retries for gRPC errors; the testnet runs saw one transient connection reset.
+   - Alerts when the merchant's sponsor balance runs low.
+
+## 3. Rollout
+
+| Phase | Scope | Exit criteria |
+|---|---|---|
+| 0. Testnet (now to 9 Dec 2026) | Every check run live once: wallet approval, Stop, spend proof, witness, refund, signed offers | Each flow has an explorer link and a verified receipt |
+| 1. Mainnet pilot | One merchant, a handful of owners, small daily limits, Signet team as witness *and* one outside witness | A month of payments with no unexplained refusals, every receipt verifiable |
+| 2. Open merchants | Merchant module published, onboarding through a badge, DNS record and company proof | A second, unrelated merchant settling orders |
+| 3. Locks | Simple locks compiled from the mandate (Jan 2027), daily allowances (Mar 2027) | The allowance account retired |
+
+## 4. Accountability and regulation
+
+- **A lawful route from an agent back to a person.**
+  - Each agent badge is owned by the owner's account, and that account's identity was issued by a Concordium
+    identity provider.
+  - Merchants see only what the owner chose to prove (for example "over 18"). Under a court order, the
+    identity provider and the anonymity revokers can reveal who the owner is, through Concordium's
+    identity-disclosure process.
+  - Signet adds the link from each payment back to that badge: the receipt carries the agent's badge, the
+    mandate hash and the order hash, and the transfer memo carries the order hash.
+- **Record keeping (EU AI Act, Articles 12, 19 and 26).**
+  - Each order has an evidence pack: who authorised what, each decision with its reason, what moved, and how
+    to verify it. Packs are kept for at least six months.
+  - Most shopping agents are not high-risk systems under the Act, so this is voluntary today. It is ready if
+    an owner's use becomes high-risk; the obligations for high-risk uses listed in Annex III apply from
+    2 December 2027.
+- **Personal data stays off chain.**
+  - Ledgers commit to private records with a salted hash.
+  - Deleting a record and its salt erases it (the GDPR right to erasure) without breaking the hash chain or
+    the anchors.
+  - No personal data is written on chain.
+- **Signet never holds funds.**
+  - Money goes from the owner's account to the agent's account, then straight to the merchant.
+  - Refunds go from the merchant back to the agent.
+  - Signet's code only signs, checks and records.
+
+## 5. Costs
+
+- **Transaction fees.** The merchant sponsors the fees for its own payments, so owners and agents hold no CCD
+  for fees. The merchant also pays for its anchors and refunds.
+- **Hosting.** A Worker and a Durable Object per merchant, a static verifier, and a witness.
+- **Owners.** Pay for their CIS-4 registry once (deploying the template module instance) and for the
+  transactions that register or revoke a mandate.
+
+## 6. Risks and dependencies
+
+| Risk | Mitigation |
+|---|---|
+| Locks arrive later than January 2027 | The balance-as-cap design already works. Locks tighten it but are not required |
+| Few identity providers issue company identities on mainnet | Merchants can still prove a badge, a domain and a signed directory. The company proof is an extra check, not a required one, until such providers exist |
+| Browser Wallet support for custom CIS-4 credentials | Signet reads credential status from chain itself and does not depend on the wallet showing it |
+| A witness that is not independent | Agents can require more than one witness signature (`WITNESS_VKEYS`) |
+| An LLM agent is manipulated | No defence depends on the model: the agent's tools cannot name a payee or an amount, and the merchant and the chain re-check everything (`npm run demo:attacks`) |
+
+## 7. Explorer links (testnet)
+
+- Live payments, each with a `signet:<orderHash>` memo:
+  - https://ccdexplorer.io/testnet/transaction/55f657bf8be9993a713480532fd914340e849c4474d7334edc453d135735e539
+  - https://ccdexplorer.io/testnet/transaction/11ef56646bc7f9ca0d04b52ca5a09be279a345e6ad0605b7d49812e33223b182
+  - https://ccdexplorer.io/testnet/transaction/7cf74514ef4975908f71b6203dc1b436a10366d946334b8d2e3bbc11cb2d6ae1
+- The ledger anchor (RegisterData) that all three receipts prove inclusion in:
+  - https://ccdexplorer.io/testnet/transaction/eb4954e6d39bed886c0082f3a4dad368d0a12d39dab2f01220ffa0155e5793c9
+- Agent Registry: testnet contract `<12802,0>`, agent badge token 1060, merchant badge token 1182.

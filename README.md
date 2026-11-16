@@ -103,7 +103,7 @@ src/owner       owner approval page for the Browser Wallet
 src/mock        offline Concordium stand-in (registry, CIS-4, PLT, sponsored tx, nonces, RegisterData)
 scripts         testnet setup, credential, allowance, ap2, evidence, company proof, agent
 demo            offline scenarios, attack scene, testnet runner
-docs            threat model, standards mapping (interop.md)
+docs            threat model, standards mapping (interop.md), path to production (production.md)
 ```
 
 Status (16 Nov 2026): everything above is built and tested offline against the mock chain. On testnet so
