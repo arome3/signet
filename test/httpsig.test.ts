@@ -109,3 +109,19 @@ describe("merchant requires the signed request when the mandate has a credential
     }
   });
 });
+
+describe("Web Bot Auth and Visa TAP signatures side by side", () => {
+  it("both verify from the merged headers, each under its own label and tag", async () => {
+    const { mergeSignatureHeaders, TAP_PAYER_TAG } = await import("../src/core/httpsig.js");
+    const k = generateHolderKey();
+    const now = 1_763_290_000;
+    const req: HttpRequestView = { method: "POST", authority: "freshmart.arnen.ai", path: "/orders/o1/pay", headers: { "payment-signature": "eyJwYXk" } };
+    const opts = { agentUrl: "https://signet.arnen.ai/agents/Kit", cover: ["payment-signature"], created: now };
+    const h = mergeSignatureHeaders(signRequest(req, k.privateKey, k.publicKey, { ...opts, nonce: "a" }), signRequest(req, k.privateKey, k.publicKey, { ...opts, nonce: "b", label: "sig2", tag: TAP_PAYER_TAG, ttlSeconds: 480 }));
+    const signed = { ...req, headers: { ...req.headers, ...h } };
+    expect(h["signature-agent"]).toBe('sig1="https://signet.arnen.ai/agents/Kit", sig2="https://signet.arnen.ai/agents/Kit"');
+    expect(verifyRequest(signed, { pubHex: k.publicKey, now })).toEqual([]);
+    expect(verifyRequest(signed, { pubHex: k.publicKey, now, label: "sig2", tag: TAP_PAYER_TAG })).toEqual([]);
+    expect(verifyRequest(signed, { pubHex: k.publicKey, now, label: "sig2" })).toEqual(["request_signature_tag"]);
+  });
+});

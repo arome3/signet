@@ -59,6 +59,9 @@ for (const id of paidOrders) {
   else say(`   ${c.red}receipt ${id} failed: ${v?.issues.join(", ") ?? "no proof"}${c.reset}`);
 }
 const cp = s.shopLog?.latest;
+await s.kit.publishLog();
+const kcp = s.kitLog?.latest;
+say(`   Kit log:          checkpoint size ${kcp?.checkpoint.size}, ${kcp?.witnessed ? "cosigned by witness " + s.witness?.name : "UNWITNESSED"}`);
 say(`   FreshMart log:    checkpoint size ${cp?.checkpoint.size}, ${cp?.witnessed ? "cosigned by witness " + s.witness?.name : "UNWITNESSED"}, anchored in tx ${cp?.anchorTx?.slice(0, 16)}; Kit checked consistency before every payment`);
 say(`   Receipts:         ${verified}/${paidOrders.length} verified (merchant signature, log entry, Merkle path to anchored root, anchor and payment on chain)`);
 say(`   Kit spent today:  ${formatAmount(s.kit.spentToday(), 6, "USDR")} of 150 USDR balance`);

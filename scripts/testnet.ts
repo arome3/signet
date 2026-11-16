@@ -11,6 +11,7 @@
  *   npm run testnet -- card agent                  after registering: rebuild the card with its tokenAddress (host it at the same URL)
  *   npm run testnet -- pin agent|merchant          verify the re-hosted card, then pin its hash on-chain with setAgentURI
  *   npm run testnet -- publish-mandate             set the agent badge's `signet.mandate` metadata to the signed mandate's hash
+ *   npm run testnet -- retire agent --permanently  CIS-8004 revoke of the badge: the permanent Stop (cannot be undone)
  *
  * Who controls each badge: the OWNER registers the agent's badge and is its CIS-2 owner, so only the owner
  * can change `signet.mandate` (merchants require the mandate's owner to be the badge owner); the agent's
@@ -19,7 +20,7 @@
  */
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { AccountAddress, BlockHash, CcdAmount, ContractAddress, Energy, Parameter, ReceiveName, ReturnValue, TransactionExpiry, TransactionHash } from "@concordium/web-sdk";
+import { AccountAddress, BlockHash, CcdAmount, ContractAddress, ContractName, Energy, EntrypointName, InitName, Parameter, ReceiveName, ReturnValue, serializeUpdateContractParameters, TransactionExpiry, TransactionHash } from "@concordium/web-sdk";
 import { Transaction } from "@concordium/web-sdk/transactions";
 import { serializeAccountSignature } from "../src/concordium/account.js";
 import { agentTokenIdParam, parseWalletNonce, setAgentWalletMessage } from "../src/concordium/agent-wallet.js";
@@ -315,6 +316,26 @@ async function check() {
   console.log(`${process.env.SIGNET_ALLOW_LOOPBACK_ENDPOINTS === "1" ? "ok  " : "--  "} local mode (SIGNET_ALLOW_LOOPBACK_ENDPOINTS=1), asset ${cfg.asset}`);
 }
 
+/**
+ * The permanent Stop: CIS-8004 `revoke` on the agent's badge (owner only). The registry has no un-revoke,
+ * so this needs `--permanently`; the reversible Stop is `npm run credential -- revoke`.
+ */
+async function retire(r: Role, flag?: string) {
+  if (flag !== "--permanently") throw new Error(`revoking a badge cannot be undone; run: npm run testnet -- retire ${r} --permanently`);
+  const s = state(r);
+  if (s.tokenId === undefined) throw new Error(`no ${r} badge registered`);
+  const acc = controller(r);
+  const info = await grpc.getInstanceInfo(ContractAddress.create(cfg.registryContract.index, cfg.registryContract.subindex));
+  const schema = await grpc.getEmbeddedSchema(info.sourceModule);
+  if (!schema) throw new Error("registry module has no embedded schema");
+  const name = InitName.toString(info.name).replace(/^init_/, "");
+  const tokenHex = agentTokenIdParam(BigInt(s.tokenId)).subarray(1).toString("hex");
+  const param = serializeUpdateContractParameters(ContractName.fromString(name), EntrypointName.fromString("revoke"), { token_id: tokenHex, reason: { Some: ["owner retired the agent"] } }, schema.buffer);
+  const tx = await sendUpdate(acc, { contract_address: cfg.registryContract, receive_name: `${name}.revoke`, parameter_hex: Parameter.toHexString(param), suggested_energy: 10000 });
+  save(r, { ...s, revoked: true, revokeTx: tx });
+  console.log(`${r} badge ${s.badge} revoked: every merchant now refuses it (status_Revoked).`);
+}
+
 const [cmd, a, b] = process.argv.slice(2);
 try {
   if (cmd === "check") await check();
@@ -323,7 +344,8 @@ try {
   else if (cmd === "pin") await pin(role(a));
   else if (cmd === "wallet") await (role(a) === "agent" ? setWallet() : Promise.reject(new Error("only the agent's badge needs an agentWallet")));
   else if (cmd === "publish-mandate") await publishMandate();
-  else console.log("usage: npm run testnet -- check | card <agent|merchant> [url] | register <agent|merchant> | wallet agent | pin <agent|merchant> | publish-mandate");
+  else if (cmd === "retire") await retire(role(a), b);
+  else console.log("usage: npm run testnet -- check | card <agent|merchant> [url] | register <agent|merchant> | wallet agent | pin <agent|merchant> | publish-mandate | retire <agent|merchant> --permanently");
 } catch (e) {
   console.error(`error: ${(e as Error).message}`);
   process.exit(1);

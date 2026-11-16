@@ -151,3 +151,18 @@ describe("buyer checks the merchant's witnessed log before paying (mock chain)",
     }
   });
 });
+
+describe("the agent's own log is witnessed too", () => {
+  it("publishes a cosigned checkpoint of Kit's ledger after a payment", async () => {
+    const { buildMockScenario } = await import("../demo/scenario.js");
+    const s = await buildMockScenario({ witness: true });
+    try {
+      expect((await s.kit.purchase(s.shopUrl, [{ sku: "bread", qty: 1 }])).status).toBe("paid");
+      await s.kit.publishLog();
+      expect(s.kitLog!.latest).toMatchObject({ witnessed: true });
+      expect(s.kitLog!.latest!.checkpoint.size).toBe(s.kitLedger.all.length);
+    } finally {
+      s.close();
+    }
+  });
+});

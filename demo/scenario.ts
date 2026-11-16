@@ -122,7 +122,12 @@ export async function buildMockScenario(
   const arbiter = world.createAccount("human");
   const witnessKey = generateHolderKey();
   const shopLog = opts.witness ? new LogPublisher("freshmart.example/signet-log", generateHolderKey().privateKey, merchantLedger) : undefined;
-  const witness = shopLog ? new Witness("witness.signet.example", witnessKey.privateKey, new Map([[shopLog.origin, shopLog.vkey]])) : undefined;
+  const kitLedger = new AuditLedger();
+  const kitLog = opts.witness ? new LogPublisher("signet.example/agents/kit", generateHolderKey().privateKey, kitLedger) : undefined;
+  const witness =
+    shopLog && kitLog
+      ? new Witness("witness.signet.example", witnessKey.privateKey, new Map([[shopLog.origin, shopLog.vkey], [kitLog.origin, kitLog.vkey]]))
+      : undefined;
   const makeShop = () =>
     createMerchantApp({
       name: "FreshMart",
@@ -216,7 +221,6 @@ export async function buildMockScenario(
   );
   const directoryCfg = { listings: directory, operator: operator.address, domains, allowLoopbackEndpoints: true };
 
-  const kitLedger = new AuditLedger();
   // Ada signs Kit's mandate with her own account and publishes its hash on Kit's badge.
   let mandate = adaMandate(kitBadge, ada.address);
   if (opts.spendProof) mandate = parseMandate({ ...mandate, spendFrom: { nonce: world.nextNonce(kitAccount.address).toString(), height: world.height.toString() } });
@@ -255,6 +259,7 @@ export async function buildMockScenario(
     credential: credential ? { reader: world.credentialReader(), holderPrivateKey: credential.holder.privateKey } : undefined,
     spendReader: world.spendReader(),
     logs: witness ? { witnessVkeys: [witness.vkey], requireWitness: true } : undefined,
+    log: kitLog && witness ? { publisher: kitLog, witness: (b) => witness.addCheckpoint(b) } : undefined,
   });
   kitLedger.append({ type: "mandate_published", actor: kitBadge, data: { mandate: kit.mandateHash, owner: ada.address, asset: mandate.asset, perPaymentLimit: mandate.perPaymentLimit, dailyLimit: mandate.dailyLimit } });
 
@@ -305,7 +310,7 @@ export async function buildMockScenario(
     world.restoreCredential(ada.address, credential.registry, credential.holder.publicKey);
   };
 
-  return { world, ada, arbiter, credential, stopKit, restoreKit, witness, shopLog, adaWallet, companyProof, kitAccount, kitBadge, kit, kitLedger, signedMandate, directory, directoryCfg, refusedListings, operator, fake, fakeBadge, shop, shopBadge, shopUrl: shopSrv.url, fakeUrl: fakeSrv.url, extra, merchantLedger, teenAgent, teenBadge, close, restartShop };
+  return { world, ada, arbiter, credential, stopKit, restoreKit, witness, shopLog, kitLog, adaWallet, companyProof, kitAccount, kitBadge, kit, kitLedger, signedMandate, directory, directoryCfg, refusedListings, operator, fake, fakeBadge, shop, shopBadge, shopUrl: shopSrv.url, fakeUrl: fakeSrv.url, extra, merchantLedger, teenAgent, teenBadge, close, restartShop };
 }
 
 export type Scenario = Awaited<ReturnType<typeof buildMockScenario>>;

@@ -11,8 +11,9 @@ import { H, type MandateHeader, type Order, type Receipt, type ReceiptProof, typ
 import { receiptBody } from "../core/receipt.js";
 import { verifySigned } from "../core/signing.js";
 import type { SpendChainReader, SpendFrom, SpendProof } from "../core/spendproof.js";
-import { signRequest } from "../core/httpsig.js";
-import { checkLogView, type LogView } from "../core/witness.js";
+import { mergeSignatureHeaders, signRequest, TAP_PAYER_TAG } from "../core/httpsig.js";
+import { checkLogView, type LogPublisher, type LogView, type WitnessResponse } from "../core/witness.js";
+import type { AnchorSink } from "../core/anchor.js";
 import { complaintHash, deliveryShortfall, type ClearingRecord, type Complaint } from "../core/clearing.js";
 import { parseCheckpointBody, parseNote } from "../core/tlog.js";
 import { checkMandateCredential, holderPublicKey, proveHolder, type CredentialRegistryReader } from "../core/credential.js";
@@ -75,6 +76,8 @@ export interface BuyerConfig {
    * saw from that merchant. A rewritten history is refused as log_split_view.
    */
   logs?: { witnessVkeys: string[]; requireWitness?: boolean };
+  /** This agent's own log: C2SP checkpoints of its ledger, cosigned by a witness after each payment. */
+  log?: { publisher: LogPublisher; witness?: (body: string) => Promise<WitnessResponse>; anchor?: AnchorSink };
   /** Where this agent's HTTP message signature key directory is published (Signature-Agent). */
   agentUrl?: string;
   /** How long to wait for the owner's answer before treating it as "no". Default 10 minutes. */
@@ -175,6 +178,15 @@ export class SignetBuyer {
   }
 
   private readonly logViews = new Map<string, LogView>();
+  private logChain: Promise<unknown> = Promise.resolve();
+
+  /** Publishes a witnessed checkpoint of this agent's ledger (serialized; never blocks or fails a purchase). */
+  publishLog(): Promise<unknown> {
+    const l = this.cfg.log;
+    if (!l) return Promise.resolve();
+    this.logChain = this.logChain.then(() => l.publisher.publish(l.witness, l.anchor)).catch(() => undefined);
+    return this.logChain;
+  }
   private readonly paidOrders = new Map<string, { merchantUrl: string; order: Order; orderHash: string; merchantBadge: string; merchantAccounts: (string | undefined)[] }>();
 
   /**
@@ -427,13 +439,15 @@ export class SignetBuyer {
         const payUrl = new URL(`/orders/${orderId}/pay`, merchantUrl);
         const paymentHeader = encodePaymentSignatureHeader(payment);
         // RFC 9421 / Web Bot Auth: sign the request (covering the x402 payment) with the credential's holder key.
+        // sig1: Web Bot Auth (what Signet merchants check); sig2: Visa TAP's payment tag, same key.
+        const sigReq = { method: "POST", authority: payUrl.host, path: payUrl.pathname, headers: { "payment-signature": paymentHeader } };
+        const agentUrl = this.cfg.agentUrl ?? `https://signet.arnen.ai/agents/${badge}`;
         const httpSig =
           this.mandate.credential && holderKey
-            ? signRequest({ method: "POST", authority: payUrl.host, path: payUrl.pathname, headers: { "payment-signature": paymentHeader } }, holderKey, this.mandate.credential.holderKey, {
-                agentUrl: this.cfg.agentUrl ?? `https://signet.arnen.ai/agents/${badge}`,
-                cover: ["payment-signature"],
-                nonce: randomHex(16),
-              })
+            ? mergeSignatureHeaders(
+                signRequest(sigReq, holderKey, this.mandate.credential.holderKey, { agentUrl, cover: ["payment-signature"], nonce: randomHex(16) }),
+                signRequest(sigReq, holderKey, this.mandate.credential.holderKey, { agentUrl, cover: ["payment-signature"], nonce: randomHex(16), label: "sig2", tag: TAP_PAYER_TAG, ttlSeconds: 480 }),
+              )
             : {};
         let payRes: Response;
         try {
@@ -473,6 +487,7 @@ export class SignetBuyer {
         if (receipt.txHash !== settle.transaction) receiptIssues.push("tx_mismatch");
         if (receipt.buyer !== badge || receipt.payer !== this.cfg.prover.account) receiptIssues.push("buyer_mismatch");
         ledger.append({ type: "delivery", actor: badge, orderId, data: { receiptHash: hashOf(receipt), receiptOk: receiptIssues.length === 0, receiptIssues }, privateRecord: receipt });
+        void this.publishLog();
         this.paidOrders.set(orderId, { merchantUrl, order: offer.order, orderHash: offer.orderHash, merchantBadge: merchant.badge, merchantAccounts: [merchant.owner, merchant.agentWallet] });
         return { kind: "done", outcome: { status: "paid", receipt, evaluation: now, consent } };
       });

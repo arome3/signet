@@ -9,9 +9,11 @@ import { edPrivateKey, edPublicKey } from "./credential.js";
  * resolved from chain (the active mandate credential), not from a URL the request names.
  */
 export const WBA_TAG = "web-bot-auth";
+/** Visa Trusted Agent Protocol tag for payment requests (TAP's sample code; browsing uses agent-browser-auth). */
+export const TAP_PAYER_TAG = "agent-payer-auth";
 /** Visa TAP's sample code uses an 8-minute window; Signet uses it as the maximum. */
 export const MAX_WINDOW_S = 8 * 60;
-const LABEL = "sig1";
+const DEFAULT_LABEL = "sig1";
 
 export interface HttpRequestView {
   method: string;
@@ -98,10 +100,13 @@ export interface SignOptions {
   created?: number;
   ttlSeconds?: number;
   tag?: string;
+  /** Signature label (default sig1); several signatures can sit side by side under different labels. */
+  label?: string;
 }
 
 /** Headers to add to the request: Signature-Agent, Signature-Input, Signature (and Content-Digest). */
 export function signRequest(req: HttpRequestView, seedHex: string, pubHex: string, o: SignOptions): Record<string, string> {
+  const LABEL = o.label ?? DEFAULT_LABEL;
   const created = o.created ?? Math.floor(Date.now() / 1000);
   const add: Record<string, string> = { "signature-agent": `${LABEL}="${o.agentUrl}"` };
   if (req.body !== undefined) add["content-digest"] = contentDigest(req.body);
@@ -159,9 +164,22 @@ export interface VerifyOptions {
   require?: string[];
   /** Returns true if the nonce was seen before (replay); records it otherwise. */
   nonceSeen?: (nonce: string, expires: number) => boolean;
+  /** Signature label to verify (default sig1). */
+  label?: string;
+  /** Required tag (default web-bot-auth). */
+  tag?: string;
+}
+
+/** Combines signature header sets (one per label) into single dictionary headers. */
+export function mergeSignatureHeaders(...sets: Record<string, string>[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const set of sets)
+    for (const [k, v] of Object.entries(set)) out[k] = out[k] === undefined || k === "content-digest" ? v : `${out[k]}, ${v}`;
+  return out;
 }
 
 export function verifyRequest(req: HttpRequestView, o: VerifyOptions): string[] {
+  const LABEL = o.label ?? DEFAULT_LABEL;
   const input = req.headers["signature-input"];
   const sigHeader = req.headers["signature"];
   if (!input || !sigHeader) return ["request_unsigned"];
@@ -173,7 +191,7 @@ export function verifyRequest(req: HttpRequestView, o: VerifyOptions): string[] 
   const expires = p.get("expires");
   const nonce = p.get("nonce");
   const issues: string[] = [];
-  if (p.get("tag") !== WBA_TAG) issues.push("request_signature_tag");
+  if (p.get("tag") !== (o.tag ?? WBA_TAG)) issues.push("request_signature_tag");
   if (p.get("alg") !== undefined && p.get("alg") !== "ed25519") issues.push("request_signature_alg");
   if (p.get("keyid") !== jwkThumbprint(o.pubHex)) issues.push("request_key_unknown");
   if (typeof created !== "number" || typeof expires !== "number" || created > now + 60 || expires < now || expires - created > MAX_WINDOW_S) issues.push("request_expired");
