@@ -16,6 +16,8 @@ import { grpcClient, loadConfig, loadWalletExport } from "./concordium/config.js
 import { ConcordiumPresentationChecker, ConcordiumProofRequester } from "./concordium/proofs.js";
 import { ConcordiumRail } from "./concordium/rail.js";
 import { ConcordiumRegistry } from "./concordium/registry.js";
+import { ConcordiumCredentialReader } from "./concordium/credential.js";
+import type { HolderKey } from "./core/credential.js";
 
 /**
  * Wires Signet to Concordium testnet from environment variables (see .env.example).
@@ -76,6 +78,8 @@ export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string
     ledger,
     directory: loadDirectory(),
     proofs: { checker: new ConcordiumPresentationChecker(cfg, grpc), businessIssuers: businessIssuers(), requireCompanyProof: process.env.SIGNET_REQUIRE_COMPANY_PROOF === "1" },
+    // The mandate's CIS-4 credential: check our own status before shopping; sign each order with the holder key.
+    credential: mandate.mandate.credential ? { reader: new ConcordiumCredentialReader(grpc), holderPrivateKey: loadHolderKey()?.privateKey } : undefined,
   });
   return { cfg, grpc, buyer, ledger, badge, ownerPage, anchorSink: new ConcordiumAnchorSink(cfg, grpc, agent, sponsor), chain: new ConcordiumChainReader(cfg, grpc), registry: new ConcordiumRegistry(cfg, grpc), verifier: new ConcordiumAccountVerifier(grpc) };
 }
@@ -105,7 +109,15 @@ export function liveMerchant(catalog: CatalogItem[], opts: { ledgerFile?: string
     // Age requests (CCDVRA) and checks with audit anchors (CCDVAA), paid by the merchant.
     proofs: { requester: new ConcordiumProofRequester(cfg, grpc, merchant), checker: new ConcordiumPresentationChecker(cfg, grpc, merchant), ageIssuers },
     companyProof,
+    // Kill switch: credentials named by a mandate are read from chain before every settlement.
+    credentials: { reader: new ConcordiumCredentialReader(grpc), require: process.env.SIGNET_REQUIRE_CREDENTIAL === "1" },
     ledger,
   });
   return { cfg, app, ledger, badge, anchorSink: new ConcordiumAnchorSink(cfg, grpc, merchant) };
+}
+
+/** The agent's CIS-4 holder key (keys/agent-holder.json from `npm run credential -- holder`), if present. */
+function loadHolderKey(): HolderKey | undefined {
+  const f = process.env.AGENT_HOLDER_KEY_FILE ?? "keys/agent-holder.json";
+  return existsSync(f) ? (JSON.parse(readFileSync(f, "utf8")) as HolderKey) : undefined;
 }

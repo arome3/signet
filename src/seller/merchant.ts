@@ -9,6 +9,7 @@ import { ageSpec, checkAgePresentation, type CompanyProof } from "../core/proofs
 import type { Listing } from "../core/directory.js";
 import type { AuditLedger } from "../core/ledger.js";
 import { checkSignedMandate, checkSpend, evaluateMandate, type MandateEvaluation } from "../core/mandate.js";
+import { checkHolderProof, checkMandateCredential, type CredentialRegistryReader } from "../core/credential.js";
 import { H, type MandateHeader, type Order, type OrderLine, type Receipt, type SignetOffer } from "../core/protocol.js";
 import { buildReceiptProof, signReceipt } from "../core/receipt.js";
 import { MerchantStore } from "./store.js";
@@ -58,6 +59,12 @@ export interface SellerConfig {
   verifier: AccountVerifier;
   /** Simulated attribute proofs (offline mock). Live merchants use `proofs` instead. */
   attributes?: AttributeVerifier;
+  /**
+   * CIS-4 mandate credentials (the kill switch). A mandate that names a credential is refused unless it is
+   * Active on chain and the agent signed this order with its holder key; `require` also refuses mandates
+   * without one.
+   */
+  credentials?: { reader: CredentialRegistryReader; require?: boolean; modules?: string[] };
   ledger: AuditLedger;
   policy?: Partial<SellerPolicy>;
   /**
@@ -227,6 +234,12 @@ export function createMerchantApp(cfg: SellerConfig) {
     else {
       const m = await checkSignedMandate(mandateHeader.mandate, { agent: p.buyerBadge, owner: verdict.owner, publishedHash: verdict.mandateHash }, cfg.verifier);
       issues.push(...m.issues);
+      if (m.mandate && m.issues.length === 0 && (m.mandate.credential || cfg.credentials?.require)) {
+        // Revocation is read from chain on every payment: the owner's Stop works without the agent.
+        issues.push(...(await checkMandateCredential(m.mandate, cfg.credentials?.reader, { require: cfg.credentials?.require, modules: cfg.credentials?.modules })));
+        if (m.mandate.credential)
+          issues.push(...checkHolderProof(mandateHeader.holder, m.mandate.credential.holderKey, { audience: cfg.badge, orderHash: p.orderHash, session: p.session, nonce: p.challenge.nonce }));
+      }
       if (m.mandate && m.issues.length === 0) {
         const spend = await checkSpend(
           mandateHeader.spend,

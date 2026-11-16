@@ -10,6 +10,7 @@ import type { AuditLedger } from "../core/ledger.js";
 import { H, type MandateHeader, type Receipt, type ReceiptProof, type SignetOffer } from "../core/protocol.js";
 import { receiptBody } from "../core/receipt.js";
 import { verifySigned } from "../core/signing.js";
+import { checkMandateCredential, holderPublicKey, proveHolder, type CredentialRegistryReader } from "../core/credential.js";
 import { checkAgeRequest, checkCompanyProof, type CompanyProof, type CompanyVerdict } from "../core/proofs.js";
 import type {
   AccountProver,
@@ -53,6 +54,11 @@ export interface BuyerConfig {
    * because its account came from a business IdP.
    */
   proofs?: { checker: PresentationChecker; businessIssuers: number[]; requireCompanyProof?: boolean };
+  /**
+   * The mandate's CIS-4 credential: `reader` lets the agent check its own status before shopping (a
+   * revoked agent stops itself), `holderPrivateKey` signs each order (hex Ed25519 seed from keys/).
+   */
+  credential?: { reader?: CredentialRegistryReader; holderPrivateKey?: string };
   /** How long to wait for the owner's answer before treating it as "no". Default 10 minutes. */
   approvalTimeoutMs?: number;
   fetch?: typeof fetch;
@@ -131,6 +137,13 @@ export class SignetBuyer {
     // 0. Our own mandate must be signed by our badge's owner and match what the badge publishes, or we do not shop.
     const own = await this.cfg.registry.check(badge);
     const mandateIssues = (await checkSignedMandate(this.cfg.mandate, { agent: badge, owner: own.owner, publishedHash: own.mandateHash }, this.cfg.verifier)).issues;
+    // The owner's Stop: a revoked (or unreadable) credential means this agent does not shop at all.
+    if (mandateIssues.length === 0 && this.mandate.credential) {
+      mandateIssues.push(...(await checkMandateCredential(this.mandate, this.cfg.credential?.reader)));
+      const key = this.cfg.credential?.holderPrivateKey;
+      if (!key) mandateIssues.push("credential_holder_key_missing");
+      else if (holderPublicKey(key) !== this.mandate.credential.holderKey) mandateIssues.push("credential_holder_key_mismatch");
+    }
     if (mandateIssues.length) {
       ledger.append({ type: "mandate_check", actor: badge, data: { decision: "deny", reasons: mandateIssues, mandate: this.mandateHash } });
       return { status: "denied", stage: "mandate", reasons: mandateIssues };
@@ -286,7 +299,9 @@ export class SignetBuyer {
         if (now.decision === "deny") return { kind: "done", outcome: { status: "denied", stage: "mandate", reasons: now.reasons, evaluation: now } };
         if (now.decision === "consent" && !consent) return { kind: "needs_approval", reasons: now.reasons };
         const spend = await signSpend({ agent: badge, asset: this.mandate.asset, day: utcDay(), spent: spentBefore.toString(), orderHash: offer.orderHash }, this.cfg.prover);
-        const mandateHeader: MandateHeader = { mandate: this.cfg.mandate, spend };
+        const holderKey = this.cfg.credential?.holderPrivateKey;
+        const holder = this.mandate.credential && holderKey ? proveHolder(holderKey, { audience: offer.merchant.badge, orderHash: offer.orderHash, session: offer.session, nonce: offer.challenge.nonce }) : undefined;
+        const mandateHeader: MandateHeader = { mandate: this.cfg.mandate, spend, ...(holder ? { holder } : {}) };
         let payRes: Response;
         try {
           payRes = await this.f(new URL(`/orders/${orderId}/pay`, merchantUrl), {

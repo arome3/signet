@@ -4,7 +4,7 @@ import { formatAmount } from "../src/core/mandate.js";
 import { verifyReceipt } from "../src/core/receipt.js";
 import { accountabilityReport } from "../src/core/report.js";
 import { fetchReceiptProof } from "../src/buyer/agent.js";
-import { buildMockScenario, STEPS } from "./scenario.js";
+import { buildMockScenario, STEPS, STOP_STEP } from "./scenario.js";
 
 const c = { dim: "\x1b[2m", green: "\x1b[32m", red: "\x1b[31m", yellow: "\x1b[33m", bold: "\x1b[1m", reset: "\x1b[0m" };
 const say = (s = "") => console.log(s);
@@ -13,16 +13,18 @@ say(`${c.bold}Signet demo: a shopping agent that can prove who answers for it${c
 say(`${c.dim}Mode: offline mock of Concordium (registry, identity, PLT, sponsored tx, RegisterData).${c.reset}\n`);
 
 // The live design, offline: Ada approves and proves her age in her wallet, FreshMart proves its company.
-const s = await buildMockScenario({ walletProofs: true });
+const s = await buildMockScenario({ walletProofs: true, credential: true });
+const steps = [...STEPS, STOP_STEP];
 say(`Owner Ada (human identity)     ${c.dim}${s.ada.address}${c.reset}`);
 say(`Agent "Kit" badge              ${s.kitBadge}  ${c.dim}(owned by Ada; she approves and proves her age in her own wallet)${c.reset}`);
 say(`Merchant FreshMart badge       ${s.shopBadge}  ${c.dim}(business identity)${c.reset}`);
 say(`Directory                      ${s.directory.directory.listings.map((l) => `${l.listing.brand} (${l.listing.domain})`).join(", ")} listed${s.refusedListings.map((r) => `; impostor "${r.brand}" refused: ${r.reasons.join(", ")}`).join("")}`);
-say(`Mandate ${c.dim}${s.kit.mandateHash.slice(0, 16)}${c.reset}: up to 20 USDR per payment, 50 USDR per day, never tobacco, verified businesses only\n`);
+say(`Mandate ${c.dim}${s.kit.mandateHash.slice(0, 16)}${c.reset}: up to 20 USDR per payment, 50 USDR per day, never tobacco, verified businesses only`);
+say(`Kill switch                    CIS-4 credential ${c.dim}${s.credential?.holder.publicKey.slice(0, 16)}${c.reset} in Ada's registry <${s.credential?.registry}>, checked on chain by FreshMart before every payment\n`);
 
 let pass = 0;
 const paidOrders: string[] = [];
-for (const [i, step] of STEPS.entries()) {
+for (const [i, step] of steps.entries()) {
   const o: any = await step.run(s);
   if (o.status === "paid") paidOrders.push(o.receipt.orderId);
   const got = o.status === "http" ? (o.code === 403 ? "http403" : `http${o.code}`) : o.status;
@@ -59,6 +61,6 @@ mkdirSync("out", { recursive: true });
 writeFileSync("out/kit-accountability.md", accountabilityReport(s.kitLedger, "Kit (shopping agent): accountability record"));
 writeFileSync("out/freshmart-accountability.md", accountabilityReport(s.merchantLedger, "FreshMart (merchant agent): accountability record"));
 say(`   Reports written to out/kit-accountability.md and out/freshmart-accountability.md`);
-say(`\n${pass}/${STEPS.length} scenarios behaved as expected.`);
+say(`\n${pass}/${steps.length} scenarios behaved as expected.`);
 s.close();
-process.exit(pass === STEPS.length && verified === paidOrders.length ? 0 : 1);
+process.exit(pass === steps.length && verified === paidOrders.length ? 0 : 1);

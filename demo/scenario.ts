@@ -4,6 +4,7 @@ import { AutoConsent, WalletConsent } from "../src/core/consent.js";
 import { companySpec, WalletAttributeProver, type CompanyProof } from "../src/core/proofs.js";
 import { AuditLedger } from "../src/core/ledger.js";
 import { mandateHash, parseMandate, signMandate, type Mandate } from "../src/core/mandate.js";
+import { credentialMetadataHash, generateHolderKey, type HolderKey } from "../src/core/credential.js";
 import type { ConsentProvider, ConsentRequest } from "../src/core/types.js";
 import { SignetBuyer, type PurchaseOutcome } from "../src/buyer/agent.js";
 import { buildDirectory, signListing } from "../src/core/directory.js";
@@ -74,6 +75,11 @@ export async function buildMockScenario(
     extraShops?: { key: string; name: string; domain: string; catalog: CatalogItem[]; listedCatalog?: CatalogItem[]; listed?: boolean }[];
     /** Kit's HTTP client (tests and the attack scene wrap it to capture requests). */
     kitFetch?: typeof fetch;
+    /**
+     * The kill switch: Ada runs a CIS-4 registry, Kit's mandate names its credential, FreshMart checks it
+     * on every payment and Kit signs each order with the holder key. `stopKit()` is Ada's Stop button.
+     */
+    credential?: boolean;
   } = {},
 ) {
   const world = new MockWorld();
@@ -123,6 +129,7 @@ export async function buildMockScenario(
       stateFile: opts.shopStateFile,
       proofs: shopProofs,
       companyProof,
+      credentials: { reader: world.credentialReader() },
     });
   const fakeApp = createMerchantApp({
     name: "FreshMart",
@@ -188,7 +195,22 @@ export async function buildMockScenario(
 
   const kitLedger = new AuditLedger();
   // Ada signs Kit's mandate with her own account and publishes its hash on Kit's badge.
-  const mandate = adaMandate(kitBadge, ada.address);
+  let mandate = adaMandate(kitBadge, ada.address);
+  let credential: { registry: string; holder: HolderKey } | undefined;
+  if (opts.credential) {
+    const registry = world.initCredentialRegistry(ada.address);
+    const holder = generateHolderKey();
+    mandate = parseMandate({ ...mandate, credential: { registry, holderKey: holder.publicKey } });
+    world.registerCredential(ada.address, registry, {
+      holderKey: holder.publicKey,
+      holderRevocable: true,
+      validFrom: Date.now() - 60_000,
+      validUntil: Date.parse(mandate.validUntil),
+      metadataUrl: "https://signet.example/credentials/kit.json",
+      metadataHash: credentialMetadataHash(mandate),
+    });
+    credential = { registry, holder };
+  }
   const signedMandate = await signMandate(mandate, world.prover(ada.address));
   world.publishMandate(kitBadge, mandateHash(mandate), ada.address);
   const kit = new SignetBuyer({
@@ -206,6 +228,7 @@ export async function buildMockScenario(
     directory: directoryCfg,
     approvalTimeoutMs: opts.approvalTimeoutMs,
     fetch: opts.kitFetch,
+    credential: credential ? { reader: world.credentialReader(), holderPrivateKey: credential.holder.privateKey } : undefined,
   });
   kitLedger.append({ type: "mandate_published", actor: kitBadge, data: { mandate: kit.mandateHash, owner: ada.address, asset: mandate.asset, perPaymentLimit: mandate.perPaymentLimit, dailyLimit: mandate.dailyLimit } });
 
@@ -246,7 +269,17 @@ export async function buildMockScenario(
     shopSrv = await listen(makeShop(), port);
   };
 
-  return { world, ada, adaWallet, companyProof, kitAccount, kitBadge, kit, kitLedger, signedMandate, directory, directoryCfg, refusedListings, operator, fake, fakeBadge, shop, shopBadge, shopUrl: shopSrv.url, fakeUrl: fakeSrv.url, extra, merchantLedger, teenAgent, teenBadge, close, restartShop };
+  /** Ada's Stop button: revoke Kit's mandate credential on chain. */
+  const stopKit = () => {
+    if (!credential) throw new Error("scenario built without credential");
+    world.revokeCredential(ada.address, credential.registry, credential.holder.publicKey);
+  };
+  const restoreKit = () => {
+    if (!credential) throw new Error("scenario built without credential");
+    world.restoreCredential(ada.address, credential.registry, credential.holder.publicKey);
+  };
+
+  return { world, ada, credential, stopKit, restoreKit, adaWallet, companyProof, kitAccount, kitBadge, kit, kitLedger, signedMandate, directory, directoryCfg, refusedListings, operator, fake, fakeBadge, shop, shopBadge, shopUrl: shopSrv.url, fakeUrl: fakeSrv.url, extra, merchantLedger, teenAgent, teenBadge, close, restartShop };
 }
 
 export type Scenario = Awaited<ReturnType<typeof buildMockScenario>>;
@@ -277,3 +310,13 @@ export const STEPS: Step[] = [
     },
   },
 ];
+
+/** Ada presses Stop: her CIS-4 registry revokes Kit's credential; the next purchase is refused. */
+export const STOP_STEP: Step = {
+  title: "Owner presses Stop: mandate credential revoked on chain mid-session",
+  expect: "denied",
+  run: async (s) => {
+    s.stopKit();
+    return s.kit.purchase(s.shopUrl, [{ sku: "bread", qty: 1 }]);
+  },
+};

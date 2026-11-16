@@ -1,5 +1,6 @@
 import type { BadgeProof, Challenge } from "./challenge.js";
 import type { InclusionProof, LedgerEntry } from "./ledger.js";
+import type { HolderProof } from "./credential.js";
 import type { SignedMandate, SignedSpend } from "./mandate.js";
 import type { AccountSignature } from "./signing.js";
 import type { AttributeProof, ConsentResult } from "./types.js";
@@ -41,6 +42,8 @@ export const H = {
 export interface MandateHeader {
   mandate: SignedMandate;
   spend: SignedSpend;
+  /** Signature by the mandate credential's holder key over this order (when the mandate has a credential). */
+  holder?: HolderProof;
 }
 
 export interface OrderLine {

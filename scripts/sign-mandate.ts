@@ -17,7 +17,13 @@ const owner = loadWalletExport(need("OWNER_WALLET_FILE"));
 const draft = JSON.parse(readFileSync(need("MANDATE_FILE"), "utf8"));
 if (!draft.owner || /^YOUR_/.test(draft.owner)) draft.owner = owner.address;
 // The mandate's asset must be the asset payments are made in (e.g. CCD for a first run without a stablecoin).
-const mandate = parseMandate({ ...draft, asset: process.env.SIGNET_ASSET || draft.asset, agent: need("AGENT_BADGE") });
+// Kill switch: with CREDENTIAL_REGISTRY set (npm run credential -- init / holder), the mandate names its
+// CIS-4 credential, so merchants check it on chain before every payment. Register it afterwards.
+const holderFile = process.env.AGENT_HOLDER_KEY_FILE ?? "keys/agent-holder.json";
+const credential = process.env.CREDENTIAL_REGISTRY
+  ? { registry: process.env.CREDENTIAL_REGISTRY, holderKey: (JSON.parse(readFileSync(holderFile, "utf8")) as { publicKey: string }).publicKey }
+  : draft.credential;
+const mandate = parseMandate({ ...draft, asset: process.env.SIGNET_ASSET || draft.asset, agent: need("AGENT_BADGE"), ...(credential ? { credential } : {}) });
 if (mandate.owner !== owner.address) {
   console.error(`mandate names owner ${mandate.owner} but OWNER_WALLET_FILE is ${owner.address}`);
   process.exit(1);
@@ -28,3 +34,4 @@ mkdirSync(dirname(out), { recursive: true });
 writeFileSync(out, JSON.stringify(signed, null, 2) + "\n");
 console.log(`Signed mandate for agent ${mandate.agent} by owner ${mandate.owner} -> ${out}`);
 console.log(`Publish this as the badge's signet.mandate metadata:\n${mandateHash(mandate)}`);
+if (mandate.credential) console.log(`Then register its credential: npm run credential -- register (registry <${mandate.credential.registry}>)`);

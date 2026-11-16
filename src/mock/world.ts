@@ -21,6 +21,7 @@ import type {
   ProofRequester,
 } from "../core/types.js";
 import { atomicStatements, issuerIndex, readRequest } from "../core/proofs.js";
+import { CIS4_TEMPLATE_MODULE, type CredentialEntryView, type CredentialRegistryReader, type CredentialState } from "../core/credential.js";
 
 /**
  * Offline stand-in for Concordium testnet: accounts with ed25519 keys and identity-provider
@@ -101,6 +102,64 @@ export class MockWorld {
     if (!r) throw new Error(`unknown mock badge ${badge}`);
     if (sender !== r.owner) throw new Error("Unauthorized: only the badge owner can set metadata");
     r.metadata["signet.mandate"] = hash;
+  }
+
+  /** CIS-4 credential registries (Web3 ID), keyed by contract address "index,subindex". */
+  credentialRegistries = new Map<string, { owner: string; module: string; entries: Map<string, { info: CredentialEntryView; revoked: boolean }> }>();
+  private nextContract = 9000;
+
+  /** Like init_credential_registry: the sender becomes the registry's owner and issuer. */
+  initCredentialRegistry(owner: string, module = CIS4_TEMPLATE_MODULE): string {
+    const address = `${this.nextContract++},0`;
+    this.credentialRegistries.set(address, { owner, module, entries: new Map() });
+    return address;
+  }
+
+  private issuerRegistry(sender: string, registry: string) {
+    const r = this.credentialRegistries.get(registry);
+    if (!r) throw new Error(`no credential registry ${registry}`);
+    if (r.owner !== sender) throw new Error("Unauthorized: only the registry's issuer");
+    return r;
+  }
+
+  registerCredential(sender: string, registry: string, info: CredentialEntryView) {
+    const r = this.issuerRegistry(sender, registry);
+    if (r.entries.has(info.holderKey)) throw new Error("CredentialAlreadyExists");
+    r.entries.set(info.holderKey, { info, revoked: false });
+  }
+
+  /** revokeCredentialIssuer (the owner's Stop). */
+  revokeCredential(sender: string, registry: string, holderKey: string) {
+    const e = this.issuerRegistry(sender, registry).entries.get(holderKey);
+    if (!e) throw new Error("CredentialNotFound");
+    e.revoked = true;
+  }
+
+  /** The template's restoreCredential (issuer only). */
+  restoreCredential(sender: string, registry: string, holderKey: string) {
+    const e = this.issuerRegistry(sender, registry).entries.get(holderKey);
+    if (!e) throw new Error("CredentialNotFound");
+    e.revoked = false;
+  }
+
+  credentialReader(): CredentialRegistryReader {
+    const world = this;
+    return {
+      registry: async (address) => {
+        const r = world.credentialRegistries.get(address);
+        return r ? { owner: r.owner, module: r.module } : undefined;
+      },
+      status: async (address, holderKey): Promise<CredentialState | undefined> => {
+        const e = world.credentialRegistries.get(address)?.entries.get(holderKey);
+        if (!e) return undefined;
+        const now = Date.now();
+        if (e.revoked) return "revoked";
+        if (now < e.info.validFrom) return "not_activated";
+        if (e.info.validUntil !== undefined && now > e.info.validUntil) return "expired";
+        return "active";
+      },
+      entry: async (address, holderKey) => world.credentialRegistries.get(address)?.entries.get(holderKey)?.info,
+    };
   }
 
   revoke(badge: string) {

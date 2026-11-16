@@ -42,6 +42,17 @@ export const MandateSchema = z.object({
       allowlist: z.array(z.string()).default([]),
     })
     .prefault({}),
+  /**
+   * The mandate's CIS-4 credential (see core/credential.ts): the owner's registry ("index,subindex") and
+   * the agent's holder key. When present, merchants refuse to settle unless it is Active on chain and the
+   * agent signs each order with the holder key, so revoking it stops the agent everywhere at once.
+   */
+  credential: z
+    .object({
+      registry: z.string().regex(/^\d+,\d+$/),
+      holderKey: z.string().regex(/^[0-9a-f]{64}$/),
+    })
+    .optional(),
   /** ISO timestamp before which the mandate is not yet in force (optional). */
   validFrom: isoDate.optional(),
   /** ISO timestamp after which the mandate is void. */
