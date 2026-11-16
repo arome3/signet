@@ -26,7 +26,9 @@ export type EntryType =
   | "payment_settled"
   | "payment_rejected"
   | "delivery"
-  | "anchor";
+  | "anchor"
+  /** A tool call by the agent's model (shopping assistant), including requests Signet refused outright. */
+  | "agent_action";
 
 export interface LedgerEntry {
   seq: number;

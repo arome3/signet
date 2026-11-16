@@ -66,6 +66,14 @@ export async function buildMockScenario(
      * checked against the chain), FreshMart proves its legal name, and Kit requires that company proof.
      */
     walletProofs?: boolean;
+    /**
+     * More merchants, each a real Signet merchant with a business identity and badge. `listed: false`
+     * keeps one out of the directory; `listedCatalog` is what its signed listing shows when the server
+     * charges something else.
+     */
+    extraShops?: { key: string; name: string; domain: string; catalog: CatalogItem[]; listedCatalog?: CatalogItem[]; listed?: boolean }[];
+    /** Kit's HTTP client (tests and the attack scene wrap it to capture requests). */
+    kitFetch?: typeof fetch;
   } = {},
 ) {
   const world = new MockWorld();
@@ -132,6 +140,27 @@ export async function buildMockScenario(
   });
   let shopSrv = await listen(makeShop());
   const fakeSrv = await listen(fakeApp);
+  const extra: Record<string, { name: string; domain: string; url: string; badge: string; account: string; listed: boolean; server: Server }> = {};
+  for (const e of opts.extraShops ?? []) {
+    const acct = world.createAccount("business", { attributes: { legalName: `${e.name} Ltd`, legalCountry: "NG" } });
+    const badge = world.registerAgent(acct.address);
+    const app = createMerchantApp({
+      name: e.name,
+      domain: e.domain,
+      badge,
+      payTo: acct.address,
+      asset: "USDR",
+      catalog: e.catalog,
+      prover: world.prover(acct.address),
+      rail: world.rail(),
+      registry: world.registry(),
+      verifier: world.verifier(),
+      attributes: world.attributeVerifier(),
+      ledger: new AuditLedger(),
+    });
+    const srv = await listen(app);
+    extra[e.key] = { name: e.name, domain: e.domain, url: srv.url, badge, account: acct.address, listed: e.listed !== false, server: srv.server };
+  }
 
   // Directory: FreshMart proves freshmart.example in DNS and lists its catalog. The impostor also
   // applies as "FreshMart" and is refused. Mock endpoints are loopback, so that is allowed here only.
@@ -139,10 +168,18 @@ export async function buildMockScenario(
   const operator = world.createAccount("business");
   const shopInfo = { badge: shopBadge, name: "FreshMart", domain: "freshmart.example", asset: "USDR", catalog: CATALOG };
   const domains = world.domainVerifier();
+  const extraListings = [];
+  for (const e of opts.extraShops ?? []) {
+    const x = extra[e.key];
+    if (!x.listed) continue;
+    world.proveDomain(e.domain, x.account);
+    extraListings.push(await signListing(catalogListing({ badge: x.badge, name: e.name, domain: e.domain, asset: "USDR", catalog: e.listedCatalog ?? e.catalog }, x.url), world.prover(x.account)));
+  }
   const { directory, refused: refusedListings } = await buildDirectory(
     [
       await signListing(catalogListing(shopInfo, shopSrv.url), world.prover(shop.address)),
       await signListing(catalogListing({ ...shopInfo, badge: fakeBadge }, fakeSrv.url), world.prover(fake.address)),
+      ...extraListings,
     ],
     world.prover(operator.address),
     { registry: world.registry(), verifier: world.verifier(), domains, allowLoopbackEndpoints: true },
@@ -168,6 +205,7 @@ export async function buildMockScenario(
     ledger: kitLedger,
     directory: directoryCfg,
     approvalTimeoutMs: opts.approvalTimeoutMs,
+    fetch: opts.kitFetch,
   });
   kitLedger.append({ type: "mandate_published", actor: kitBadge, data: { mandate: kit.mandateHash, owner: ada.address, asset: mandate.asset, perPaymentLimit: mandate.perPaymentLimit, dailyLimit: mandate.dailyLimit } });
 
@@ -190,6 +228,10 @@ export async function buildMockScenario(
     shopSrv.server.closeAllConnections();
     shopSrv.server.close();
     fakeSrv.server.close();
+    for (const x of Object.values(extra)) {
+      x.server.closeAllConnections();
+      x.server.close();
+    }
   };
 
   /** Stops FreshMart and starts a fresh process-equivalent on the same port (state only from shopStateFile). */
@@ -204,7 +246,7 @@ export async function buildMockScenario(
     shopSrv = await listen(makeShop(), port);
   };
 
-  return { world, ada, adaWallet, companyProof, kitAccount, kitBadge, kit, kitLedger, signedMandate, directory, directoryCfg, refusedListings, operator, fake, fakeBadge, shop, shopBadge, shopUrl: shopSrv.url, fakeUrl: fakeSrv.url, merchantLedger, teenAgent, teenBadge, close, restartShop };
+  return { world, ada, adaWallet, companyProof, kitAccount, kitBadge, kit, kitLedger, signedMandate, directory, directoryCfg, refusedListings, operator, fake, fakeBadge, shop, shopBadge, shopUrl: shopSrv.url, fakeUrl: fakeSrv.url, extra, merchantLedger, teenAgent, teenBadge, close, restartShop };
 }
 
 export type Scenario = Awaited<ReturnType<typeof buildMockScenario>>;

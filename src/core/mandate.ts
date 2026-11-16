@@ -41,7 +41,7 @@ export const MandateSchema = z.object({
       /** If non-empty, only these merchant badges may be paid. */
       allowlist: z.array(z.string()).default([]),
     })
-    .default({}),
+    .prefault({}),
   /** ISO timestamp before which the mandate is not yet in force (optional). */
   validFrom: isoDate.optional(),
   /** ISO timestamp after which the mandate is void. */
