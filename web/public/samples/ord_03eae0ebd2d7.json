@@ -1,0 +1,69 @@
+{
+  "v": 1,
+  "receipt": {
+    "v": 1,
+    "orderId": "ord_03eae0ebd2d7",
+    "orderHash": "2a126c70e9671e1d8346be4458947dddb121e287a71ca44d06c1eea733914e63",
+    "paid": "22400000",
+    "asset": "CCD",
+    "network": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+    "txHash": "11ef56646bc7f9ca0d04b52ca5a09be279a345e6ad0605b7d49812e33223b182",
+    "explorer": "https://ccdexplorer.io/testnet/transaction/11ef56646bc7f9ca0d04b52ca5a09be279a345e6ad0605b7d49812e33223b182",
+    "buyer": "JyP9UZpX6xg9W7Gmpi1ie",
+    "payer": "4UYEuowPxPRBVzuHsECy4UwMxprgyTQd74B7HRuFsCYPohJEM3",
+    "merchant": "JyP9WsMGk7XNjLG1b5fNv",
+    "payTo": "41pmE4y6CvmYcAVXDX9V46SCPGv7Qam3UEFSqwBBsjBqZD8dPg",
+    "mandateHash": "42bd437b379b14e3b8174e0885819ade017540685d1220ed50d11d071d5b4d29",
+    "settledAt": "2026-11-14T20:01:11.132Z",
+    "merchantSignature": {
+      "account": "41pmE4y6CvmYcAVXDX9V46SCPGv7Qam3UEFSqwBBsjBqZD8dPg",
+      "sig": {
+        "0": {
+          "0": "8f50367a205e7ef293cd3bd4b710ec6c3b1b84315cc614384b29b88d3f36f01198f89d27ac62e95d8bd60b5a84650ffdfa4c4190f28b73cf98ad5fe693fca709"
+        }
+      }
+    }
+  },
+  "entry": {
+    "seq": 18,
+    "ts": "2026-11-14T20:01:11.143Z",
+    "type": "delivery",
+    "actor": "JyP9WsMGk7XNjLG1b5fNv",
+    "orderId": "ord_03eae0ebd2d7",
+    "data": {
+      "receiptHash": "39a13957c4f96da4ac4c5ddb516b2d5a948811eb328196472a91ebaa2c85ba61"
+    },
+    "dataHash": "39a13957c4f96da4ac4c5ddb516b2d5a948811eb328196472a91ebaa2c85ba61",
+    "prevHash": "0a04a02520f208012be85e0273d2b55ff5309fe16a070e11fce85035598724a0",
+    "hash": "07837af85ecf7ae4e8436b7063409cd1933dc5d499ef478f4c017b6d22a3c172"
+  },
+  "anchor": {
+    "txHash": "eb4954e6d39bed886c0082f3a4dad368d0a12d39dab2f01220ffa0155e5793c9",
+    "network": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+    "from": 0,
+    "to": 19,
+    "root": "c1908172118f67fc190df1c8a2c0731c53402a1d45356f45a3eb8eee9ef2d42b"
+  },
+  "path": [
+    {
+      "sibling": "07837af85ecf7ae4e8436b7063409cd1933dc5d499ef478f4c017b6d22a3c172",
+      "side": "R"
+    },
+    {
+      "sibling": "0f43f2daa5a9978f62ec03ab48d758638c344f14ac63eae61b46bbeb9004c106",
+      "side": "L"
+    },
+    {
+      "sibling": "a5b9ed96af3e0b3e171ecb95ed63b7a3a8d07012585f6ff64dda9622fd3e0ec3",
+      "side": "R"
+    },
+    {
+      "sibling": "d7dfa3ace3e6abb94e1eca2e06d4754952e5d55075c6365dc815a5572f52c88b",
+      "side": "R"
+    },
+    {
+      "sibling": "2bb96c8ffc84e33841f7e872ba73c2fd8c532d563a5a1019d7fe7e8cb4298914",
+      "side": "L"
+    }
+  ]
+}

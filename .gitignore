@@ -7,3 +7,4 @@ keys/
 _planning/
 .DS_Store
 CLAUDE.md
+dist/
