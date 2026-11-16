@@ -14,7 +14,8 @@
     "testnet": "tsx scripts/testnet.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "company:prove": "tsx scripts/company-proof.ts"
+    "company:prove": "tsx scripts/company-proof.ts",
+    "allowance": "tsx scripts/allowance.ts"
   },
   "dependencies": {
     "@concordium/web-sdk": "12.0.2",

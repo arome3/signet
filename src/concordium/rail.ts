@@ -6,7 +6,8 @@ import { AccountAddress, Cbor, CborAccountAddress, CborMemo, CcdAmount, DataBlob
 import { Transaction } from "@concordium/web-sdk/transactions";
 import { decodeMemo, encodeMemo } from "../core/memo.js";
 import type { PaymentRail } from "../core/types.js";
-import { explorerTx, type LiveConfig, type LoadedAccount } from "./config.js";
+import { transferIssue } from "./asset.js";
+import { explorerTx, grpcClient, type LiveConfig, type LoadedAccount } from "./config.js";
 
 /**
  * x402 "exact" payments on Concordium using the official @x402/concordium package:
@@ -37,6 +38,16 @@ export class ConcordiumRail implements PaymentRail {
   }
 
   private feePayer?: string;
+  private reader?: ReturnType<typeof grpcClient>;
+
+  /**
+   * The token's own rules (allow list, deny list, pause) checked before signing and before settling, so a
+   * payment the chain would refuse is refused by Signet with a reason instead (fail closed if unreadable).
+   */
+  private async assetIssue(asset: string, from: string, to: string, amount: string): Promise<string | undefined> {
+    this.reader ??= grpcClient(this.cfg);
+    return transferIssue(this.reader, asset, from, to, BigInt(amount));
+  }
 
   async requirements({ payTo, asset, amount, memo, maxTimeoutSeconds = 120 }: { payTo: string; asset: string; amount: bigint; memo?: string; maxTimeoutSeconds?: number }): Promise<PaymentRequirements> {
     if (!this.feePayer) throw new Error("seller rail needs a facilitator account");
@@ -47,6 +58,8 @@ export class ConcordiumRail implements PaymentRail {
 
   async createPayment(req: PaymentRequirements): Promise<PaymentPayload> {
     if (!this.client || !this.payer) throw new Error("buyer rail needs a payer account");
+    const issue = await this.assetIssue(req.asset, this.payer.address, req.payTo, req.amount);
+    if (issue) throw new Error(`payment refused before signing: ${issue}`);
     const memo = req.extra?.memo;
     if (memo === undefined) {
       const r = await this.client.createPaymentPayload(2, req);
@@ -66,6 +79,10 @@ export class ConcordiumRail implements PaymentRail {
     // The official facilitator ignores memos; Signet requires the order memo it asked for.
     if (v.isValid && req.extra?.memo !== undefined && memoOfSignedTransaction(p.payload?.signedTransaction) !== req.extra.memo)
       return { isValid: false, invalidReason: "memo_mismatch", payer: v.payer };
+    if (v.isValid && v.payer) {
+      const issue = await this.assetIssue(req.asset, v.payer, req.payTo, req.amount);
+      if (issue) return { isValid: false, invalidReason: issue, payer: v.payer };
+    }
     return v;
   }
 
