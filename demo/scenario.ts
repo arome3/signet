@@ -7,7 +7,7 @@ import { mandateHash, parseMandate, signMandate, type Mandate } from "../src/cor
 import { credentialMetadataHash, generateHolderKey, type HolderKey } from "../src/core/credential.js";
 import { LogPublisher, Witness } from "../src/core/witness.js";
 import type { ConsentProvider, ConsentRequest } from "../src/core/types.js";
-import { SignetBuyer, type PurchaseOutcome } from "../src/buyer/agent.js";
+import { SignetBuyer, type DeliveryOutcome, type PurchaseOutcome } from "../src/buyer/agent.js";
 import { buildDirectory, signListing } from "../src/core/directory.js";
 import { catalogListing, createMerchantApp, type CatalogItem } from "../src/seller/merchant.js";
 import { MOCK_IDP, MockWorld } from "../src/mock/world.js";
@@ -85,6 +85,8 @@ export async function buildMockScenario(
     spendProof?: boolean;
     /** Witnessed log: FreshMart publishes C2SP checkpoints cosigned by a witness; Kit requires them. */
     witness?: boolean;
+    /** Clearing: FreshMart promises delivery and refunds; `shortDeliver` lists skus it hands over one short. */
+    clearing?: { shortDeliver?: string[]; appealSeconds?: number };
   } = {},
 ) {
   const world = new MockWorld();
@@ -117,6 +119,7 @@ export async function buildMockScenario(
     companyProof = { v: 1, badge: shopBadge, request, presentation: await world.wallet(shop.address).present(request, { title: "Prove your company", text: "legalName, legalCountry" }) };
   }
   const shopProofs = wp ? { requester: world.proofRequester(shop.address), checker: world.presentationChecker(shop.address), ageIssuers: [MOCK_IDP.human, MOCK_IDP.agent] } : undefined;
+  const arbiter = world.createAccount("human");
   const witnessKey = generateHolderKey();
   const shopLog = opts.witness ? new LogPublisher("freshmart.example/signet-log", generateHolderKey().privateKey, merchantLedger) : undefined;
   const witness = shopLog ? new Witness("witness.signet.example", witnessKey.privateKey, new Map([[shopLog.origin, shopLog.vkey]])) : undefined;
@@ -140,6 +143,14 @@ export async function buildMockScenario(
       credentials: { reader: world.credentialReader() },
       spend: world.spendReader(),
       log: shopLog && witness ? { publisher: shopLog, witness: (b) => witness.addCheckpoint(b), anchor: world.anchorSink(shop.address) } : undefined,
+      clearing: opts.clearing
+        ? {
+            refund: async (to, amount, asset, memo) => world.transfer(shop.address, to, asset, amount, memo),
+            arbiter: arbiter.address,
+            appealSeconds: opts.clearing.appealSeconds ?? 600,
+            deliver: (order) => order.lines.map((l) => ({ sku: l.sku, qty: opts.clearing?.shortDeliver?.includes(l.sku) && l.qty >= 2 ? l.qty - 1 : l.qty })),
+          }
+        : undefined,
     });
   const fakeApp = createMerchantApp({
     name: "FreshMart",
@@ -294,15 +305,15 @@ export async function buildMockScenario(
     world.restoreCredential(ada.address, credential.registry, credential.holder.publicKey);
   };
 
-  return { world, ada, credential, stopKit, restoreKit, witness, shopLog, adaWallet, companyProof, kitAccount, kitBadge, kit, kitLedger, signedMandate, directory, directoryCfg, refusedListings, operator, fake, fakeBadge, shop, shopBadge, shopUrl: shopSrv.url, fakeUrl: fakeSrv.url, extra, merchantLedger, teenAgent, teenBadge, close, restartShop };
+  return { world, ada, arbiter, credential, stopKit, restoreKit, witness, shopLog, adaWallet, companyProof, kitAccount, kitBadge, kit, kitLedger, signedMandate, directory, directoryCfg, refusedListings, operator, fake, fakeBadge, shop, shopBadge, shopUrl: shopSrv.url, fakeUrl: fakeSrv.url, extra, merchantLedger, teenAgent, teenBadge, close, restartShop };
 }
 
 export type Scenario = Awaited<ReturnType<typeof buildMockScenario>>;
 
 export interface Step {
   title: string;
-  run: (s: Scenario) => Promise<PurchaseOutcome | { status: "http"; code: number; body: unknown }>;
-  expect: "paid" | "denied" | "http403";
+  run: (s: Scenario) => Promise<PurchaseOutcome | DeliveryOutcome | { status: "http"; code: number; body: unknown }>;
+  expect: "paid" | "denied" | "http403" | "refunded";
 }
 
 export const STEPS: Step[] = [
@@ -333,5 +344,16 @@ export const STOP_STEP: Step = {
   run: async (s) => {
     s.stopKit();
     return s.kit.purchase(s.shopUrl, [{ sku: "bread", qty: 1 }]);
+  },
+};
+
+/** Clearing: FreshMart hands over one egg box short; Kit spots it, Ada approves the complaint, FreshMart refunds. */
+export const SHORT_DELIVERY_STEP: Step = {
+  title: "Short delivery: 2 egg boxes paid, 1 delivered; owner complains, merchant refunds",
+  expect: "refunded",
+  run: async (s) => {
+    const o = await s.kit.purchase(s.shopUrl, [{ sku: "eggs", qty: 2 }]);
+    if (o.status !== "paid") return o;
+    return s.kit.settleDelivery(o.receipt.orderId);
   },
 };

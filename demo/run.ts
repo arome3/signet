@@ -4,7 +4,7 @@ import { formatAmount } from "../src/core/mandate.js";
 import { verifyReceipt } from "../src/core/receipt.js";
 import { accountabilityReport } from "../src/core/report.js";
 import { fetchReceiptProof } from "../src/buyer/agent.js";
-import { buildMockScenario, STEPS, STOP_STEP } from "./scenario.js";
+import { buildMockScenario, SHORT_DELIVERY_STEP, STEPS, STOP_STEP } from "./scenario.js";
 
 const c = { dim: "\x1b[2m", green: "\x1b[32m", red: "\x1b[31m", yellow: "\x1b[33m", bold: "\x1b[1m", reset: "\x1b[0m" };
 const say = (s = "") => console.log(s);
@@ -13,8 +13,8 @@ say(`${c.bold}Signet demo: a shopping agent that can prove who answers for it${c
 say(`${c.dim}Mode: offline mock of Concordium (registry, identity, PLT, sponsored tx, RegisterData).${c.reset}\n`);
 
 // The live design, offline: Ada approves and proves her age in her wallet, FreshMart proves its company.
-const s = await buildMockScenario({ walletProofs: true, credential: true, spendProof: true, witness: true });
-const steps = [...STEPS, STOP_STEP];
+const s = await buildMockScenario({ walletProofs: true, credential: true, spendProof: true, witness: true, clearing: { shortDeliver: ["eggs"] } });
+const steps = [...STEPS, SHORT_DELIVERY_STEP, STOP_STEP];
 say(`Owner Ada (human identity)     ${c.dim}${s.ada.address}${c.reset}`);
 say(`Agent "Kit" badge              ${s.kitBadge}  ${c.dim}(owned by Ada; she approves and proves her age in her own wallet)${c.reset}`);
 say(`Merchant FreshMart badge       ${s.shopBadge}  ${c.dim}(business identity)${c.reset}`);
@@ -34,6 +34,9 @@ for (const [i, step] of steps.entries()) {
   if (o.status === "paid") {
     const consent = o.consent ? `${c.yellow}owner approved${o.consent.method === "concordium-wallet" ? " in her wallet (proof checked on chain)" : ""}${c.reset}  ` : "";
     say(`   ${c.green}PAID${c.reset} ${formatAmount(o.receipt.paid, 6, o.receipt.asset)}  ${consent}${c.dim}tx ${o.receipt.txHash.slice(0, 16)}  mandate: ${o.evaluation.reasons.join(", ")}${c.reset}`);
+  } else if (o.status === "refunded") {
+    const res = o.record?.resolution?.resolution;
+    say(`   ${c.yellow}REFUNDED${c.reset} ${formatAmount(o.refund, 6, "USDR")} for ${o.failed.join(", ")}  ${c.dim}owner approved the complaint in her wallet; refund tx ${res?.refundTx?.slice(0, 16)}; ${o.record?.finality ?? "provisional"} until ${o.record?.provisionalUntil}${c.reset}`);
   } else if (o.status === "denied") {
     say(`   ${c.red}REFUSED${c.reset} at ${o.stage}: ${o.reasons.join(", ")}`);
   } else {

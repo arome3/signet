@@ -7,12 +7,13 @@ import { checkBadgeProof, encodeHeader, proveBadge } from "../core/challenge.js"
 import { checkMerchantListing, checkPrices, type SignedDirectory } from "../core/directory.js";
 import { checkSignedMandate, evaluateMandate, type MandateEvaluation, mandateHash, type SignedMandate, signSpend, utcDay } from "../core/mandate.js";
 import type { AuditLedger } from "../core/ledger.js";
-import { H, type MandateHeader, type Receipt, type ReceiptProof, type SignetOffer } from "../core/protocol.js";
+import { H, type MandateHeader, type Order, type Receipt, type ReceiptProof, type SignetOffer } from "../core/protocol.js";
 import { receiptBody } from "../core/receipt.js";
 import { verifySigned } from "../core/signing.js";
 import type { SpendChainReader, SpendFrom, SpendProof } from "../core/spendproof.js";
 import { signRequest } from "../core/httpsig.js";
 import { checkLogView, type LogView } from "../core/witness.js";
+import { complaintHash, deliveryShortfall, type ClearingRecord, type Complaint } from "../core/clearing.js";
 import { parseCheckpointBody, parseNote } from "../core/tlog.js";
 import { checkMandateCredential, holderPublicKey, proveHolder, type CredentialRegistryReader } from "../core/credential.js";
 import { checkAgeRequest, checkCompanyProof, type CompanyProof, type CompanyVerdict } from "../core/proofs.js";
@@ -80,6 +81,14 @@ export interface BuyerConfig {
   approvalTimeoutMs?: number;
   fetch?: typeof fetch;
 }
+
+export type DeliveryOutcome = {
+  status: "delivered" | "refunded" | "disputed" | "complaint_not_approved" | "complaint_refused" | "no_delivery_note" | "unknown_order";
+  failed: string[];
+  refund?: string;
+  reasons?: string[];
+  record?: ClearingRecord;
+};
 
 export type PurchaseOutcome =
   | { status: "paid"; receipt: Receipt; evaluation: MandateEvaluation; consent?: ConsentResult }
@@ -166,6 +175,54 @@ export class SignetBuyer {
   }
 
   private readonly logViews = new Map<string, LogView>();
+  private readonly paidOrders = new Map<string, { merchantUrl: string; order: Order; orderHash: string; merchantBadge: string; merchantAccounts: (string | undefined)[] }>();
+
+  /**
+   * Clearing: reads the merchant's signed delivery note and checks it line by line against what was
+   * ordered. A shortfall becomes a complaint the owner approves (in their wallet), asking a refund of
+   * exactly the price of what is missing. Returns the clearing record as the merchant now holds it.
+   */
+  async settleDelivery(orderId: string): Promise<DeliveryOutcome> {
+    const o = this.paidOrders.get(orderId);
+    if (!o) return { status: "unknown_order", failed: [] };
+    const { ledger, badge } = this.cfg;
+    const rec = (await (await this.f(new URL(`/orders/${orderId}/clearing`, o.merchantUrl))).json()) as ClearingRecord;
+    const d = rec.delivery;
+    if (!d || !(await verifySigned(this.cfg.verifier, d.merchantSignature, "signet-delivery", d.note, o.merchantAccounts))) {
+      ledger.append({ type: "clearing", actor: badge, orderId, data: { state: "no_valid_delivery_note" } });
+      return { status: "no_delivery_note", failed: [], record: rec };
+    }
+    const { failed, refund } = deliveryShortfall(o.order, d.note);
+    if (failed.length === 0) {
+      ledger.append({ type: "clearing", actor: badge, orderId, data: { state: "delivered_as_promised", note: hashOf(d.note) } });
+      return { status: "delivered", failed, record: rec };
+    }
+    const complaint: Complaint = { v: 1, orderId, orderHash: o.orderHash, failed, refund: refund.toString(), asset: o.order.asset, evidence: [hashOf(d.note)], filedAt: new Date().toISOString() };
+    ledger.append({ type: "clearing", actor: badge, orderId, data: { state: "shortfall", failed, refund: refund.toString() } });
+    const answer = await withTimeout(
+      this.cfg.consent.request({
+        orderId,
+        orderHash: complaintHash(complaint),
+        agent: badge,
+        owner: this.mandate.owner,
+        merchantBadge: o.merchantBadge,
+        amount: refund,
+        asset: o.order.asset,
+        summary: `Refund request: ${failed.join(", ")}`,
+        reasons: ["delivery_shortfall"],
+      }),
+      this.cfg.approvalTimeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS,
+    );
+    if (!answer?.approved) {
+      ledger.append({ type: "clearing", actor: badge, orderId, data: { state: "complaint_not_approved" } });
+      return { status: "complaint_not_approved", failed, record: rec };
+    }
+    const r = await this.f(new URL(`/orders/${orderId}/complaint`, o.merchantUrl), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ complaint, approval: answer }) });
+    const after = (await r.json()) as ClearingRecord & { reasons?: string[] };
+    ledger.append({ type: "clearing", actor: badge, orderId, data: { state: after.state ?? "complaint_refused", refundTx: after.resolution?.resolution.refundTx, reasons: after.reasons } });
+    if (!r.ok) return { status: "complaint_refused", failed, reasons: after.reasons };
+    return { status: after.state === "refunded" ? "refunded" : "disputed", failed, refund: refund.toString(), record: after };
+  }
 
   private async checkMerchantLog(merchantUrl: string, badge: string): Promise<string[]> {
     const l = this.cfg.logs!;
@@ -416,6 +473,7 @@ export class SignetBuyer {
         if (receipt.txHash !== settle.transaction) receiptIssues.push("tx_mismatch");
         if (receipt.buyer !== badge || receipt.payer !== this.cfg.prover.account) receiptIssues.push("buyer_mismatch");
         ledger.append({ type: "delivery", actor: badge, orderId, data: { receiptHash: hashOf(receipt), receiptOk: receiptIssues.length === 0, receiptIssues }, privateRecord: receipt });
+        this.paidOrders.set(orderId, { merchantUrl, order: offer.order, orderHash: offer.orderHash, merchantBadge: merchant.badge, merchantAccounts: [merchant.owner, merchant.agentWallet] });
         return { kind: "done", outcome: { status: "paid", receipt, evaluation: now, consent } };
       });
 

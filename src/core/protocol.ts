@@ -2,6 +2,7 @@ import type { BadgeProof, Challenge } from "./challenge.js";
 import type { InclusionProof, LedgerEntry } from "./ledger.js";
 import type { HolderProof } from "./credential.js";
 import type { SpendProof } from "./spendproof.js";
+import type { OrderPromise } from "./clearing.js";
 import type { SignedMandate, SignedSpend } from "./mandate.js";
 import type { AccountSignature } from "./signing.js";
 import type { AttributeProof, ConsentResult } from "./types.js";
@@ -65,6 +66,8 @@ export interface Order {
   asset: string;
   categories: string[];
   createdAt: string;
+  /** Clearing promise (delivery deadline, refund and appeal windows); part of the order hash. */
+  promise?: OrderPromise;
 }
 
 export interface SignetOffer {

@@ -14,7 +14,10 @@ import type { SignedDirectory } from "./core/directory.js";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { grpcClient, loadConfig, loadWalletExport } from "./concordium/config.js";
 import { ConcordiumPresentationChecker, ConcordiumProofRequester } from "./concordium/proofs.js";
-import { ConcordiumRail } from "./concordium/rail.js";
+import { ConcordiumRail, ccdTransferWithMemo, pltTransferWithMemo } from "./concordium/rail.js";
+import { loadAsset } from "./concordium/asset.js";
+import { TransactionExpiry, TransactionHash } from "@concordium/web-sdk";
+import { Transaction } from "@concordium/web-sdk/transactions";
 import { ConcordiumRegistry } from "./concordium/registry.js";
 import { ConcordiumCredentialReader } from "./concordium/credential.js";
 import { generateHolderKey, type HolderKey } from "./core/credential.js";
@@ -118,6 +121,8 @@ export function liveMerchant(catalog: CatalogItem[], opts: { ledgerFile?: string
     spend: new ConcordiumSpendReader(cfg, grpc),
     // Witnessed log: C2SP checkpoints of this ledger, cosigned by WITNESS_URL, hash anchored by the merchant.
     log: merchantLog(ledger, new ConcordiumAnchorSink(cfg, grpc, merchant)),
+    // Clearing: promise in each offer; refunds are transfers from the merchant with memo signet-refund:<orderHash>.
+    clearing: process.env.SIGNET_CLEARING === "1" ? { refund: liveRefund(cfg, grpc, merchant), arbiter: process.env.CLEARING_ARBITER || undefined } : undefined,
     ledger,
   });
   return { cfg, app, ledger, badge, anchorSink: new ConcordiumAnchorSink(cfg, grpc, merchant) };
@@ -144,4 +149,20 @@ function merchantLog(ledger: AuditLedger, anchor: ConcordiumAnchorSink) {
       }
     : undefined;
   return { publisher, witness, anchor: process.env.SIGNET_ANCHOR_CHECKPOINTS === "1" ? anchor : undefined };
+}
+
+/** Refund: the merchant sends `amount` back to the payer with the refund memo, and waits for finality. */
+function liveRefund(cfg: ReturnType<typeof loadConfig>, grpc: ReturnType<typeof grpcClient>, merchant: ReturnType<typeof loadWalletExport>) {
+  return async (to: string, amount: bigint, asset: string, memo: string): Promise<string> => {
+    const info = await loadAsset(grpc, asset);
+    const { nonce } = await grpc.getNextAccountNonce(merchant.accountAddress);
+    const meta = { sender: merchant.accountAddress, nonce, expiry: TransactionExpiry.futureMinutes(5) };
+    const signed =
+      info.kind === "ccd"
+        ? await Transaction.sign(ccdTransferWithMemo(to, amount.toString(), memo).addMetadata(meta).build(), merchant.signer)
+        : await Transaction.sign(pltTransferWithMemo(to, amount.toString(), asset, info.decimals, memo).addMetadata(meta).build(), merchant.signer);
+    const hash = await grpc.sendTransaction(Transaction.finalize(signed));
+    await grpc.waitForTransactionFinalization(hash, 90_000);
+    return TransactionHash.toHexString(hash);
+  };
 }

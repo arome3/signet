@@ -118,6 +118,17 @@ export class MockWorld {
     this.txIndex.set(txHash, { sender, blockHeight: this.height, blockTime: Date.now() });
   }
 
+  /** A plain transfer with memo signed by `from` (refunds, top-ups); refused if the balance is short. */
+  transfer(from: string, to: string, asset: string, amount: bigint, memo?: string): string {
+    if (this.balance(from, asset) < amount) throw new Error("insufficient_funds");
+    const txHash = randomHex(32);
+    this.mustAccount(from).balances.set(asset, this.balance(from, asset) - amount);
+    this.mint(to, asset, amount);
+    this.transfers.set(txHash, { from, to, asset, amount: amount.toString(), sponsor: from, ...(memo ? { memo } : {}) });
+    this.recordTx(txHash, from);
+    return txHash;
+  }
+
   nextNonce(account: string): bigint {
     return this.nonces.get(account) ?? 1n;
   }

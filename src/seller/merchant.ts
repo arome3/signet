@@ -5,6 +5,7 @@ import { hashOf, randomHex } from "../core/canonical.js";
 import { orderMemo } from "../core/memo.js";
 import { type BadgeProof, type Challenge, checkBadgeProof, decodeHeader, newChallenge, proveBadge } from "../core/challenge.js";
 import { checkApproval } from "../core/consent.js";
+import { signAs, verifySigned } from "../core/signing.js";
 import { ageSpec, checkAgePresentation, type CompanyProof } from "../core/proofs.js";
 import type { Listing } from "../core/directory.js";
 import type { AuditLedger } from "../core/ledger.js";
@@ -13,6 +14,7 @@ import { checkHolderProof, checkMandateCredential, type CredentialRegistryReader
 import { checkSpendProof, type SpendChainReader } from "../core/spendproof.js";
 import { verifyRequest } from "../core/httpsig.js";
 import type { LogPublisher, WitnessResponse } from "../core/witness.js";
+import { complaintHash, deliveryShortfall, finality, refundMemo, type ClearingRecord, type ClearingState, type Complaint, type DeliveryNote, type Resolution, type SignedResolution } from "../core/clearing.js";
 import type { AnchorSink } from "../core/anchor.js";
 import { H, type MandateHeader, type Order, type OrderLine, type Receipt, type SignetOffer } from "../core/protocol.js";
 import { buildReceiptProof, signReceipt } from "../core/receipt.js";
@@ -75,6 +77,21 @@ export interface SellerConfig {
    * Buyers fetch it at /.well-known/signet/checkpoint and check consistency with what they saw before.
    */
   log?: { publisher: LogPublisher; witness?: (body: string) => Promise<WitnessResponse>; anchor?: AnchorSink };
+  /**
+   * Clearing after payment (core/clearing.ts): each offer carries a promise; after capture the merchant
+   * signs a delivery note; owner-approved complaints are refunded (when the merchant's own note shows the
+   * shortfall) or go to the arbiter, whose signed ruling is final after the appeal window.
+   */
+  clearing?: {
+    refund: (to: string, amount: bigint, asset: string, memo: string) => Promise<string>;
+    /** Account of the human arbiter whose signed rulings settle contested complaints. */
+    arbiter?: string;
+    deliverWithinSeconds?: number;
+    refundWindowSeconds?: number;
+    appealSeconds?: number;
+    /** What is actually delivered (default: exactly the order). The offline demo uses it to short-deliver. */
+    deliver?: (order: Order) => { sku: string; qty: number }[];
+  };
   /** Chain reads for spend proofs (mandates with `spendFrom`): spending computed from chain, not trusted. */
   spend?: SpendChainReader;
   ledger: AuditLedger;
@@ -193,6 +210,16 @@ export function createMerchantApp(cfg: SellerConfig) {
       asset: cfg.asset,
       categories: [...new Set(lines.map((l) => l.category))],
       createdAt: new Date().toISOString(),
+      ...(cfg.clearing
+        ? {
+            promise: {
+              deliverBy: new Date(Date.now() + (cfg.clearing.deliverWithinSeconds ?? 3600) * 1000).toISOString(),
+              refundUntil: new Date(Date.now() + (cfg.clearing.refundWindowSeconds ?? 14 * 86400) * 1000).toISOString(),
+              appealSeconds: cfg.clearing.appealSeconds ?? 7 * 86400,
+              acceptance: "lines_and_quantities" as const,
+            },
+          }
+        : {}),
     };
     const orderHash = hashOf(order);
     const session = "ses_" + randomHex(16);
@@ -225,6 +252,84 @@ export function createMerchantApp(cfg: SellerConfig) {
     };
     cfg.ledger.append({ type: "request", actor: cfg.badge, orderId: order.id, data: { buyer: buyerBadge, session, total: order.total, asset: order.asset, categories: order.categories, ageOver }, privateRecord: order });
     res.status(402).setHeader(H.paymentRequired, encodePaymentRequiredHeader(pr)).json({ error: "payment_required", orderId: order.id });
+  }));
+
+  // ---- Clearing --------------------------------------------------------------------------------
+  const clearing = new Map<string, { rec: ClearingRecord; order: Order; owner: string; buyer: string; payer: string; paid: bigint; asset: string }>();
+  const setState = (c: { rec: ClearingRecord }, state: ClearingState, ref?: string) => {
+    const at = new Date();
+    c.rec.state = state;
+    c.rec.history.push({ state, at: at.toISOString(), ...(ref ? { ref } : {}) });
+    c.rec.provisionalUntil = new Date(at.getTime() + (c.rec.promise?.appealSeconds ?? 0) * 1000).toISOString();
+    cfg.ledger.append({ type: "clearing", actor: cfg.badge, orderId: c.rec.orderId, data: { state, ...(ref ? { ref } : {}), provisionalUntil: c.rec.provisionalUntil } });
+  };
+  async function openClearing(order: Order, orderHash: string, who: { owner: string; buyer: string; payer: string; paid: bigint; asset: string }) {
+    const c = { rec: { orderId: order.id, orderHash, state: "captured" as ClearingState, promise: order.promise, provisionalUntil: new Date().toISOString(), history: [] } as ClearingRecord, order, ...who };
+    clearing.set(order.id, c);
+    setState(c, "captured");
+    // Groceries are handed over at once; the note says what was actually delivered and is signed.
+    const note: DeliveryNote = { v: 1, orderId: order.id, orderHash, lines: cfg.clearing?.deliver?.(order) ?? order.lines.map((l) => ({ sku: l.sku, qty: l.qty })), deliveredAt: new Date().toISOString() };
+    c.rec.delivery = { note, merchantSignature: await signAs(cfg.prover, "signet-delivery", note) };
+    setState(c, "delivered", hashOf(note));
+  }
+  async function payRefund(c: { rec: ClearingRecord; payer: string; asset: string }, amount: bigint): Promise<string> {
+    return cfg.clearing!.refund(c.payer, amount, c.asset, refundMemo(c.rec.orderHash));
+  }
+
+  app.get("/orders/:id/clearing", (req: Request, res: Response) => {
+    const c = clearing.get(req.params.id);
+    if (!c) return res.status(404).json({ error: "unknown_order" });
+    res.json({ ...c.rec, finality: finality(c.rec) });
+  });
+
+  // An owner-approved complaint. Refunded at once when the merchant's own signed note shows the shortfall
+  // claimed; otherwise contested and left to the arbiter.
+  app.post("/orders/:id/complaint", guarded(async (req: Request, res: Response) => {
+    const c = clearing.get(req.params.id);
+    if (!c || !cfg.clearing) return reject(res, 404, ["unknown_order"]);
+    const complaint = req.body?.complaint as Complaint | undefined;
+    const approval = req.body?.approval as ConsentResult | undefined;
+    const issues: string[] = [];
+    if (c.rec.state !== "delivered") issues.push(`complaint_not_open:${c.rec.state}`);
+    if (!complaint || complaint.v !== 1 || complaint.orderId !== c.rec.orderId || complaint.orderHash !== c.rec.orderHash || complaint.asset !== c.asset || !Array.isArray(complaint.failed) || complaint.failed.length === 0 || !/^\d+$/.test(String(complaint.refund)))
+      return reject(res, 400, ["complaint_malformed"]);
+    if (BigInt(complaint.refund) > c.paid) issues.push("refund_exceeds_payment");
+    if (c.rec.promise && Date.now() > Date.parse(c.rec.promise.refundUntil)) issues.push("refund_window_closed");
+    const ok = await checkApproval(approval, { owner: c.owner, agent: c.buyer, orderHash: complaintHash(complaint), merchant: cfg.badge, amount: complaint.refund, asset: complaint.asset }, cfg.verifier, cfg.proofs?.checker);
+    issues.push(...ok.issues.map((i) => `complaint_${i}`));
+    if (issues.length) return reject(res, 403, issues, c.buyer);
+    c.rec.complaint = complaint;
+    setState(c, "disputed", complaintHash(complaint));
+    const own = deliveryShortfall(c.order, c.rec.delivery!.note);
+    const claimed = BigInt(complaint.refund);
+    if (claimed <= own.refund && complaint.failed.every((f) => own.failed.includes(f))) {
+      const refundTx = await payRefund(c, claimed);
+      const resolution: Resolution = { v: 1, orderId: c.rec.orderId, orderHash: c.rec.orderHash, complaintHash: complaintHash(complaint), outcome: "refunded", refund: claimed.toString(), refundTx, by: "merchant", reason: `merchant's own delivery note confirms: ${own.failed.join(", ")}`, decidedAt: new Date().toISOString() };
+      c.rec.resolution = { resolution, signature: await signAs(cfg.prover, "signet-resolution", resolution) };
+      setState(c, "refunded", refundTx);
+    }
+    res.json({ ...c.rec, finality: finality(c.rec) });
+  }));
+
+  // The arbiter's signed ruling on a contested complaint.
+  app.post("/orders/:id/ruling", guarded(async (req: Request, res: Response) => {
+    const c = clearing.get(req.params.id);
+    if (!c || !cfg.clearing?.arbiter) return reject(res, 404, ["unknown_order"]);
+    const sr = req.body as SignedResolution | undefined;
+    const r = sr?.resolution;
+    if (c.rec.state !== "disputed" || !c.rec.complaint) return reject(res, 409, [`not_disputed:${c.rec.state}`]);
+    if (!r || r.by !== "arbiter" || r.orderId !== c.rec.orderId || r.complaintHash !== complaintHash(c.rec.complaint) || !["refunded", "rejected"].includes(r.outcome) || !/^\d+$/.test(String(r.refund)) || BigInt(r.refund) > c.paid)
+      return reject(res, 400, ["ruling_malformed"]);
+    if (!(await verifySigned(cfg.verifier, sr!.signature, "signet-resolution", r, [cfg.clearing.arbiter]))) return reject(res, 403, ["ruling_not_by_arbiter"]);
+    if (r.outcome === "refunded") {
+      const refundTx = await payRefund(c, BigInt(r.refund));
+      c.rec.resolution = { resolution: r, signature: sr!.signature };
+      setState(c, "refunded", refundTx);
+    } else {
+      c.rec.resolution = { resolution: r, signature: sr!.signature };
+      setState(c, "rejected", hashOf(r));
+    }
+    res.json({ ...c.rec, finality: finality(c.rec) });
   }));
 
   // Request-signature nonces, kept until their signature expires (replays inside the window are refused).
@@ -278,10 +383,12 @@ export function createMerchantApp(cfg: SellerConfig) {
     // mandate check still cannot get paid outside the owner's limits.
     const mandateHeader = decodeHeader<MandateHeader>(req.header(H.mandate));
     let mandateCheck: { hash?: string; evaluation?: MandateEvaluation } = {};
+    let mandateOwner: string | undefined;
     let approvalAuditTx: string | undefined;
     if (!mandateHeader) issues.push("mandate_missing");
     else {
       const m = await checkSignedMandate(mandateHeader.mandate, { agent: p.buyerBadge, owner: verdict.owner, publishedHash: verdict.mandateHash }, cfg.verifier);
+      mandateOwner = m.mandate?.owner;
       issues.push(...m.issues);
       if (m.mandate && m.issues.length === 0 && (m.mandate.credential || cfg.credentials?.require)) {
         // Revocation is read from chain on every payment: the owner's Stop works without the agent.
@@ -410,6 +517,7 @@ export function createMerchantApp(cfg: SellerConfig) {
     store.save();
     cfg.ledger.append({ type: "payment_settled", actor: cfg.badge, orderId, data: { amount: receipt.paid, asset: receipt.asset, txHash: s.transaction, buyer: proof.badge, direction: "in" } });
     cfg.ledger.append({ type: "delivery", actor: cfg.badge, orderId, data: { receiptHash: hashOf(receipt) }, privateRecord: receipt });
+    if (cfg.clearing && mandateOwner) await openClearing(p.order, p.orderHash, { owner: mandateOwner, buyer: proof.badge, payer: receipt.payer, paid: BigInt(receipt.paid), asset: receipt.asset });
     void publishLog();
     res.status(200).setHeader(H.paymentResponse, encodePaymentResponseHeader(s)).json(receipt);
   }));

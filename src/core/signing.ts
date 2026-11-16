@@ -13,7 +13,15 @@ export interface AccountSignature {
   sig: unknown;
 }
 
-export type SigningPurpose = "signet-mandate" | "signet-spend" | "signet-approval" | "signet-receipt" | "signet-listing" | "signet-directory";
+export type SigningPurpose =
+  | "signet-mandate"
+  | "signet-spend"
+  | "signet-approval"
+  | "signet-receipt"
+  | "signet-listing"
+  | "signet-directory"
+  | "signet-delivery"
+  | "signet-resolution";
 
 export function signingMessage(purpose: SigningPurpose, payload: unknown): string {
   return canonicalJson({ purpose, v: 1, payload });
