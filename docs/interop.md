@@ -1,0 +1,35 @@
+# Signet and the agent-payment standards
+
+How each piece of Signet maps onto the standards around it, and what Signet adds.
+
+| Standard | What Signet implements | Where |
+|---|---|---|
+| **x402 v2** (`exact` on Concordium) | Payments through `@x402/concordium`, sponsored by the merchant, with a `signet:<orderHash>` memo | `src/concordium/rail.ts` |
+| x402 `offer-receipt` extension | Signed offers in the 402 and signed receipts on settlement (JWS, EdDSA); signer authorised by DNS `_controllers.<domain>` | `src/core/offerreceipt.ts` |
+| x402 `http-message-signatures` extension | Advertised in the 402; agents sign `/pay` with RFC 9421 | `src/seller/merchant.ts` |
+| x402 `auth-capture` | Clearing uses its vocabulary (authorize, capture, void, refund, reclaim). Testnet: capture then refund or ruling. A held authorization needs a protocol-level lock (devnet) | `src/core/clearing.ts` |
+| **AP2 v0.2** | Open payment and checkout mandates (SD-JWT) exported from the signed mandate; closed payment mandate (KB-SD-JWT) and AP2's verifier rules; the budget total comes from Signet's spend proof | `src/core/ap2.ts`, `src/core/sdjwt.ts` |
+| **A2A** Agent Card extensions | `signet-mandate/v1` beside Concordium's badge extension, with `verify` steps and `trustNotes` | `src/core/a2a.ts` |
+| **RFC 9421 / Web Bot Auth** | `sig1` in the Web Bot Auth profile (tag `web-bot-auth`, JWK-thumbprint `keyid`, Signature-Agent dictionary); key resolved from the chain credential | `src/core/httpsig.ts` |
+| **Visa TAP** | `sig2` tagged `agent-payer-auth` on payment requests, same key, 8-minute window | `src/buyer/agent.ts` |
+| **C2SP** signed-note, tlog-checkpoint, tlog-cosignature, tlog-witness | Checkpoints of both ledgers, a witness that cosigns only consistent trees, buyers that refuse split views | `src/core/tlog.ts`, `src/core/witness.ts` |
+| **RFC 9162** | Merkle tree hash, inclusion and consistency proofs | `src/core/tlog.ts` |
+| **Concordium CIS-8004** | Badges for agent and merchant; owner owns the agent's badge; `agentWallet`; `revoke` as the permanent Stop | `src/concordium/registry*.ts`, `scripts/testnet.ts` |
+| **Concordium CIS-4** (Web3 ID) | The mandate as a revocable credential in the owner's registry (template module); status read before every settlement | `src/core/credential.ts`, `scripts/credential.ts` |
+| **Concordium Verify & Access** | Owner approvals and order-bound age proofs from the Browser Wallet; company proof (Global FinReg) | `src/core/proofs.ts`, `src/concordium/proofs.ts` |
+| **EU AI Act** Art. 12, 14, 26 | Evidence pack per order (voluntary) | `src/core/evidence.ts` |
+
+## Verifiable Intent (Mastercard and Google) layers in Signet
+
+Verifiable Intent chains three credentials: L1 from an issuer to the user, L2 from the user to the agent
+(a mandate with constraints, bound to the agent's key), and L3 from the agent per transaction. Signet has
+the same chain, rooted in Concordium identity instead of a card issuer:
+
+| Layer | Verifiable Intent | Signet | Checked by |
+|---|---|---|---|
+| L1 | Issuer credential binding the user's key | The owner's Concordium account, whose credential was issued by an identity provider (Concordium ID); revealed only under court order | Merchants read the account and its identity provider from chain; approvals are ZK proofs from that account credential |
+| L2 | User-signed mandate with constraints and the agent's `cnf` key | The owner-signed mandate, registered as a CIS-4 credential whose holder key is the agent's key; exported as an AP2 open mandate (`cnf` = holder key) | Mandate signature by the badge owner, credential status, metadata hash binding |
+| L3 | Agent-signed checkout and payment | Per order: holder-key signature, RFC 9421 request signature, AP2 closed payment mandate | Merchants, before settling |
+
+Status (16 Nov 2026): the AP2 closed mandate is produced and verified by the AP2 module but not yet sent
+with live payments; the other L3 signatures are sent and checked on every payment.
