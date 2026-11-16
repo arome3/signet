@@ -23,7 +23,8 @@ balance (or lock) forbids. Then clearing settles what happens if the order still
   categories, verified businesses only) and registers the mandate as a CIS-4 credential in their own
   registry (Concordium's template module, no Rust). Merchants read its status on chain before every
   settlement and require a holder-key signature on each order. **Stop** = one revocation; the agent is
-  refused everywhere from the next block (`npm run credential -- revoke`).
+  refused everywhere from the next block (`npm run credential -- revoke`, reversible; `npm run testnet --
+  retire agent --permanently` revokes the badge itself).
 - **Owner approval in their own wallet.** Anything outside the mandate goes to the owner's Concordium
   Browser Wallet; the request is anchored (CCDVRA) and bound to the exact approval text; the merchant
   checks the ZK proof on chain and anchors the check (CCDVAA).
@@ -35,7 +36,9 @@ balance (or lock) forbids. Then clearing settles what happens if the order still
   transaction the agent's account sent; the merchant recounts them against the account nonce, so two shops
   that never talk enforce one daily limit.
 - **Signed requests (RFC 9421, Web Bot Auth profile).** `/pay` requests, x402 payment included, are signed
-  with the credential's holder key; the merchant resolves the key from chain, not from a URL.
+  with the credential's holder key (plus a Visa TAP `agent-payer-auth` signature); the merchant resolves the
+  key from chain, not from a URL. Offers and receipts are signed too (x402 `offer-receipt`), with the signing
+  key authorised by the merchant's DNS.
 - **Payments.** x402 `exact` on Concordium (`@x402/concordium`): sponsored by the merchant, so the agent
   holds no CCD for fees; a `signet:<orderHash>` memo on every transfer; stablecoin PLTs with allow-list
   checks; `npm run allowance` keeps the agent's balance at its daily limit (the testnet hard cap).
@@ -44,6 +47,7 @@ balance (or lock) forbids. Then clearing settles what happens if the order still
   human arbiter rules. Outcomes are provisional until the appeal window passes.
 - **Witnessed log.** C2SP checkpoints of the merchant's ledger, cosigned by a witness only if they extend
   the last one (`npm run witness`), anchored on chain; agents refuse a merchant that shows a forked history.
+  The agent's own log is witnessed the same way.
 - **Evidence pack per order.** Who authorised what, every decision with its reason, what moved, and how to
   check it, mapped to EU AI Act Art. 12, 14 and 26 (voluntary) with six-month retention. No personal data.
 - **Interop.** AP2 v0.2 open-mandate export (SD-JWT; issuer = the owner's CIS-4 registry, cnf = the
@@ -55,7 +59,7 @@ balance (or lock) forbids. Then clearing settles what happens if the order still
 
 ```bash
 npm install
-npm test               # 230 tests
+npm test               # 247 tests, including property (fast-check) and chaos tests
 npm run demo           # 9 scenarios on a local mock of Concordium
 npm run demo:attacks   # "try to break it": 9 published attacks, a compromised agent, all refused
 ```
@@ -99,7 +103,7 @@ src/owner       owner approval page for the Browser Wallet
 src/mock        offline Concordium stand-in (registry, CIS-4, PLT, sponsored tx, nonces, RegisterData)
 scripts         testnet setup, credential, allowance, ap2, evidence, company proof, agent
 demo            offline scenarios, attack scene, testnet runner
-docs            threat model
+docs            threat model, standards mapping (interop.md)
 ```
 
 Status (16 Nov 2026): everything above is built and tested offline against the mock chain. On testnet so
