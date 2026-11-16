@@ -134,6 +134,8 @@ export interface ChainReader {
  */
 export interface DomainVerifier {
   verify(domain: string, account: string): Promise<boolean>;
+  /** TXT records at `_controllers.<domain>` (x402 offer-and-receipt signer authorization). */
+  controllers?(domain: string): Promise<string[]>;
 }
 
 // ---- Concordium verifiable presentations (Verify & Access V1), mock or live ------------------------

@@ -6,6 +6,7 @@ import { AuditLedger } from "../src/core/ledger.js";
 import { mandateHash, parseMandate, signMandate, type Mandate } from "../src/core/mandate.js";
 import { credentialMetadataHash, generateHolderKey, type HolderKey } from "../src/core/credential.js";
 import { LogPublisher, Witness } from "../src/core/witness.js";
+import { controllerTxt } from "../src/core/offerreceipt.js";
 import type { ConsentProvider, ConsentRequest } from "../src/core/types.js";
 import { SignetBuyer, type DeliveryOutcome, type PurchaseOutcome } from "../src/buyer/agent.js";
 import { buildDirectory, signListing } from "../src/core/directory.js";
@@ -87,6 +88,8 @@ export async function buildMockScenario(
     witness?: boolean;
     /** Clearing: FreshMart promises delivery and refunds; `shortDeliver` lists skus it hands over one short. */
     clearing?: { shortDeliver?: string[]; appealSeconds?: number };
+    /** x402 offer-and-receipt: FreshMart signs offers and receipts; its DNS authorises the key; Kit requires it. */
+    signedOffers?: boolean;
   } = {},
 ) {
   const world = new MockWorld();
@@ -120,6 +123,8 @@ export async function buildMockScenario(
   }
   const shopProofs = wp ? { requester: world.proofRequester(shop.address), checker: world.presentationChecker(shop.address), ageIssuers: [MOCK_IDP.human, MOCK_IDP.agent] } : undefined;
   const arbiter = world.createAccount("human");
+  const offerKey = opts.signedOffers ? generateHolderKey() : undefined;
+  if (offerKey) world.dnsTxt.set("_controllers.freshmart.example", [controllerTxt(offerKey.publicKey)]);
   const witnessKey = generateHolderKey();
   const shopLog = opts.witness ? new LogPublisher("freshmart.example/signet-log", generateHolderKey().privateKey, merchantLedger) : undefined;
   const kitLedger = new AuditLedger();
@@ -147,6 +152,7 @@ export async function buildMockScenario(
       companyProof,
       credentials: { reader: world.credentialReader() },
       spend: world.spendReader(),
+      offerKey,
       log: shopLog && witness ? { publisher: shopLog, witness: (b) => witness.addCheckpoint(b), anchor: world.anchorSink(shop.address) } : undefined,
       clearing: opts.clearing
         ? {
@@ -260,6 +266,7 @@ export async function buildMockScenario(
     spendReader: world.spendReader(),
     logs: witness ? { witnessVkeys: [witness.vkey], requireWitness: true } : undefined,
     log: kitLog && witness ? { publisher: kitLog, witness: (b) => witness.addCheckpoint(b) } : undefined,
+    requireSignedOffers: opts.signedOffers,
   });
   kitLedger.append({ type: "mandate_published", actor: kitBadge, data: { mandate: kit.mandateHash, owner: ada.address, asset: mandate.asset, perPaymentLimit: mandate.perPaymentLimit, dailyLimit: mandate.dailyLimit } });
 

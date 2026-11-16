@@ -14,6 +14,7 @@ import { checkHolderProof, checkMandateCredential, type CredentialRegistryReader
 import { checkSpendProof, type SpendChainReader } from "../core/spendproof.js";
 import { verifyRequest } from "../core/httpsig.js";
 import type { LogPublisher, WitnessResponse } from "../core/witness.js";
+import { OFFER_RECEIPT, signOffer, signReceiptArtifact } from "../core/offerreceipt.js";
 import { complaintHash, deliveryShortfall, finality, refundMemo, type ClearingRecord, type ClearingState, type Complaint, type DeliveryNote, type Resolution, type SignedResolution } from "../core/clearing.js";
 import type { AnchorSink } from "../core/anchor.js";
 import { H, type MandateHeader, type Order, type OrderLine, type Receipt, type SignetOffer } from "../core/protocol.js";
@@ -92,6 +93,11 @@ export interface SellerConfig {
     /** What is actually delivered (default: exactly the order). The offline demo uses it to short-deliver. */
     deliver?: (order: Order) => { sku: string; qty: number }[];
   };
+  /**
+   * x402 offer-and-receipt: signs offers (402) and receipts (settlement) with this Ed25519 key. Publish
+   * TXT `_controllers.<domain>` = controllerTxt(publicKey) so agents can check the key is the domain's.
+   */
+  offerKey?: { privateKey: string; publicKey: string };
   /** Chain reads for spend proofs (mandates with `spendFrom`): spending computed from chain, not trusted. */
   spend?: SpendChainReader;
   ledger: AuditLedger;
@@ -121,6 +127,7 @@ export function createMerchantApp(cfg: SellerConfig) {
   /** Orders, used payment signatures and spend received per agent; persisted when cfg.stateFile is set. */
   const store = new MerchantStore(cfg.stateFile);
   const pending = store.orders;
+  const resourceUrlOf = (orderId: string) => `https://${cfg.domain ?? "localhost"}/orders/${orderId}/pay`;
   const app = express();
   app.use(express.json());
 
@@ -248,6 +255,10 @@ export function createMerchantApp(cfg: SellerConfig) {
         // x402 http-message-signatures extension: agents sign /pay with RFC 9421 (Web Bot Auth profile),
         // keyed by their mandate credential's holder key, which merchants resolve from chain.
         "http-message-signatures": { info: { registrationUrl: `https://${cfg.domain ?? "localhost"}/.well-known/signet`, signatureSchemes: ["ed25519"], tags: ["web-bot-auth"] } },
+        // x402 offer-and-receipt: the offer signed with a key the domain's _controllers TXT authorises.
+        ...(cfg.offerKey
+          ? { [OFFER_RECEIPT]: { info: { offers: [signOffer({ version: 1, resourceUrl: resourceUrlOf(order.id), scheme: requirements.scheme, network: requirements.network, asset: requirements.asset, payTo: requirements.payTo, amount: requirements.amount, validUntil: challenge.exp }, cfg.offerKey.privateKey, cfg.offerKey.publicKey)] } } }
+          : {}),
       },
     };
     cfg.ledger.append({ type: "request", actor: cfg.badge, orderId: order.id, data: { buyer: buyerBadge, session, total: order.total, asset: order.asset, categories: order.categories, ageOver }, privateRecord: order });
@@ -519,6 +530,8 @@ export function createMerchantApp(cfg: SellerConfig) {
     cfg.ledger.append({ type: "delivery", actor: cfg.badge, orderId, data: { receiptHash: hashOf(receipt) }, privateRecord: receipt });
     if (cfg.clearing && mandateOwner) await openClearing(p.order, p.orderHash, { owner: mandateOwner, buyer: proof.badge, payer: receipt.payer, paid: BigInt(receipt.paid), asset: receipt.asset });
     void publishLog();
+    if (cfg.offerKey)
+      s.extensions = { ...(s.extensions ?? {}), [OFFER_RECEIPT]: { info: { receipt: signReceiptArtifact({ version: 1, network: s.network, resourceUrl: resourceUrlOf(orderId), payer: receipt.payer, issuedAt: Math.floor(Date.now() / 1000) }, cfg.offerKey.privateKey, cfg.offerKey.publicKey) } } };
     res.status(200).setHeader(H.paymentResponse, encodePaymentResponseHeader(s)).json(receipt);
   }));
 

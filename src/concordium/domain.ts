@@ -15,4 +15,12 @@ export class DnsDomainVerifier implements DomainVerifier {
       return false;
     }
   }
+
+  async controllers(domain: string): Promise<string[]> {
+    try {
+      return (await resolveTxt(`_controllers.${domain}`)).map((chunks) => chunks.join(""));
+    } catch {
+      return [];
+    }
+  }
 }

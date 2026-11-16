@@ -14,6 +14,7 @@ import type { SpendChainReader, SpendFrom, SpendProof } from "../core/spendproof
 import { mergeSignatureHeaders, signRequest, TAP_PAYER_TAG } from "../core/httpsig.js";
 import { checkLogView, type LogPublisher, type LogView, type WitnessResponse } from "../core/witness.js";
 import type { AnchorSink } from "../core/anchor.js";
+import { controllersFromTxt, OFFER_RECEIPT, verifyArtifact, type OfferPayload, type ReceiptPayload } from "../core/offerreceipt.js";
 import { complaintHash, deliveryShortfall, type ClearingRecord, type Complaint } from "../core/clearing.js";
 import { parseCheckpointBody, parseNote } from "../core/tlog.js";
 import { checkMandateCredential, holderPublicKey, proveHolder, type CredentialRegistryReader } from "../core/credential.js";
@@ -78,6 +79,8 @@ export interface BuyerConfig {
   logs?: { witnessVkeys: string[]; requireWitness?: boolean };
   /** This agent's own log: C2SP checkpoints of its ledger, cosigned by a witness after each payment. */
   log?: { publisher: LogPublisher; witness?: (body: string) => Promise<WitnessResponse>; anchor?: AnchorSink };
+  /** Refuse merchants whose 402 has no x402 offer signed by a key their domain authorises. */
+  requireSignedOffers?: boolean;
   /** Where this agent's HTTP message signature key directory is published (Signature-Agent). */
   agentUrl?: string;
   /** How long to wait for the owner's answer before treating it as "no". Default 10 minutes. */
@@ -333,6 +336,17 @@ export class SignetBuyer {
     // for the age range only. A merchant fishing for name, nationality or more is refused here.
     if (offer.requires.ageOver && offer.requires.ageRequest) merchantIssues.push(...checkAgeRequest(offer.requires.ageRequest, offer.orderHash, offer.requires.ageOver));
     if (this.cfg.logs) merchantIssues.push(...(await this.checkMerchantLog(merchantUrl, offer.merchant.badge)));
+    // x402 offer-and-receipt: a signed offer whose key the listed domain authorises, matching the terms asked.
+    const signedOffers = pr.extensions?.[OFFER_RECEIPT] as { info?: { offers?: unknown[] } } | undefined;
+    let offerDids: string[] = [];
+    if (signedOffers || this.cfg.requireSignedOffers) {
+      const domain = listed.listing?.domain;
+      offerDids = domain && d.domains.controllers ? controllersFromTxt(await d.domains.controllers(domain).catch(() => [])) : [];
+      const v = verifyArtifact<OfferPayload>(signedOffers?.info?.offers?.[0], offerDids, { network: req.network, asset: req.asset, payTo: req.payTo, amount: req.amount, scheme: req.scheme });
+      merchantIssues.push(...v.issues.map((i) => `offer_${i}`));
+      if (v.payload && domain && !v.payload.resourceUrl.startsWith(`https://${domain}/`)) merchantIssues.push("offer_resource_not_merchant_domain");
+      if (v.payload?.validUntil !== undefined && v.payload.validUntil < Math.floor(Date.now() / 1000)) merchantIssues.push("offer_expired");
+    }
     const company = this.cfg.proofs ? await this.companyOf(merchantUrl, merchant) : undefined;
     const business = merchant.ownerKind === "business" && (company?.ok || !this.cfg.proofs?.requireCompanyProof);
     const merchantOk = merchant.verified && merchantIssues.length === 0;
@@ -486,6 +500,12 @@ export class SignetBuyer {
         if (receipt.paid !== req.amount || receipt.asset !== req.asset || receipt.payTo !== req.payTo) receiptIssues.push("terms_mismatch");
         if (receipt.txHash !== settle.transaction) receiptIssues.push("tx_mismatch");
         if (receipt.buyer !== badge || receipt.payer !== this.cfg.prover.account) receiptIssues.push("buyer_mismatch");
+        // The x402 signed receipt, when the merchant signs offers: portable proof of payment for this payer.
+        const x402Receipt = (settle.extensions?.[OFFER_RECEIPT] as { info?: { receipt?: unknown } } | undefined)?.info?.receipt;
+        if (signedOffers) {
+          const rv = verifyArtifact<ReceiptPayload>(x402Receipt, offerDids, { payer: this.cfg.prover.account, network: settle.network });
+          receiptIssues.push(...rv.issues.map((i) => `x402_receipt_${i}`));
+        }
         ledger.append({ type: "delivery", actor: badge, orderId, data: { receiptHash: hashOf(receipt), receiptOk: receiptIssues.length === 0, receiptIssues }, privateRecord: receipt });
         void this.publishLog();
         this.paidOrders.set(orderId, { merchantUrl, order: offer.order, orderHash: offer.orderHash, merchantBadge: merchant.badge, merchantAccounts: [merchant.owner, merchant.agentWallet] });

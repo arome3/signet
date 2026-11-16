@@ -14,7 +14,7 @@ say(`${c.bold}Signet demo: a shopping agent that can prove who answers for it${c
 say(`${c.dim}Mode: offline mock of Concordium (registry, identity, PLT, sponsored tx, RegisterData).${c.reset}\n`);
 
 // The live design, offline: Ada approves and proves her age in her wallet, FreshMart proves its company.
-const s = await buildMockScenario({ walletProofs: true, credential: true, spendProof: true, witness: true, clearing: { shortDeliver: ["eggs"] } });
+const s = await buildMockScenario({ walletProofs: true, credential: true, spendProof: true, witness: true, clearing: { shortDeliver: ["eggs"] }, signedOffers: true });
 const steps = [...STEPS, SHORT_DELIVERY_STEP, STOP_STEP];
 say(`Owner Ada (human identity)     ${c.dim}${s.ada.address}${c.reset}`);
 say(`Agent "Kit" badge              ${s.kitBadge}  ${c.dim}(owned by Ada; she approves and proves her age in her own wallet)${c.reset}`);

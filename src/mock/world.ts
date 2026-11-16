@@ -425,7 +425,10 @@ export class MockWorld {
   }
 
   domainVerifier(): DomainVerifier {
-    return { verify: async (domain, account) => (this.dnsTxt.get(`_signet.${domain.toLowerCase()}`) ?? []).includes(`signet-account=${account}`) };
+    return {
+      verify: async (domain, account) => (this.dnsTxt.get(`_signet.${domain.toLowerCase()}`) ?? []).includes(`signet-account=${account}`),
+      controllers: async (domain) => this.dnsTxt.get(`_controllers.${domain.toLowerCase()}`) ?? [],
+    };
   }
 
   /** Finalized-chain view for receipt verification. */
