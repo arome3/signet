@@ -1,0 +1,39 @@
+# Signet threat model
+
+Signet assumes the agent's language model can be fooled. Each threat below names the defence that stops
+it and the test that fails if that defence is removed. Checks fail closed: a check that cannot run is a no.
+
+**Assets:** the owner's funds; the owner's personal data; the merchant's goods; the integrity of both logs.
+
+**Trust assumptions:** Concordium consensus and the identity providers are honest; the owner's wallet is
+not compromised; at least one of the merchant and the witness is honest about the merchant's log.
+
+| Threat | Attacker | Defence | Tests |
+|---|---|---|---|
+| Prompt injection changes payee or amount | page or email text | Tools take offer handles only; payee and price come from the signed offer and directory; the merchant re-checks | `attacks.test.ts` (1-7), `security.test.ts` |
+| Fake, cloned or look-alike shop | phisher | Badge proof per order, Agent Card hash, signed directory with DNS binding, company proof | `attacks.test.ts` (2, 5, 6), `directory.test.ts`, `wallet-proofs.test.ts` |
+| Price swap after listing | merchant | Listed price vs asked price; approval bound to order and text hash | `attacks.test.ts` (3), `directory.test.ts` |
+| Smuggled items | page text | Owner approves the exact cart | `attacks.test.ts` (4) |
+| Replay of payment, approval, request | anyone on the wire | Single-use orders and payments, session-bound challenges, order memo, RFC 9421 nonces | `replay.test.ts`, `attacks.test.ts` (8), `httpsig.test.ts` |
+| Runaway spending | broken or hijacked loop | Daily limit, owner approval, agent balance as hard cap | `attacks.test.ts` (9), `allowance.test.ts` |
+| Understating spend to a second merchant | agent | Spend proof recounted against the account nonce | `spendproof.test.ts` |
+| Agent keeps paying after owner says stop | compromised runtime | CIS-4 credential revoked; every merchant reads status on chain | `credential.test.ts` |
+| Request forged as the agent | impersonator | RFC 9421 signature by the active credential's holder key | `httpsig.test.ts` |
+| Merchant over-asks personal data | merchant | Agent refuses proof requests beyond the age range | `wallet-proofs.test.ts` |
+| Wrong or short delivery | merchant | Promise in the order hash, signed delivery note, owner-approved complaint, refund or arbiter ruling | `clearing.test.ts` |
+| Payment approval reused as complaint | agent | Complaint approval bound to the complaint's own hash | `clearing.test.ts` |
+| Log rewritten or split view | merchant | Witness cosigns only consistent checkpoints; agents check consistency; anchors | `witness.test.ts` |
+| Token rules bypassed | anyone | Allow list, deny list and pause checked before signing and settling | `allowance.test.ts` |
+| Parser abuse (huge or deep input) | anyone | Caps on headers, requests, notes, SD-JWT, proofs | `security.test.ts`, `wallet-proofs.test.ts`, `spendproof.test.ts` |
+| Merchant crash mid-settlement | operator | State written before replying; in-flight orders never paid twice | `persistence.test.ts` |
+| Node outage | network | Reads retried; checks fail closed; sends never retried blindly | `retry.test.ts` |
+
+## Residual risks
+
+- **Stolen agent keys:** loss is bounded by the agent account's balance on testnet (the allowance); a
+  protocol-level lock (devnet now, testnet in January 2027) limits recipients as well.
+- **Merchant and witness colluding:** a split view could go undetected until the anchors are compared;
+  more independent witnesses reduce this.
+- **Within-mandate mistakes:** an agent can buy the wrong thing within its limits; clearing gives a
+  refund path but not insurance.
+- **Wallet compromise:** an attacker with the owner's wallet can approve anything; out of scope.
