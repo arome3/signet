@@ -102,6 +102,16 @@ export interface HolderKey {
   publicKey: string;
 }
 
+/** Ed25519 private key object from a 32-byte hex seed. */
+export function edPrivateKey(seedHex: string) {
+  return createPrivateKey({ key: Buffer.concat([PKCS8_ED25519, Buffer.from(seedHex, "hex")]), format: "der", type: "pkcs8" });
+}
+
+/** Ed25519 public key object from 32 raw bytes (hex). */
+export function edPublicKey(pubHex: string) {
+  return createPublicKey({ key: Buffer.concat([SPKI_ED25519, Buffer.from(pubHex, "hex")]), format: "der", type: "spki" });
+}
+
 export function generateHolderKey(): HolderKey {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const seed = privateKey.export({ format: "der", type: "pkcs8" }).subarray(-32);

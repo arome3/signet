@@ -28,6 +28,7 @@ import { DnsDomainVerifier } from "../src/concordium/domain.js";
 import { ConcordiumRegistry, registryTool } from "../src/concordium/registry.js";
 import { mandateHash } from "../src/core/mandate.js";
 import { loadSignedMandate } from "../src/core/mandate-file.js";
+import { signetMandateExtension, withSignetExtension } from "../src/core/a2a.js";
 
 if (existsSync(".env")) process.loadEnvFile(".env");
 const cfg = loadConfig();
@@ -113,9 +114,17 @@ async function card(r: Role, uriArg?: string) {
       ? [{ id: "shop", name: "Shop within a mandate", description: "Buys from verified merchants within its owner's limits", tags: ["signet", "x402"] }]
       : [{ id: "sell", name: "Sell groceries over x402", description: "Quotes and settles orders for verified agents", tags: ["signet", "x402"] }],
   });
-  const json: string = built.agent_card_json;
+  let json: string = built.agent_card_json;
+  if (createHash("sha256").update(json).digest("hex") !== built.metadata_hash_hex) throw new Error("registry hash does not match the card bytes; not writing");
+  // The agent's card also carries Signet's A2A extension (signet-mandate/v1) next to the badge extension.
+  const mandateFile = process.env.SIGNED_MANDATE_FILE ?? "out/mandate.signed.json";
+  if (isAgent && process.env.SIGNET_MANDATE_URL && existsSync(mandateFile) && process.env.AGENT_BADGE) {
+    const { mandate } = loadSignedMandate(mandateFile, process.env.AGENT_BADGE);
+    const ext = signetMandateExtension(mandate, { chain: loadConfig().caip2.replace(/^ccd:/, ""), mandateUrl: process.env.SIGNET_MANDATE_URL, ap2Url: process.env.SIGNET_AP2_URL });
+    json = JSON.stringify(withSignetExtension(JSON.parse(json), ext), null, 2);
+    console.log(`Added A2A extension ${ext.uri}`);
+  }
   const sha = createHash("sha256").update(json).digest("hex");
-  if (sha !== built.metadata_hash_hex) throw new Error("registry hash does not match the card bytes; not writing");
   writeFileSync(`${OUT}/${r}-card.json`, json);
   save(r, { ...prev, account: acc.address, agentUri: uri, metadataHash: sha, cardFile: `${OUT}/${r}-card.json`, pinned: prev.tokenId === undefined ? undefined : false });
   const next = prev.tokenId === undefined ? `npm run testnet -- register ${r}` : `npm run testnet -- pin ${r}`;
