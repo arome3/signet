@@ -3,6 +3,7 @@ import { anchorPending } from "../src/core/anchor.js";
 import { formatAmount } from "../src/core/mandate.js";
 import { verifyReceipt } from "../src/core/receipt.js";
 import { accountabilityReport } from "../src/core/report.js";
+import { buildEvidencePack, evidenceMarkdown } from "../src/core/evidence.js";
 import { fetchReceiptProof } from "../src/buyer/agent.js";
 import { buildMockScenario, SHORT_DELIVERY_STEP, STEPS, STOP_STEP } from "./scenario.js";
 
@@ -62,7 +63,19 @@ say(`   FreshMart log:    checkpoint size ${cp?.checkpoint.size}, ${cp?.witnesse
 say(`   Receipts:         ${verified}/${paidOrders.length} verified (merchant signature, log entry, Merkle path to anchored root, anchor and payment on chain)`);
 say(`   Kit spent today:  ${formatAmount(s.kit.spentToday(), 6, "USDR")} of 150 USDR balance`);
 
-mkdirSync("out", { recursive: true });
+mkdirSync("out/evidence", { recursive: true });
+// One evidence pack per order Kit touched: paid, refunded or refused (EU AI Act Art. 12/14/26, voluntary).
+let retainUntil = "";
+const orderIds = [...new Set(s.kitLedger.all.map((e) => e.orderId).filter((x): x is string => !!x))];
+for (const id of orderIds) {
+  const proof = paidOrders.includes(id) ? await fetchReceiptProof(s.shopUrl, id) : undefined;
+  const cl = await fetch(new URL(`/orders/${id}/clearing`, s.shopUrl));
+  const pack = buildEvidencePack(s.kitLedger, id, { mandate: s.signedMandate, receiptProof: proof, clearing: cl.ok ? await cl.json() : undefined, checkpoint: s.shopLog?.latest?.note });
+  writeFileSync(`out/evidence/${id}.json`, JSON.stringify(pack, null, 2));
+  writeFileSync(`out/evidence/${id}.md`, evidenceMarkdown(pack));
+  retainUntil = pack.retainUntil.slice(0, 10);
+}
+say(`   Evidence packs:   ${orderIds.length} orders (paid, refunded, refused) -> out/evidence/, kept until ${retainUntil}`);
 writeFileSync("out/kit-accountability.md", accountabilityReport(s.kitLedger, "Kit (shopping agent): accountability record"));
 writeFileSync("out/freshmart-accountability.md", accountabilityReport(s.merchantLedger, "FreshMart (merchant agent): accountability record"));
 say(`   Reports written to out/kit-accountability.md and out/freshmart-accountability.md`);
