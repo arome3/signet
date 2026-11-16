@@ -5,6 +5,7 @@ import { companySpec, WalletAttributeProver, type CompanyProof } from "../src/co
 import { AuditLedger } from "../src/core/ledger.js";
 import { mandateHash, parseMandate, signMandate, type Mandate } from "../src/core/mandate.js";
 import { credentialMetadataHash, generateHolderKey, type HolderKey } from "../src/core/credential.js";
+import { LogPublisher, Witness } from "../src/core/witness.js";
 import type { ConsentProvider, ConsentRequest } from "../src/core/types.js";
 import { SignetBuyer, type PurchaseOutcome } from "../src/buyer/agent.js";
 import { buildDirectory, signListing } from "../src/core/directory.js";
@@ -82,6 +83,8 @@ export async function buildMockScenario(
     credential?: boolean;
     /** Shared budget counter: Kit's mandate records spendFrom; merchants compute its spending from chain. */
     spendProof?: boolean;
+    /** Witnessed log: FreshMart publishes C2SP checkpoints cosigned by a witness; Kit requires them. */
+    witness?: boolean;
   } = {},
 ) {
   const world = new MockWorld();
@@ -114,6 +117,9 @@ export async function buildMockScenario(
     companyProof = { v: 1, badge: shopBadge, request, presentation: await world.wallet(shop.address).present(request, { title: "Prove your company", text: "legalName, legalCountry" }) };
   }
   const shopProofs = wp ? { requester: world.proofRequester(shop.address), checker: world.presentationChecker(shop.address), ageIssuers: [MOCK_IDP.human, MOCK_IDP.agent] } : undefined;
+  const witnessKey = generateHolderKey();
+  const shopLog = opts.witness ? new LogPublisher("freshmart.example/signet-log", generateHolderKey().privateKey, merchantLedger) : undefined;
+  const witness = shopLog ? new Witness("witness.signet.example", witnessKey.privateKey, new Map([[shopLog.origin, shopLog.vkey]])) : undefined;
   const makeShop = () =>
     createMerchantApp({
       name: "FreshMart",
@@ -133,6 +139,7 @@ export async function buildMockScenario(
       companyProof,
       credentials: { reader: world.credentialReader() },
       spend: world.spendReader(),
+      log: shopLog && witness ? { publisher: shopLog, witness: (b) => witness.addCheckpoint(b), anchor: world.anchorSink(shop.address) } : undefined,
     });
   const fakeApp = createMerchantApp({
     name: "FreshMart",
@@ -236,6 +243,7 @@ export async function buildMockScenario(
     fetch: opts.kitFetch,
     credential: credential ? { reader: world.credentialReader(), holderPrivateKey: credential.holder.privateKey } : undefined,
     spendReader: world.spendReader(),
+    logs: witness ? { witnessVkeys: [witness.vkey], requireWitness: true } : undefined,
   });
   kitLedger.append({ type: "mandate_published", actor: kitBadge, data: { mandate: kit.mandateHash, owner: ada.address, asset: mandate.asset, perPaymentLimit: mandate.perPaymentLimit, dailyLimit: mandate.dailyLimit } });
 
@@ -286,7 +294,7 @@ export async function buildMockScenario(
     world.restoreCredential(ada.address, credential.registry, credential.holder.publicKey);
   };
 
-  return { world, ada, credential, stopKit, restoreKit, adaWallet, companyProof, kitAccount, kitBadge, kit, kitLedger, signedMandate, directory, directoryCfg, refusedListings, operator, fake, fakeBadge, shop, shopBadge, shopUrl: shopSrv.url, fakeUrl: fakeSrv.url, extra, merchantLedger, teenAgent, teenBadge, close, restartShop };
+  return { world, ada, credential, stopKit, restoreKit, witness, shopLog, adaWallet, companyProof, kitAccount, kitBadge, kit, kitLedger, signedMandate, directory, directoryCfg, refusedListings, operator, fake, fakeBadge, shop, shopBadge, shopUrl: shopSrv.url, fakeUrl: fakeSrv.url, extra, merchantLedger, teenAgent, teenBadge, close, restartShop };
 }
 
 export type Scenario = Awaited<ReturnType<typeof buildMockScenario>>;

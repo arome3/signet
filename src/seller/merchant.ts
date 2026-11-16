@@ -12,6 +12,8 @@ import { checkSignedMandate, checkSpend, evaluateMandate, type MandateEvaluation
 import { checkHolderProof, checkMandateCredential, type CredentialRegistryReader } from "../core/credential.js";
 import { checkSpendProof, type SpendChainReader } from "../core/spendproof.js";
 import { verifyRequest } from "../core/httpsig.js";
+import type { LogPublisher, WitnessResponse } from "../core/witness.js";
+import type { AnchorSink } from "../core/anchor.js";
 import { H, type MandateHeader, type Order, type OrderLine, type Receipt, type SignetOffer } from "../core/protocol.js";
 import { buildReceiptProof, signReceipt } from "../core/receipt.js";
 import { MerchantStore } from "./store.js";
@@ -67,6 +69,12 @@ export interface SellerConfig {
    * without one.
    */
   credentials?: { reader: CredentialRegistryReader; require?: boolean; modules?: string[] };
+  /**
+   * Witnessed transparency log: after each settlement the merchant signs a C2SP checkpoint of its ledger,
+   * has the witness cosign it (only if it extends the last one) and, with `anchor`, anchors its hash.
+   * Buyers fetch it at /.well-known/signet/checkpoint and check consistency with what they saw before.
+   */
+  log?: { publisher: LogPublisher; witness?: (body: string) => Promise<WitnessResponse>; anchor?: AnchorSink };
   /** Chain reads for spend proofs (mandates with `spendFrom`): spending computed from chain, not trusted. */
   spend?: SpendChainReader;
   ledger: AuditLedger;
@@ -107,6 +115,28 @@ export function createMerchantApp(cfg: SellerConfig) {
   app.get("/.well-known/signet-company", (_req, res) => {
     if (!cfg.companyProof) return res.status(404).json({ error: "no_company_proof" });
     res.json(cfg.companyProof);
+  });
+
+  // Witnessed log: publishing is serialized and never blocks or fails a payment.
+  let logChain: Promise<unknown> = Promise.resolve();
+  const publishLog = () => {
+    const l = cfg.log;
+    if (!l) return Promise.resolve();
+    logChain = logChain.then(() => l.publisher.publish(l.witness, l.anchor)).catch(() => undefined);
+    return logChain;
+  };
+  app.get("/.well-known/signet/checkpoint", async (_req, res) => {
+    if (!cfg.log) return res.status(404).json({ error: "no_log" });
+    if (!cfg.log.publisher.latest) await publishLog();
+    await logChain;
+    res.type("text/plain; charset=utf-8").send(cfg.log.publisher.latest?.note ?? "");
+  });
+  app.get("/.well-known/signet/consistency", (req, res) => {
+    if (!cfg.log) return res.status(404).json({ error: "no_log" });
+    const from = Number(req.query.old);
+    const to = Number(req.query.new);
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < from || to > cfg.ledger.all.length) return res.status(400).json({ error: "bad_range" });
+    res.type("text/plain; charset=utf-8").send(cfg.log.publisher.consistency(from, to).map((b) => b.toString("base64") + "\n").join(""));
   });
 
   app.get("/.well-known/signet", (_req, res) => {
@@ -380,6 +410,7 @@ export function createMerchantApp(cfg: SellerConfig) {
     store.save();
     cfg.ledger.append({ type: "payment_settled", actor: cfg.badge, orderId, data: { amount: receipt.paid, asset: receipt.asset, txHash: s.transaction, buyer: proof.badge, direction: "in" } });
     cfg.ledger.append({ type: "delivery", actor: cfg.badge, orderId, data: { receiptHash: hashOf(receipt) }, privateRecord: receipt });
+    void publishLog();
     res.status(200).setHeader(H.paymentResponse, encodePaymentResponseHeader(s)).json(receipt);
   }));
 

@@ -12,6 +12,8 @@ import { receiptBody } from "../core/receipt.js";
 import { verifySigned } from "../core/signing.js";
 import type { SpendChainReader, SpendFrom, SpendProof } from "../core/spendproof.js";
 import { signRequest } from "../core/httpsig.js";
+import { checkLogView, type LogView } from "../core/witness.js";
+import { parseCheckpointBody, parseNote } from "../core/tlog.js";
 import { checkMandateCredential, holderPublicKey, proveHolder, type CredentialRegistryReader } from "../core/credential.js";
 import { checkAgeRequest, checkCompanyProof, type CompanyProof, type CompanyVerdict } from "../core/proofs.js";
 import type {
@@ -66,6 +68,12 @@ export interface BuyerConfig {
    * mandate started when building the spend proof (candidates come from this agent's own ledger).
    */
   spendReader?: SpendChainReader;
+  /**
+   * Witnessed merchant logs: before paying, fetch the merchant's checkpoint, require a cosignature by one of
+   * these witnesses (when `requireWitness`), and a consistency proof from the last checkpoint this agent
+   * saw from that merchant. A rewritten history is refused as log_split_view.
+   */
+  logs?: { witnessVkeys: string[]; requireWitness?: boolean };
   /** Where this agent's HTTP message signature key directory is published (Signature-Agent). */
   agentUrl?: string;
   /** How long to wait for the owner's answer before treating it as "no". Default 10 minutes. */
@@ -157,6 +165,29 @@ export class SignetBuyer {
     return { v: 1, account, txs };
   }
 
+  private readonly logViews = new Map<string, LogView>();
+
+  private async checkMerchantLog(merchantUrl: string, badge: string): Promise<string[]> {
+    const l = this.cfg.logs!;
+    try {
+      const res = await this.f(new URL("/.well-known/signet/checkpoint", merchantUrl));
+      if (res.status === 404) return l.requireWitness ? ["log_unavailable"] : [];
+      const note = await res.text();
+      const size = parseCheckpointBody(parseNote(note).text).size;
+      const prev = this.logViews.get(badge);
+      let lines: string[] = [];
+      if (prev && size >= prev.size) {
+        const p = await this.f(new URL(`/.well-known/signet/consistency?old=${prev.size}&new=${size}`, merchantUrl));
+        lines = (await p.text()).split("\n").filter(Boolean);
+      }
+      const r = checkLogView(note, prev, lines, l);
+      if (r.issues.length === 0 && r.view) this.logViews.set(badge, r.view);
+      return r.issues;
+    } catch {
+      return l.requireWitness ? ["log_unavailable"] : [];
+    }
+  }
+
   private async companyOf(merchantUrl: string, merchant: BadgeVerdict): Promise<CompanyVerdict> {
     const p = this.cfg.proofs!;
     return checkCompanyProof(await fetchCompanyProof(this.f, merchantUrl), { badge: merchant.badge, accounts: [merchant.owner, merchant.agentWallet], businessIssuers: p.businessIssuers }, p.checker);
@@ -232,6 +263,7 @@ export class SignetBuyer {
     // Verify & Pay: the age request goes to our owner's wallet, so it must be for this order and ask
     // for the age range only. A merchant fishing for name, nationality or more is refused here.
     if (offer.requires.ageOver && offer.requires.ageRequest) merchantIssues.push(...checkAgeRequest(offer.requires.ageRequest, offer.orderHash, offer.requires.ageOver));
+    if (this.cfg.logs) merchantIssues.push(...(await this.checkMerchantLog(merchantUrl, offer.merchant.badge)));
     const company = this.cfg.proofs ? await this.companyOf(merchantUrl, merchant) : undefined;
     const business = merchant.ownerKind === "business" && (company?.ok || !this.cfg.proofs?.requireCompanyProof);
     const merchantOk = merchant.verified && merchantIssues.length === 0;

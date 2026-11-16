@@ -13,7 +13,7 @@ say(`${c.bold}Signet demo: a shopping agent that can prove who answers for it${c
 say(`${c.dim}Mode: offline mock of Concordium (registry, identity, PLT, sponsored tx, RegisterData).${c.reset}\n`);
 
 // The live design, offline: Ada approves and proves her age in her wallet, FreshMart proves its company.
-const s = await buildMockScenario({ walletProofs: true, credential: true, spendProof: true });
+const s = await buildMockScenario({ walletProofs: true, credential: true, spendProof: true, witness: true });
 const steps = [...STEPS, STOP_STEP];
 say(`Owner Ada (human identity)     ${c.dim}${s.ada.address}${c.reset}`);
 say(`Agent "Kit" badge              ${s.kitBadge}  ${c.dim}(owned by Ada; she approves and proves her age in her own wallet)${c.reset}`);
@@ -54,6 +54,8 @@ for (const id of paidOrders) {
   if (v?.ok) verified++;
   else say(`   ${c.red}receipt ${id} failed: ${v?.issues.join(", ") ?? "no proof"}${c.reset}`);
 }
+const cp = s.shopLog?.latest;
+say(`   FreshMart log:    checkpoint size ${cp?.checkpoint.size}, ${cp?.witnessed ? "cosigned by witness " + s.witness?.name : "UNWITNESSED"}, anchored in tx ${cp?.anchorTx?.slice(0, 16)}; Kit checked consistency before every payment`);
 say(`   Receipts:         ${verified}/${paidOrders.length} verified (merchant signature, log entry, Merkle path to anchored root, anchor and payment on chain)`);
 say(`   Kit spent today:  ${formatAmount(s.kit.spentToday(), 6, "USDR")} of 150 USDR balance`);
 

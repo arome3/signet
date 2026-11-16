@@ -11,13 +11,14 @@ import { ConcordiumAnchorSink } from "./concordium/anchor.js";
 import { ConcordiumChainReader, ConcordiumSpendReader } from "./concordium/chain.js";
 import { DnsDomainVerifier } from "./concordium/domain.js";
 import type { SignedDirectory } from "./core/directory.js";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { grpcClient, loadConfig, loadWalletExport } from "./concordium/config.js";
 import { ConcordiumPresentationChecker, ConcordiumProofRequester } from "./concordium/proofs.js";
 import { ConcordiumRail } from "./concordium/rail.js";
 import { ConcordiumRegistry } from "./concordium/registry.js";
 import { ConcordiumCredentialReader } from "./concordium/credential.js";
-import type { HolderKey } from "./core/credential.js";
+import { generateHolderKey, type HolderKey } from "./core/credential.js";
+import { LogPublisher } from "./core/witness.js";
 
 /**
  * Wires Signet to Concordium testnet from environment variables (see .env.example).
@@ -81,6 +82,7 @@ export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string
     // The mandate's CIS-4 credential: check our own status before shopping; sign each order with the holder key.
     credential: mandate.mandate.credential ? { reader: new ConcordiumCredentialReader(grpc), holderPrivateKey: loadHolderKey()?.privateKey } : undefined,
     spendReader: new ConcordiumSpendReader(cfg, grpc),
+    logs: process.env.WITNESS_VKEYS ? { witnessVkeys: process.env.WITNESS_VKEYS.split(",").map((v) => v.trim()), requireWitness: process.env.SIGNET_REQUIRE_WITNESS === "1" } : undefined,
   });
   return { cfg, grpc, buyer, ledger, badge, ownerPage, anchorSink: new ConcordiumAnchorSink(cfg, grpc, agent, sponsor), chain: new ConcordiumChainReader(cfg, grpc), registry: new ConcordiumRegistry(cfg, grpc), verifier: new ConcordiumAccountVerifier(grpc) };
 }
@@ -114,6 +116,8 @@ export function liveMerchant(catalog: CatalogItem[], opts: { ledgerFile?: string
     credentials: { reader: new ConcordiumCredentialReader(grpc), require: process.env.SIGNET_REQUIRE_CREDENTIAL === "1" },
     // Shared budget counter: for mandates with spendFrom, the agent's spending is computed from chain.
     spend: new ConcordiumSpendReader(cfg, grpc),
+    // Witnessed log: C2SP checkpoints of this ledger, cosigned by WITNESS_URL, hash anchored by the merchant.
+    log: merchantLog(ledger, new ConcordiumAnchorSink(cfg, grpc, merchant)),
     ledger,
   });
   return { cfg, app, ledger, badge, anchorSink: new ConcordiumAnchorSink(cfg, grpc, merchant) };
@@ -123,4 +127,21 @@ export function liveMerchant(catalog: CatalogItem[], opts: { ledgerFile?: string
 function loadHolderKey(): HolderKey | undefined {
   const f = process.env.AGENT_HOLDER_KEY_FILE ?? "keys/agent-holder.json";
   return existsSync(f) ? (JSON.parse(readFileSync(f, "utf8")) as HolderKey) : undefined;
+}
+
+/** The merchant's log publisher (log key in MERCHANT_LOG_KEY_FILE, created on first use) and its witness. */
+function merchantLog(ledger: AuditLedger, anchor: ConcordiumAnchorSink) {
+  const keyFile = process.env.MERCHANT_LOG_KEY_FILE ?? "keys/merchant-log.json";
+  if (!existsSync(keyFile)) writeFileSync(keyFile, JSON.stringify(generateHolderKey(), null, 2) + "\n", { mode: 0o600 });
+  const key = JSON.parse(readFileSync(keyFile, "utf8")) as HolderKey;
+  const origin = process.env.MERCHANT_LOG_ORIGIN ?? `${process.env.MERCHANT_DOMAIN ?? "freshmart.local"}/signet-log`;
+  const publisher = new LogPublisher(origin, key.privateKey, ledger);
+  const url = process.env.WITNESS_URL;
+  const witness = url
+    ? async (body: string) => {
+        const r = await fetch(new URL("/add-checkpoint", url), { method: "POST", body, signal: AbortSignal.timeout(10_000) });
+        return { status: r.status, body: await r.text(), contentType: r.headers.get("content-type") ?? undefined };
+      }
+    : undefined;
+  return { publisher, witness, anchor: process.env.SIGNET_ANCHOR_CHECKPOINTS === "1" ? anchor : undefined };
 }
