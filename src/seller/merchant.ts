@@ -10,6 +10,7 @@ import type { Listing } from "../core/directory.js";
 import type { AuditLedger } from "../core/ledger.js";
 import { checkSignedMandate, checkSpend, evaluateMandate, type MandateEvaluation } from "../core/mandate.js";
 import { checkHolderProof, checkMandateCredential, type CredentialRegistryReader } from "../core/credential.js";
+import { checkSpendProof, type SpendChainReader } from "../core/spendproof.js";
 import { H, type MandateHeader, type Order, type OrderLine, type Receipt, type SignetOffer } from "../core/protocol.js";
 import { buildReceiptProof, signReceipt } from "../core/receipt.js";
 import { MerchantStore } from "./store.js";
@@ -65,6 +66,8 @@ export interface SellerConfig {
    * without one.
    */
   credentials?: { reader: CredentialRegistryReader; require?: boolean; modules?: string[] };
+  /** Chain reads for spend proofs (mandates with `spendFrom`): spending computed from chain, not trusted. */
+  spend?: SpendChainReader;
   ledger: AuditLedger;
   policy?: Partial<SellerPolicy>;
   /**
@@ -241,11 +244,21 @@ export function createMerchantApp(cfg: SellerConfig) {
           issues.push(...checkHolderProof(mandateHeader.holder, m.mandate.credential.holderKey, { audience: cfg.badge, orderHash: p.orderHash, session: p.session, nonce: p.challenge.nonce }));
       }
       if (m.mandate && m.issues.length === 0) {
-        const spend = await checkSpend(
+        // With spendFrom, today's spend is computed from chain (nonce-complete proof); the agent's own
+        // statement is still checked but cannot lower it. Without it, the signed statement is used.
+        const statement = await checkSpend(
           mandateHeader.spend,
           { agent: p.buyerBadge, asset: m.mandate.asset, orderHash: p.orderHash, account: proof.account, atLeast: store.received(p.buyerBadge, m.mandate.asset) },
           cfg.verifier,
         );
+        let spend: { issues: string[]; spent?: bigint } = statement;
+        if (m.mandate.spendFrom) {
+          const chain = cfg.spend
+            ? await checkSpendProof(mandateHeader.spendProof, { account: proof.account, from: m.mandate.spendFrom, asset: m.mandate.asset }, cfg.spend)
+            : { issues: ["spend_proof_unverifiable"] };
+          const spent = chain.spentToday !== undefined && statement.spent !== undefined ? (chain.spentToday > statement.spent ? chain.spentToday : statement.spent) : undefined;
+          spend = { issues: [...statement.issues, ...chain.issues], spent };
+        }
         issues.push(...spend.issues);
         if (spend.spent !== undefined && spend.issues.length === 0) {
           const self = await cfg.registry.check(cfg.badge);

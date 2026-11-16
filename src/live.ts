@@ -8,7 +8,7 @@ import { SignetBuyer } from "./buyer/agent.js";
 import { createMerchantApp, type CatalogItem } from "./seller/merchant.js";
 import { ConcordiumAccountProver, ConcordiumAccountVerifier } from "./concordium/account.js";
 import { ConcordiumAnchorSink } from "./concordium/anchor.js";
-import { ConcordiumChainReader } from "./concordium/chain.js";
+import { ConcordiumChainReader, ConcordiumSpendReader } from "./concordium/chain.js";
 import { DnsDomainVerifier } from "./concordium/domain.js";
 import type { SignedDirectory } from "./core/directory.js";
 import { existsSync, readFileSync } from "node:fs";
@@ -80,6 +80,7 @@ export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string
     proofs: { checker: new ConcordiumPresentationChecker(cfg, grpc), businessIssuers: businessIssuers(), requireCompanyProof: process.env.SIGNET_REQUIRE_COMPANY_PROOF === "1" },
     // The mandate's CIS-4 credential: check our own status before shopping; sign each order with the holder key.
     credential: mandate.mandate.credential ? { reader: new ConcordiumCredentialReader(grpc), holderPrivateKey: loadHolderKey()?.privateKey } : undefined,
+    spendReader: new ConcordiumSpendReader(cfg, grpc),
   });
   return { cfg, grpc, buyer, ledger, badge, ownerPage, anchorSink: new ConcordiumAnchorSink(cfg, grpc, agent, sponsor), chain: new ConcordiumChainReader(cfg, grpc), registry: new ConcordiumRegistry(cfg, grpc), verifier: new ConcordiumAccountVerifier(grpc) };
 }
@@ -111,6 +112,8 @@ export function liveMerchant(catalog: CatalogItem[], opts: { ledgerFile?: string
     companyProof,
     // Kill switch: credentials named by a mandate are read from chain before every settlement.
     credentials: { reader: new ConcordiumCredentialReader(grpc), require: process.env.SIGNET_REQUIRE_CREDENTIAL === "1" },
+    // Shared budget counter: for mandates with spendFrom, the agent's spending is computed from chain.
+    spend: new ConcordiumSpendReader(cfg, grpc),
     ledger,
   });
   return { cfg, app, ledger, badge, anchorSink: new ConcordiumAnchorSink(cfg, grpc, merchant) };

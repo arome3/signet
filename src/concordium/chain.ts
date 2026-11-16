@@ -1,6 +1,7 @@
-import { AccountAddress, TransactionEventTag, TransactionHash, TransactionKindString, TransactionStatusEnum, type ConcordiumGRPCClient } from "@concordium/web-sdk";
+import { AccountAddress, BlockHash, TransactionEventTag, TransactionHash, TransactionKindString, TransactionStatusEnum, type ConcordiumGRPCClient } from "@concordium/web-sdk";
 import { decodeMemo, decodeMemoBlob } from "../core/memo.js";
 import type { ChainReader } from "../core/types.js";
+import type { AccountTxView, SpendChainReader } from "../core/spendproof.js";
 import type { LiveConfig } from "./config.js";
 
 /**
@@ -48,5 +49,37 @@ export class ConcordiumChainReader implements ChainReader {
       out.push({ from: AccountAddress.toBase58(ev.from.address), to: AccountAddress.toBase58(ev.to.address), asset: String(ev.tokenId?.value ?? ev.tokenId), amount: String(ev.amount?.value), memo });
     }
     return out;
+  }
+}
+
+/**
+ * Chain reads for spend proofs: the account's next nonce (only when all its transactions are final) and,
+ * per transaction, its sender, block height, block time and transfers. Not yet run against testnet.
+ */
+export class ConcordiumSpendReader extends ConcordiumChainReader implements SpendChainReader {
+  private readonly blocks = new Map<string, { height: bigint; time: number }>();
+  constructor(cfg: LiveConfig, private readonly g: ConcordiumGRPCClient) {
+    super(cfg, g);
+  }
+
+  async nextNonce(account: string): Promise<bigint | undefined> {
+    const n = await this.g.getNextAccountNonce(AccountAddress.fromBase58(account));
+    return n.allFinal ? n.nonce.value : undefined;
+  }
+
+  async accountTx(txHash: string): Promise<AccountTxView | undefined> {
+    const st = await this.g.getBlockItemStatus(TransactionHash.fromHexString(txHash));
+    if (st.status !== TransactionStatusEnum.Finalized || !st.outcome) return undefined;
+    const s = st.outcome.summary as Record<string, any>;
+    if (!s?.sender) return undefined;
+    const key = BlockHash.toHexString(st.outcome.blockHash);
+    let b = this.blocks.get(key);
+    if (!b) {
+      const info = await this.g.getBlockInfo(st.outcome.blockHash);
+      b = { height: BigInt(info.blockHeight), time: new Date(info.blockSlotTime).getTime() };
+      this.blocks.set(key, b);
+    }
+    const transfers = (await this.transfers(txHash)) ?? [];
+    return { sender: AccountAddress.toBase58(s.sender), blockHeight: b.height, blockTime: b.time, transfers: transfers.map(({ from, to, asset, amount }) => ({ from, to, asset, amount })) };
   }
 }

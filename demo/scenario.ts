@@ -80,6 +80,8 @@ export async function buildMockScenario(
      * on every payment and Kit signs each order with the holder key. `stopKit()` is Ada's Stop button.
      */
     credential?: boolean;
+    /** Shared budget counter: Kit's mandate records spendFrom; merchants compute its spending from chain. */
+    spendProof?: boolean;
   } = {},
 ) {
   const world = new MockWorld();
@@ -130,6 +132,7 @@ export async function buildMockScenario(
       proofs: shopProofs,
       companyProof,
       credentials: { reader: world.credentialReader() },
+      spend: world.spendReader(),
     });
   const fakeApp = createMerchantApp({
     name: "FreshMart",
@@ -164,6 +167,8 @@ export async function buildMockScenario(
       verifier: world.verifier(),
       attributes: world.attributeVerifier(),
       ledger: new AuditLedger(),
+      credentials: { reader: world.credentialReader() },
+      spend: world.spendReader(),
     });
     const srv = await listen(app);
     extra[e.key] = { name: e.name, domain: e.domain, url: srv.url, badge, account: acct.address, listed: e.listed !== false, server: srv.server };
@@ -196,6 +201,7 @@ export async function buildMockScenario(
   const kitLedger = new AuditLedger();
   // Ada signs Kit's mandate with her own account and publishes its hash on Kit's badge.
   let mandate = adaMandate(kitBadge, ada.address);
+  if (opts.spendProof) mandate = parseMandate({ ...mandate, spendFrom: { nonce: world.nextNonce(kitAccount.address).toString(), height: world.height.toString() } });
   let credential: { registry: string; holder: HolderKey } | undefined;
   if (opts.credential) {
     const registry = world.initCredentialRegistry(ada.address);
@@ -229,6 +235,7 @@ export async function buildMockScenario(
     approvalTimeoutMs: opts.approvalTimeoutMs,
     fetch: opts.kitFetch,
     credential: credential ? { reader: world.credentialReader(), holderPrivateKey: credential.holder.privateKey } : undefined,
+    spendReader: world.spendReader(),
   });
   kitLedger.append({ type: "mandate_published", actor: kitBadge, data: { mandate: kit.mandateHash, owner: ada.address, asset: mandate.asset, perPaymentLimit: mandate.perPaymentLimit, dailyLimit: mandate.dailyLimit } });
 

@@ -21,6 +21,7 @@ import type {
   ProofRequester,
 } from "../core/types.js";
 import { atomicStatements, issuerIndex, readRequest } from "../core/proofs.js";
+import type { SpendChainReader } from "../core/spendproof.js";
 import { CIS4_TEMPLATE_MODULE, type CredentialEntryView, type CredentialRegistryReader, type CredentialState } from "../core/credential.js";
 
 /**
@@ -102,6 +103,35 @@ export class MockWorld {
     if (!r) throw new Error(`unknown mock badge ${badge}`);
     if (sender !== r.owner) throw new Error("Unauthorized: only the badge owner can set metadata");
     r.metadata["signet.mandate"] = hash;
+  }
+
+  /** Block height of the last mock block; every transaction gets its own block. */
+  height = 100n;
+  /** Next nonce per account, and sender/block of every account transaction (for spend proofs). */
+  nonces = new Map<string, bigint>();
+  txIndex = new Map<string, { sender: string; blockHeight: bigint; blockTime: number }>();
+
+  /** An account transaction lands in a new block and uses the sender's next nonce. */
+  recordTx(txHash: string, sender: string) {
+    this.height += 1n;
+    this.nonces.set(sender, this.nextNonce(sender) + 1n);
+    this.txIndex.set(txHash, { sender, blockHeight: this.height, blockTime: Date.now() });
+  }
+
+  nextNonce(account: string): bigint {
+    return this.nonces.get(account) ?? 1n;
+  }
+
+  spendReader(): SpendChainReader {
+    return {
+      nextNonce: async (account) => this.nextNonce(account),
+      accountTx: async (txHash) => {
+        const i = this.txIndex.get(txHash);
+        if (!i) return undefined;
+        const t = this.transfers.get(txHash);
+        return { ...i, transfers: t ? [{ from: t.from, to: t.to, asset: t.asset, amount: t.amount }] : [] };
+      },
+    };
   }
 
   /** CIS-4 credential registries (Web3 ID), keyed by contract address "index,subindex". */
@@ -372,6 +402,7 @@ export class MockWorld {
       register: async (data: Uint8Array): Promise<AnchorReceipt> => {
         const txHash = randomHex(32);
         this.dataRegistrations.push({ txHash, sender, data: Buffer.from(data).toString("hex"), ts: new Date().toISOString() });
+        this.recordTx(txHash, sender);
         return { txHash, network: MOCK_NETWORK, explorerUrl: `mock://tx/${txHash}` };
       },
     };
@@ -440,6 +471,7 @@ export class MockWorld {
         const txHash = hashOf({ tx, sig: p.payload.signature });
         if (world.transfers.has(txHash)) return { success: false, errorReason: "duplicate_transaction", transaction: "", network: MOCK_NETWORK, payer: v.payer };
         world.transfers.set(txHash, { from: tx.sender, to: tx.to, asset: tx.asset, amount: tx.amount, sponsor: tx.sponsor, memo: tx.memo });
+        world.recordTx(txHash, tx.sender);
         world.mustAccount(tx.sender).balances.set(tx.asset, world.balance(tx.sender, tx.asset) - BigInt(tx.amount));
         world.mint(tx.to, tx.asset, BigInt(tx.amount));
         return { success: true, transaction: txHash, network: MOCK_NETWORK, payer: tx.sender, amount: tx.amount };

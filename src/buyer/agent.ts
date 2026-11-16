@@ -10,6 +10,7 @@ import type { AuditLedger } from "../core/ledger.js";
 import { H, type MandateHeader, type Receipt, type ReceiptProof, type SignetOffer } from "../core/protocol.js";
 import { receiptBody } from "../core/receipt.js";
 import { verifySigned } from "../core/signing.js";
+import type { SpendChainReader, SpendFrom, SpendProof } from "../core/spendproof.js";
 import { checkMandateCredential, holderPublicKey, proveHolder, type CredentialRegistryReader } from "../core/credential.js";
 import { checkAgeRequest, checkCompanyProof, type CompanyProof, type CompanyVerdict } from "../core/proofs.js";
 import type {
@@ -59,6 +60,11 @@ export interface BuyerConfig {
    * revoked agent stops itself), `holderPrivateKey` signs each order (hex Ed25519 seed from keys/).
    */
   credential?: { reader?: CredentialRegistryReader; holderPrivateKey?: string };
+  /**
+   * For mandates with `spendFrom`: chain reads used to keep only this account's transactions since the
+   * mandate started when building the spend proof (candidates come from this agent's own ledger).
+   */
+  spendReader?: SpendChainReader;
   /** How long to wait for the owner's answer before treating it as "no". Default 10 minutes. */
   approvalTimeoutMs?: number;
   fetch?: typeof fetch;
@@ -123,6 +129,29 @@ export class SignetBuyer {
     } finally {
       if (hold.id && !hold.keep) this.reservations.delete(hold.id);
     }
+  }
+
+  /**
+   * Every transaction our account sent since the mandate's `spendFrom`: our payments and our log anchors,
+   * from our own ledger, filtered by chain when a reader is configured. The merchant recounts against the
+   * account's nonce, so a missing transaction makes it refuse (spend_proof_incomplete).
+   */
+  private async spendProof(from: SpendFrom): Promise<SpendProof> {
+    const account = this.cfg.prover.account;
+    const seen = new Set<string>();
+    const txs: string[] = [];
+    for (const e of this.cfg.ledger.all) {
+      const h = e.data.txHash;
+      const ours = (e.type === "payment_settled" && e.actor === this.cfg.badge && e.data.direction !== "in") || (e.type === "anchor" && e.actor === this.cfg.badge);
+      if (!ours || typeof h !== "string" || seen.has(h)) continue;
+      seen.add(h);
+      if (this.cfg.spendReader) {
+        const tx = await this.cfg.spendReader.accountTx(h).catch(() => undefined);
+        if (!tx || tx.sender !== account || tx.blockHeight <= BigInt(from.height)) continue;
+      }
+      txs.push(h);
+    }
+    return { v: 1, account, txs };
   }
 
   private async companyOf(merchantUrl: string, merchant: BadgeVerdict): Promise<CompanyVerdict> {
@@ -301,7 +330,8 @@ export class SignetBuyer {
         const spend = await signSpend({ agent: badge, asset: this.mandate.asset, day: utcDay(), spent: spentBefore.toString(), orderHash: offer.orderHash }, this.cfg.prover);
         const holderKey = this.cfg.credential?.holderPrivateKey;
         const holder = this.mandate.credential && holderKey ? proveHolder(holderKey, { audience: offer.merchant.badge, orderHash: offer.orderHash, session: offer.session, nonce: offer.challenge.nonce }) : undefined;
-        const mandateHeader: MandateHeader = { mandate: this.cfg.mandate, spend, ...(holder ? { holder } : {}) };
+        const spendProof = this.mandate.spendFrom ? await this.spendProof(this.mandate.spendFrom) : undefined;
+        const mandateHeader: MandateHeader = { mandate: this.cfg.mandate, spend, ...(holder ? { holder } : {}), ...(spendProof ? { spendProof } : {}) };
         let payRes: Response;
         try {
           payRes = await this.f(new URL(`/orders/${orderId}/pay`, merchantUrl), {

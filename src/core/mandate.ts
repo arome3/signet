@@ -53,6 +53,12 @@ export const MandateSchema = z.object({
       holderKey: z.string().regex(/^[0-9a-f]{64}$/),
     })
     .optional(),
+  /**
+   * Shared budget counter (core/spendproof.ts): the agent account's next nonce and the last finalized
+   * block height when the mandate was signed. With it, merchants compute the agent's spending from chain
+   * (a nonce-complete list of its transactions) instead of trusting a statement.
+   */
+  spendFrom: z.object({ nonce: z.string().regex(/^\d+$/), height: z.string().regex(/^\d+$/) }).optional(),
   /** ISO timestamp before which the mandate is not yet in force (optional). */
   validFrom: isoDate.optional(),
   /** ISO timestamp after which the mandate is void. */
