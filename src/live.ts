@@ -4,6 +4,7 @@ import { TerminalConsent, WalletConsent } from "./core/consent.js";
 import { WalletAttributeProver, type CompanyProof } from "./core/proofs.js";
 import { BrowserWalletPage } from "./owner/wallet-page.js";
 import type { ConsentProvider } from "./core/types.js";
+import type { Order } from "./core/protocol.js";
 import { SignetBuyer } from "./buyer/agent.js";
 import { createMerchantApp, type CatalogItem } from "./seller/merchant.js";
 import { ConcordiumAccountProver, ConcordiumAccountVerifier } from "./concordium/account.js";
@@ -122,10 +123,20 @@ export function liveMerchant(catalog: CatalogItem[], opts: { ledgerFile?: string
     // Witnessed log: C2SP checkpoints of this ledger, cosigned by WITNESS_URL, hash anchored by the merchant.
     log: merchantLog(ledger, new ConcordiumAnchorSink(cfg, grpc, merchant)),
     // Clearing: promise in each offer; refunds are transfers from the merchant with memo signet-refund:<orderHash>.
-    clearing: process.env.SIGNET_CLEARING === "1" ? { refund: liveRefund(cfg, grpc, merchant), arbiter: process.env.CLEARING_ARBITER || undefined } : undefined,
+    clearing: process.env.SIGNET_CLEARING === "1" ? { refund: liveRefund(cfg, grpc, merchant), arbiter: process.env.CLEARING_ARBITER || undefined, deliver: demoShortDelivery(process.env.SIGNET_DEMO_SHORT_SKU) } : undefined,
     ledger,
   });
   return { cfg, app, ledger, badge, anchorSink: new ConcordiumAnchorSink(cfg, grpc, merchant) };
+}
+
+/**
+ * Demo only: hand over one unit fewer of `sku` than ordered, so a live run can show clearing (the merchant's
+ * own signed note records the shortfall, the owner approves a complaint, the merchant refunds). Off unless
+ * SIGNET_DEMO_SHORT_SKU is set.
+ */
+export function demoShortDelivery(sku: string | undefined) {
+  if (!sku) return undefined;
+  return (order: Order) => order.lines.map((l) => ({ sku: l.sku, qty: l.sku === sku ? Math.max(0, l.qty - 1) : l.qty }));
 }
 
 /** The agent's CIS-4 holder key (keys/agent-holder.json from `npm run credential -- holder`), if present. */
