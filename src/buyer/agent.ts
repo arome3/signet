@@ -11,6 +11,7 @@ import { H, type MandateHeader, type Receipt, type ReceiptProof, type SignetOffe
 import { receiptBody } from "../core/receipt.js";
 import { verifySigned } from "../core/signing.js";
 import type { SpendChainReader, SpendFrom, SpendProof } from "../core/spendproof.js";
+import { signRequest } from "../core/httpsig.js";
 import { checkMandateCredential, holderPublicKey, proveHolder, type CredentialRegistryReader } from "../core/credential.js";
 import { checkAgeRequest, checkCompanyProof, type CompanyProof, type CompanyVerdict } from "../core/proofs.js";
 import type {
@@ -65,6 +66,8 @@ export interface BuyerConfig {
    * mandate started when building the spend proof (candidates come from this agent's own ledger).
    */
   spendReader?: SpendChainReader;
+  /** Where this agent's HTTP message signature key directory is published (Signature-Agent). */
+  agentUrl?: string;
   /** How long to wait for the owner's answer before treating it as "no". Default 10 minutes. */
   approvalTimeoutMs?: number;
   fetch?: typeof fetch;
@@ -332,12 +335,24 @@ export class SignetBuyer {
         const holder = this.mandate.credential && holderKey ? proveHolder(holderKey, { audience: offer.merchant.badge, orderHash: offer.orderHash, session: offer.session, nonce: offer.challenge.nonce }) : undefined;
         const spendProof = this.mandate.spendFrom ? await this.spendProof(this.mandate.spendFrom) : undefined;
         const mandateHeader: MandateHeader = { mandate: this.cfg.mandate, spend, ...(holder ? { holder } : {}), ...(spendProof ? { spendProof } : {}) };
+        const payUrl = new URL(`/orders/${orderId}/pay`, merchantUrl);
+        const paymentHeader = encodePaymentSignatureHeader(payment);
+        // RFC 9421 / Web Bot Auth: sign the request (covering the x402 payment) with the credential's holder key.
+        const httpSig =
+          this.mandate.credential && holderKey
+            ? signRequest({ method: "POST", authority: payUrl.host, path: payUrl.pathname, headers: { "payment-signature": paymentHeader } }, holderKey, this.mandate.credential.holderKey, {
+                agentUrl: this.cfg.agentUrl ?? `https://signet.arnen.ai/agents/${badge}`,
+                cover: ["payment-signature"],
+                nonce: randomHex(16),
+              })
+            : {};
         let payRes: Response;
         try {
-          payRes = await this.f(new URL(`/orders/${orderId}/pay`, merchantUrl), {
+          payRes = await this.f(payUrl, {
             method: "POST",
             headers: {
-              [H.paymentSignature]: encodePaymentSignatureHeader(payment),
+              ...httpSig,
+              [H.paymentSignature]: paymentHeader,
               [H.proof]: encodeHeader(proof),
               [H.attest]: encodeHeader(attest),
               [H.mandate]: encodeHeader(mandateHeader),

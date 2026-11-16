@@ -11,6 +11,7 @@ import type { AuditLedger } from "../core/ledger.js";
 import { checkSignedMandate, checkSpend, evaluateMandate, type MandateEvaluation } from "../core/mandate.js";
 import { checkHolderProof, checkMandateCredential, type CredentialRegistryReader } from "../core/credential.js";
 import { checkSpendProof, type SpendChainReader } from "../core/spendproof.js";
+import { verifyRequest } from "../core/httpsig.js";
 import { H, type MandateHeader, type Order, type OrderLine, type Receipt, type SignetOffer } from "../core/protocol.js";
 import { buildReceiptProof, signReceipt } from "../core/receipt.js";
 import { MerchantStore } from "./store.js";
@@ -185,11 +186,26 @@ export function createMerchantApp(cfg: SellerConfig) {
       x402Version: 2,
       resource: { url: `/orders/${order.id}/pay`, description: `${cfg.name} order ${order.id}`, mimeType: "application/json" },
       accepts: [requirements],
-      extensions: { signet: offer },
+      extensions: {
+        signet: offer,
+        // x402 http-message-signatures extension: agents sign /pay with RFC 9421 (Web Bot Auth profile),
+        // keyed by their mandate credential's holder key, which merchants resolve from chain.
+        "http-message-signatures": { info: { registrationUrl: `https://${cfg.domain ?? "localhost"}/.well-known/signet`, signatureSchemes: ["ed25519"], tags: ["web-bot-auth"] } },
+      },
     };
     cfg.ledger.append({ type: "request", actor: cfg.badge, orderId: order.id, data: { buyer: buyerBadge, session, total: order.total, asset: order.asset, categories: order.categories, ageOver }, privateRecord: order });
     res.status(402).setHeader(H.paymentRequired, encodePaymentRequiredHeader(pr)).json({ error: "payment_required", orderId: order.id });
   }));
+
+  // Request-signature nonces, kept until their signature expires (replays inside the window are refused).
+  const sigNonces = new Map<string, number>();
+  const seenNonce = (nonce: string, expires: number) => {
+    const now = Math.floor(Date.now() / 1000);
+    for (const [n, e] of sigNonces) if (e < now) sigNonces.delete(n);
+    if (sigNonces.has(nonce)) return true;
+    sigNonces.set(nonce, expires);
+    return false;
+  };
 
   app.post("/orders/:id/pay", guarded(async (req: Request, res: Response) => {
     const p = pending.get(req.params.id);
@@ -240,8 +256,18 @@ export function createMerchantApp(cfg: SellerConfig) {
       if (m.mandate && m.issues.length === 0 && (m.mandate.credential || cfg.credentials?.require)) {
         // Revocation is read from chain on every payment: the owner's Stop works without the agent.
         issues.push(...(await checkMandateCredential(m.mandate, cfg.credentials?.reader, { require: cfg.credentials?.require, modules: cfg.credentials?.modules })));
-        if (m.mandate.credential)
+        if (m.mandate.credential) {
           issues.push(...checkHolderProof(mandateHeader.holder, m.mandate.credential.holderKey, { audience: cfg.badge, orderHash: p.orderHash, session: p.session, nonce: p.challenge.nonce }));
+          // RFC 9421 / Web Bot Auth: the request itself, x402 payment included, signed by the same key.
+          const headers: Record<string, string | undefined> = {};
+          for (const [k, v] of Object.entries(req.headers)) headers[k] = Array.isArray(v) ? v.join(", ") : v;
+          issues.push(
+            ...verifyRequest(
+              { method: req.method, authority: String(req.headers.host ?? ""), path: new URL(req.originalUrl, "http://local").pathname, headers },
+              { pubHex: m.mandate.credential.holderKey, require: ["payment-signature"], nonceSeen: (n, exp) => seenNonce(n, exp) },
+            ),
+          );
+        }
       }
       if (m.mandate && m.issues.length === 0) {
         // With spendFrom, today's spend is computed from chain (nonce-complete proof); the agent's own
