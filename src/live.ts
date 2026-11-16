@@ -49,8 +49,13 @@ function loadDirectory() {
 
 const indices = (v: string | undefined, dflt: number[]) => (v ? v.split(",").filter(Boolean).map(Number) : dflt);
 
-/** Global FinReg Testnet issues company identities on testnet (IdP 4). */
-export const businessIssuers = () => indices(process.env.BUSINESS_IDP_INDICES, [4]);
+/**
+ * Identity providers whose identities count as companies for the company proof. Global FinReg's index
+ * differs by network (read from chain, 17 Nov 2026): 3 on mainnet, 4 on testnet. BUSINESS_IDP_INDICES overrides.
+ */
+export const GLOBAL_FINREG_IDP = { mainnet: 3, testnet: 4 } as const;
+export const businessIssuers = (network: keyof typeof GLOBAL_FINREG_IDP, env: Record<string, string | undefined> = process.env) =>
+  indices(env.BUSINESS_IDP_INDICES, [GLOBAL_FINREG_IDP[network]]);
 
 export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string } = {}) {
   const cfg = loadConfig();
@@ -82,7 +87,7 @@ export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string
     consent,
     ledger,
     directory: loadDirectory(),
-    proofs: { checker: new ConcordiumPresentationChecker(cfg, grpc), businessIssuers: businessIssuers(), requireCompanyProof: process.env.SIGNET_REQUIRE_COMPANY_PROOF === "1" },
+    proofs: { checker: new ConcordiumPresentationChecker(cfg, grpc), businessIssuers: businessIssuers(cfg.network), requireCompanyProof: process.env.SIGNET_REQUIRE_COMPANY_PROOF === "1" },
     // The mandate's CIS-4 credential: check our own status before shopping; sign each order with the holder key.
     credential: mandate.mandate.credential ? { reader: new ConcordiumCredentialReader(grpc), holderPrivateKey: loadHolderKey()?.privateKey } : undefined,
     spendReader: new ConcordiumSpendReader(cfg, grpc),

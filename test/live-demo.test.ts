@@ -10,3 +10,12 @@ describe("live demo short delivery", () => {
     expect(demoShortDelivery("eggs")!(order)).toEqual([{ sku: "eggs", qty: 1 }, { sku: "milk", qty: 1 }]);
   });
 });
+
+describe("company proof issuers", () => {
+  it("default to Global FinReg's index on each network", async () => {
+    const { businessIssuers } = await import("../src/live.js");
+    expect(businessIssuers("mainnet", {})).toEqual([3]);
+    expect(businessIssuers("testnet", {})).toEqual([4]);
+    expect(businessIssuers("mainnet", { BUSINESS_IDP_INDICES: "3,7" })).toEqual([3, 7]);
+  });
+});

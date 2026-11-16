@@ -22,7 +22,7 @@ const grpc = grpcClient(cfg);
 const merchant = loadWalletExport(need("MERCHANT_WALLET_FILE"));
 const badge = need("MERCHANT_BADGE");
 const file = process.env.COMPANY_PROOF_FILE ?? "out/company-proof.json";
-const issuers = businessIssuers();
+const issuers = businessIssuers(cfg.network);
 
 const request = await new ConcordiumProofRequester(cfg, grpc, merchant).create(companySpec(badge, need("MERCHANT_DOMAIN"), issuers));
 console.log("Request anchored (CCDVRA).");
