@@ -26,7 +26,7 @@ Nothing in the protocol depends on testnet.
 | Mandate as a CIS-4 credential (the Stop button) | Built on Concordium's template module, no custom contract | Same module. Each owner deploys their own registry |
 | Payments (x402 `exact`, sponsored) | CCD, with an order memo | A stablecoin PLT. Allow-list and deny-list rules are checked before signing |
 | Owner approval and age proofs (Verify & Access) | Browser Wallet, proofs checked and anchored on chain | Same, with mainnet identities |
-| Merchant company proof | Global FinReg Testnet | A mainnet identity provider that issues company identities |
+| Merchant company proof | Global FinReg Testnet (identity provider 4) | Global FinReg on mainnet (identity provider 3; the default follows the network) |
 | Anchors (RegisterData) | Ledger roots and log checkpoints | Same |
 | Public verifier | Runs in the browser over gRPC-web | Same page, pointed at mainnet |
 
@@ -34,11 +34,18 @@ Nothing in the protocol depends on testnet.
 
 1. **Keys out of files.**
    - *Today:* testnet keys are wallet exports on disk.
-   - *Agent's key:* goes into a key store with signing-only access (a cloud KMS or the host's secure
-     enclave). It also signs requests as the credential holder.
-   - *Merchant's sponsor and signing keys:* become secrets of the merchant service.
+   - *Agent's key:* goes to a wallet-as-a-service provider. Dfns supports Concordium: it holds the key
+     split across servers (MPC), and the app builds each transaction with the Concordium SDK, asks Dfns
+     for the signature, and submits it. That matches how Signet already signs: one signer per account,
+     behind an interface. A cloud KMS or the host's secure enclave are alternatives.
+   - *Merchant's account:* can need two of three directors to sign. Concordium supports this at protocol
+     level (several credentials per account, a signing threshold), without a multisig contract. The sponsor
+     and log keys become secrets of the merchant service.
    - *Owner's keys:* stay in the owner's wallet. Signet never needs them; the owner signs mandates and
-     approvals there.
+     approvals there. The wallet does not have to be Concordium's own: the Bitcoin.com wallet already
+     creates Concordium accounts and supports the Verify & Access flow that owner approvals use. Tether's
+     open-source wallet kit (WDK) has a Concordium module in beta, with account creation planned for
+     November 2026 and zero-knowledge proofs later.
    - *Rotation:* key rotation and a documented response to a leaked key are part of launch. A leaked agent
      key is contained by the existing Stop button (revoke the credential) and the agent account's small balance.
 
@@ -86,7 +93,7 @@ Nothing in the protocol depends on testnet.
 |---|---|---|
 | 0. Testnet (now to 9 Dec 2026) | Every check run live once: wallet approval, Stop, spend proof, witness, refund, signed offers | Each flow has an explorer link and a verified receipt |
 | 1. Mainnet pilot | One merchant, a handful of owners, small daily limits, Signet team as witness *and* one outside witness | A month of payments with no unexplained refusals, every receipt verifiable |
-| 2. Open merchants | Merchant module published, onboarding through a badge, DNS record and company proof | A second, unrelated merchant settling orders |
+| 2. Open merchants | Merchant module published, onboarding through a badge, DNS record and company proof. A merchant with a Legal Entity Identifier (LEI) already held at Global FinReg gets its company identity immediately. Without one, Global FinReg can issue an LEI in about an hour, move one from another issuer in 3–5 days, or check the documents by hand in about 12 hours | A second, unrelated merchant settling orders |
 | 3. Locks | Simple locks compiled from the mandate (Jan 2027), daily allowances (Mar 2027) | The allowance account retired |
 
 ## 4. Accountability and regulation
@@ -118,7 +125,13 @@ Nothing in the protocol depends on testnet.
 ## 5. Costs
 
 - **Transaction fees.** The merchant sponsors the fees for its own payments, so owners and agents hold no CCD
-  for fees. The merchant also pays for its anchors and refunds.
+  for fees. The merchant also pays for its anchors and refunds. Every transaction type can be sponsored,
+  including the RegisterData anchors, so the agent's own log anchors can be paid by the merchant or the
+  owner too.
+- **Verify & Access.** Each owner approval and age check anchors a request and a check on chain. The business
+  pays for those transactions; Concordium fixes their price in EUR, so it does not move with the CCD price.
+  If the paying account runs out of CCD, the checks fail, and Signet then refuses (fail closed). Monitoring
+  the merchant's CCD balance is therefore part of operations.
 - **Hosting.** A Worker and a Durable Object per merchant, a static verifier, and a witness.
 - **Owners.** Pay for their CIS-4 registry once (deploying the template module instance) and for the
   transactions that register or revoke a mandate.
@@ -128,7 +141,8 @@ Nothing in the protocol depends on testnet.
 | Risk | Mitigation |
 |---|---|
 | Locks arrive later than January 2027 | The balance-as-cap design already works. Locks tighten it but are not required |
-| Few identity providers issue company identities on mainnet | Merchants can still prove a badge, a domain and a signed directory. The company proof is an extra check, not a required one, until such providers exist |
+| Global FinReg is the only mainnet identity provider for companies | Merchants can still prove a badge, a domain and a signed directory. The company proof is an extra check an owner's mandate can require, not one every merchant must pass |
+| Owners must verify their identity themselves | That step cannot be skipped: an app may not collect passports on a user's behalf. Signet asks for it once, when the owner registers the agent's badge |
 | Browser Wallet support for custom CIS-4 credentials | Signet reads credential status from chain itself and does not depend on the wallet showing it |
 | A witness that is not independent | Agents can require more than one witness signature (`WITNESS_VKEYS`) |
 | An LLM agent is manipulated | No defence depends on the model: the agent's tools cannot name a payee or an amount, and the merchant and the chain re-check everything (`npm run demo:attacks`) |
