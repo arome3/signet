@@ -407,6 +407,8 @@ function render() {
   $("remaining").textContent = over ? "Over the daily limit, with your approval. Nothing more without asking you today." : amt(S.today.remaining) + " left today";
   const dl = [
     ["Per payment", amt(L.perPayment)], ["Per day", amt(L.daily)], ["Never more than", amt(L.hard)], ...(L.perHour ? [["Payments per hour", "up to " + L.perHour + " without asking you"]] : []),
+    ...(L.splitWindowMinutes ? [["Split purchases", "added up over " + L.splitWindowMinutes + " minutes"]] : []),
+    ...(L.approvals ? L.approvals.tiers.map((t) => ["Over " + amt(t.above), t.required + " of " + L.approvals.approvers + " directors approve"]) : []),
     ["Never buys", L.blocked.join(", ") || "nothing blocked"], ["Asks you first for", L.askFirst.join(", ") || "nothing extra"],
     ["Pays", L.verifiedBusinessesOnly ? "verified businesses only" : "verified merchants"], ["Until", new Date(L.validUntil).toUTCString().slice(5, 16)],
   ];

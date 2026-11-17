@@ -19,6 +19,7 @@ How each piece of Signet maps onto the standards around it, and what Signet adds
 | **Concordium Verify & Access** | Owner approvals and order-bound age proofs from the Browser Wallet; company proof (Global FinReg) | `src/core/proofs.ts`, `src/concordium/proofs.ts` |
 | **EU AI Act** Art. 12, 14, 26 | Evidence pack per order (voluntary) | `src/core/evidence.ts` |
 | **IETF WIMSE agent delegation chain** (draft-asor-wimse-agent-delegation-chain) and **attenuating agent tokens** (draft-niyikiza-oauth-attenuating-agent-tokens) | Delegation to sub-agents: each link a subset of its parent (monotonic limits, expiry and depth), signed by the delegator, verified offline link by link. Signet adds what the drafts leave out: budgets, one counter across the chain, and a Stop that cascades | `src/core/delegation.ts` |
+| Procurement approval matrices (delegated approval authority) | Company mode: tiers by amount, k of n directors from their own accounts, split-purchase detection across suppliers | `src/core/consent.ts` (QuorumConsent, checkApprovals), `src/core/mandate.ts` |
 | **Know Your Agent (KYA)** spending controls | Per-payment, daily and hard limits, merchant allow-list, and the velocity limit (payments per hour) | `src/core/mandate.ts` |
 
 ## Verifiable Intent (Mastercard and Google) layers in Signet

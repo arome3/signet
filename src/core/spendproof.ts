@@ -54,6 +54,8 @@ export interface SpendTotals {
   spentTotal?: bigint;
   /** Outgoing payments in `asset` in blocks of the last hour before `now` (the velocity limit's count). */
   paymentsLastHour?: number;
+  /** Outgoing payments in `asset` of the last 24 hours, amount and block time (split-purchase detection). */
+  recent?: { amount: bigint; time: number }[];
 }
 
 export async function checkSpendProof(
@@ -77,6 +79,8 @@ export async function checkSpendProof(
     let today = 0n;
     let total = 0n;
     let lastHour = 0;
+    const recent: { amount: bigint; time: number }[] = [];
+    const dayAgo = (expected.now ?? new Date()).getTime() - 86_400_000;
     const hourAgo = (expected.now ?? new Date()).getTime() - 3_600_000;
     for (const h of p.txs) {
       const tx = await reader.accountTx(h);
@@ -88,9 +92,10 @@ export async function checkSpendProof(
         total += a;
         if (new Date(tx.blockTime).toISOString().slice(0, 10) === day) today += a;
         if (tx.blockTime > hourAgo) lastHour++;
+        if (tx.blockTime > dayAgo) recent.push({ amount: a, time: tx.blockTime });
       }
     }
-    return { issues: [], spentToday: today, spentTotal: total, paymentsLastHour: lastHour };
+    return { issues: [], spentToday: today, spentTotal: total, paymentsLastHour: lastHour, recent };
   } catch {
     return { issues: ["spend_proof_unverifiable"] };
   }

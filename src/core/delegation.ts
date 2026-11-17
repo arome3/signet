@@ -185,7 +185,7 @@ export async function checkDelegationChain(
 export function evaluateChain(
   levels: Mandate[],
   intent: PaymentIntent,
-  perAccount: { spentToday: bigint; paymentsLastHour?: number }[],
+  perAccount: { spentToday: bigint; paymentsLastHour?: number; recent?: { amount: bigint; time: number }[] }[],
   now = new Date(),
 ): MandateEvaluation {
   const deny: string[] = [];
@@ -195,7 +195,8 @@ export function evaluateChain(
     const below = perAccount.slice(k);
     const spent = below.reduce((s, a) => s + a.spentToday, 0n);
     const hour = below.some((a) => a.paymentsLastHour === undefined) ? undefined : below.reduce((s, a) => s + a.paymentsLastHour!, 0);
-    const ev = evaluateMandate(m, intent, spent, now, { paymentsLastHour: hour });
+    const recent = below.some((a) => a.recent === undefined) ? undefined : below.flatMap((a) => a.recent!);
+    const ev = evaluateMandate(m, intent, spent, now, { paymentsLastHour: hour, recent });
     first ??= ev;
     if (ev.decision === "deny") deny.push(...ev.reasons);
     if (ev.decision === "consent") consent.push(...ev.reasons);

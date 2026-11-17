@@ -73,6 +73,10 @@ export interface ConsentResult {
    * from an account credential. A merchant checks it against the chain and the mandate owner.
    */
   wallet?: { request: unknown; presentation: unknown };
+  /** Company mode: the account that gave this approval (a director), when it is not the mandate owner. */
+  approver?: string;
+  /** Company mode: further approvals from other directors for the same payment (a quorum). */
+  quorum?: ConsentResult[];
 }
 
 export interface ConsentProvider {

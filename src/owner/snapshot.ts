@@ -31,7 +31,7 @@ export interface OwnerSnapshot {
   agent: string;
   owner: string;
   mandateHash: string;
-  limits: { asset: string; perPayment: string; daily: string; hard: string; perHour?: number; validUntil: string; blocked: string[]; askFirst: string[]; allowed: string[]; verifiedBusinessesOnly: boolean };
+  limits: { asset: string; perPayment: string; daily: string; hard: string; perHour?: number; splitWindowMinutes?: number; approvals?: { approvers: number; tiers: { above: string; required: number }[] }; validUntil: string; blocked: string[]; askFirst: string[]; allowed: string[]; verifiedBusinessesOnly: boolean };
   credential: { registry?: string; holderKey?: string };
   today: { day: string; spent: string; refunded: string; remaining: string };
   orders: OwnerOrder[];
@@ -136,6 +136,8 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
       daily: m.dailyLimit,
       hard: m.hardLimit,
       perHour: m.maxPaymentsPerHour,
+      splitWindowMinutes: m.splitWindowMinutes,
+      approvals: m.approvals ? { approvers: m.approvals.approvers.length, tiers: m.approvals.tiers } : undefined,
       validUntil: m.validUntil,
       blocked: m.blockedCategories,
       askFirst: m.consentCategories,

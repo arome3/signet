@@ -1,6 +1,6 @@
 import { createInterface } from "node:readline/promises";
 import { sha256Hex } from "./canonical.js";
-import { formatAmount } from "./mandate.js";
+import { formatAmount, requiredApprovals, type Mandate } from "./mandate.js";
 import { signAs, verifySigned } from "./signing.js";
 import { approvalContext, checkWalletApproval, orderResource, readRequest } from "./proofs.js";
 import type { AccountProver, AccountVerifier, ConsentProvider, ConsentRequest, ConsentResult, PresentationChecker, PresentationWallet, ProofRequester, ProofStatement } from "./types.js";
@@ -117,4 +117,58 @@ export async function checkApproval(
     return { issues: r.issues, auditAnchorTx: r.auditAnchorTx };
   }
   return { issues: ["approval_unverifiable"] };
+}
+
+/**
+ * Company mode: a payment that needs approval needs a quorum of directors (the mandate's approval matrix).
+ * Each director answers through their own provider (their wallet, or a signing key in the demo) for their
+ * own account; the agent asks them in turn until the tier is met. One approval is the result, the rest
+ * ride along in `quorum`, and the merchant counts distinct, verified directors.
+ */
+export class QuorumConsent implements ConsentProvider {
+  constructor(
+    private readonly mandate: Mandate,
+    private readonly directors: { account: string; provider: ConsentProvider }[],
+  ) {}
+
+  async request(r: ConsentRequest): Promise<ConsentResult> {
+    const need = requiredApprovals(this.mandate, r.amount);
+    const got: ConsentResult[] = [];
+    let last: ConsentResult | undefined;
+    for (const d of this.directors) {
+      if (got.length >= need) break;
+      last = await d.provider.request({ ...r, owner: d.account });
+      if (last.approved) got.push({ ...last, approver: d.account });
+    }
+    if (got.length < need) return { approved: false, method: last?.method ?? "auto", textHash: last?.textHash ?? sha256Hex(consentText(r)) };
+    return { ...got[0], quorum: got.slice(1) };
+  }
+}
+
+/**
+ * Merchant side of approvals: the mandate owner's approval, or (company mode) as many distinct verified
+ * approvals from listed directors as the matrix requires for this amount. Fail closed.
+ */
+export async function checkApprovals(
+  c: ConsentResult | undefined,
+  mandate: Mandate,
+  expected: { owner: string; agent: string; orderHash: string; merchant: string; amount: string; asset: string },
+  verifier: AccountVerifier,
+  checker?: PresentationChecker,
+): Promise<{ issues: string[]; auditAnchorTx?: string }> {
+  if (!mandate.approvals) return checkApproval(c, expected, verifier, checker);
+  if (!c) return { issues: ["approval_required"] };
+  const need = requiredApprovals(mandate, BigInt(expected.amount));
+  const ok = new Set<string>();
+  let auditAnchorTx: string | undefined;
+  for (const a of [c, ...(Array.isArray(c.quorum) ? c.quorum : [])].slice(0, 10)) {
+    const who = a?.approver;
+    if (typeof who !== "string" || !mandate.approvals.approvers.includes(who) || ok.has(who)) continue;
+    const r = await checkApproval(a, { ...expected, owner: who }, verifier, checker);
+    if (r.issues.length === 0) {
+      ok.add(who);
+      auditAnchorTx ??= r.auditAnchorTx;
+    }
+  }
+  return ok.size >= need ? { issues: [], auditAnchorTx } : { issues: [`approval_quorum_not_met:${ok.size}/${need}`] };
 }

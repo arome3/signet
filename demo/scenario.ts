@@ -1,6 +1,6 @@
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { AutoConsent, WalletConsent } from "../src/core/consent.js";
+import { AutoConsent, QuorumConsent, WalletConsent } from "../src/core/consent.js";
 import { companySpec, WalletAttributeProver, type CompanyProof } from "../src/core/proofs.js";
 import { AuditLedger } from "../src/core/ledger.js";
 import { mandateHash, parseMandate, signMandate, type Mandate } from "../src/core/mandate.js";
@@ -88,6 +88,11 @@ export async function buildMockScenario(
     witness?: boolean;
     /** Clearing: FreshMart promises delivery and refunds; `shortDeliver` lists skus it hands over one short. */
     clearing?: { shortDeliver?: string[]; appealSeconds?: number };
+    /**
+     * Company mode: Ada's account stands for the company; `directors` accounts approve by the matrix
+     * `tiers` (each director approves when `approve(i)` says so). Kit asks them through QuorumConsent.
+     */
+    company?: { directors: number; tiers: { above: bigint; required: number }[]; approve?: (director: number) => boolean; splitWindowMinutes?: number };
     /** Changes to Ada's default mandate for Kit (for example a velocity limit). */
     mandate?: Partial<Mandate>;
     /** Put something in front of Ada's wallet (the owner page asks her before the mock wallet proves). */
@@ -234,6 +239,16 @@ export async function buildMockScenario(
 
   // Ada signs Kit's mandate with her own account and publishes its hash on Kit's badge.
   let mandate = opts.mandate ? parseMandate({ ...adaMandate(kitBadge, ada.address), ...opts.mandate }) : adaMandate(kitBadge, ada.address);
+  const directors = Array.from({ length: opts.company?.directors ?? 0 }, () => world.createAccount("human"));
+  if (opts.company)
+    mandate = parseMandate({
+      ...mandate,
+      approvals: { approvers: directors.map((d) => d.address), tiers: opts.company.tiers.map((t) => ({ above: t.above.toString(), required: t.required })) },
+      ...(opts.company.splitWindowMinutes ? { splitWindowMinutes: opts.company.splitWindowMinutes } : {}),
+    });
+  const companyConsent = opts.company
+    ? new QuorumConsent(mandate, directors.map((d, i) => ({ account: d.address, provider: new AutoConsent(opts.company!.approve?.(i) ?? true, world.prover(d.address)) })))
+    : undefined;
   if (opts.spendProof) mandate = parseMandate({ ...mandate, spendFrom: { nonce: world.nextNonce(kitAccount.address).toString(), height: world.height.toString() } });
   let credential: { registry: string; holder: HolderKey } | undefined;
   if (opts.credential) {
@@ -261,7 +276,7 @@ export async function buildMockScenario(
     registry: world.registry(),
     verifier: world.verifier(),
     // Simulated Ada: approves and signs with her key (or, with walletProofs, in her wallet), so FreshMart can check the approval itself.
-    consent: opts.consent ?? (wp ? new WalletConsent(world.proofRequester(kitAccount.address), ownerWallet, { issuers: [MOCK_IDP.human] }) : new AutoConsent(opts.approve ?? true, world.prover(ada.address))),
+    consent: opts.consent ?? companyConsent ?? (wp ? new WalletConsent(world.proofRequester(kitAccount.address), ownerWallet, { issuers: [MOCK_IDP.human] }) : new AutoConsent(opts.approve ?? true, world.prover(ada.address))),
     proofs: wp ? { checker: world.presentationChecker(), businessIssuers: [MOCK_IDP.business], requireCompanyProof: true } : undefined,
     ledger: kitLedger,
     directory: directoryCfg,
@@ -322,7 +337,7 @@ export async function buildMockScenario(
     world.restoreCredential(ada.address, credential.registry, credential.holder.publicKey);
   };
 
-  return { world, ada, arbiter, credential, stopKit, restoreKit, witness, shopLog, kitLog, adaWallet, companyProof, kitAccount, kitBadge, kit, kitLedger, signedMandate, directory, directoryCfg, refusedListings, operator, fake, fakeBadge, shop, shopBadge, shopUrl: shopSrv.url, fakeUrl: fakeSrv.url, extra, merchantLedger, teenAgent, teenBadge, close, restartShop };
+  return { world, ada, directors, arbiter, credential, stopKit, restoreKit, witness, shopLog, kitLog, adaWallet, companyProof, kitAccount, kitBadge, kit, kitLedger, signedMandate, directory, directoryCfg, refusedListings, operator, fake, fakeBadge, shop, shopBadge, shopUrl: shopSrv.url, fakeUrl: fakeSrv.url, extra, merchantLedger, teenAgent, teenBadge, close, restartShop };
 }
 
 export type Scenario = Awaited<ReturnType<typeof buildMockScenario>>;

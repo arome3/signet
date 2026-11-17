@@ -131,7 +131,7 @@ export class SignetBuyer {
   }
 
   /** Today's spending and last hour's payments of each ancestor account, from their spend proofs (fail closed). */
-  private async ancestorTotals(chain: ChainCheck): Promise<{ totals: { spentToday: bigint; paymentsLastHour?: number }[] } | { issues: string[] }> {
+  private async ancestorTotals(chain: ChainCheck): Promise<{ totals: { spentToday: bigint; paymentsLastHour?: number; recent?: { amount: bigint; time: number }[] }[] } | { issues: string[] }> {
     const proofs = await this.cfg.delegation!.ancestorSpendProofs();
     const ancestors = chain.accounts.slice(0, -1);
     if (!this.cfg.spendReader || proofs.length !== ancestors.length) return { issues: ["spend_proof_unverifiable"] };
@@ -140,7 +140,7 @@ export class SignetBuyer {
     for (const [i, a] of ancestors.entries()) {
       const r = await checkSpendProof(proofs[i], { account: a.account, from: a.spendFrom!, asset: this.mandate.asset, internal }, this.cfg.spendReader);
       if (r.issues.length) return { issues: r.issues.map((x) => `${x}:${a.badge}`) };
-      totals.push({ spentToday: r.spentToday ?? 0n, paymentsLastHour: r.paymentsLastHour });
+      totals.push({ spentToday: r.spentToday ?? 0n, paymentsLastHour: r.paymentsLastHour, recent: r.recent });
     }
     return { totals };
   }
@@ -152,6 +152,16 @@ export class SignetBuyer {
 
   spentToday(): bigint {
     return this.cfg.ledger.spentToday(this.cfg.badge, this.mandate.asset);
+  }
+
+  /** Our outgoing payments of the last 24 hours (settled, plus holds counted as now): split-purchase detection. */
+  recentPayments(now = Date.now(), except?: string): { amount: bigint; time: number }[] {
+    const since = now - 86_400_000;
+    const settled = this.cfg.ledger.all
+      .filter((e) => e.type === "payment_settled" && e.actor === this.cfg.badge && e.data.direction !== "in" && e.data.asset === this.mandate.asset && Date.parse(e.ts) > since)
+      .map((e) => ({ amount: BigInt(String(e.data.amount)), time: Date.parse(e.ts) }));
+    const held = [...this.reservations].filter(([id, r]) => id !== except && r.asset === this.mandate.asset).map(([, r]) => ({ amount: r.amount, time: now }));
+    return [...settled, ...held];
   }
 
   /** Our settled outgoing payments in the last hour, plus purchases holding a reservation (velocity limit). */
@@ -431,12 +441,12 @@ export class SignetBuyer {
       ledger.append({ type: "mandate_check", actor: badge, orderId, data: { decision: "deny", reasons: ancestors.issues, mandate: this.mandateHash } });
       return { status: "denied", stage: "mandate", reasons: ancestors.issues };
     }
-    const judge = (spent: bigint, hour: number) =>
+    const judge = (spent: bigint, hour: number, recent: { amount: bigint; time: number }[]) =>
       chain && ancestors && !("issues" in ancestors)
-        ? evaluateChain(chain.levels, intent, [...ancestors.totals, { spentToday: spent, paymentsLastHour: hour }])
-        : evaluateMandate(this.mandate, intent, spent, new Date(), { paymentsLastHour: hour });
+        ? evaluateChain(chain.levels, intent, [...ancestors.totals, { spentToday: spent, paymentsLastHour: hour, recent }])
+        : evaluateMandate(this.mandate, intent, spent, new Date(), { paymentsLastHour: hour, recent });
     const evaluation = await this.reserveLock.run(() => {
-      const ev = judge(this.spentToday() + this.reservedToday(), this.paymentsLastHour());
+      const ev = judge(this.spentToday() + this.reservedToday(), this.paymentsLastHour(), this.recentPayments());
       if (ev.decision !== "deny") {
         this.reservations.set(orderId, { amount, asset: this.mandate.asset, day: utcDay() });
         hold.id = orderId;
@@ -506,7 +516,7 @@ export class SignetBuyer {
       this.payLock.run(async (): Promise<Attempt> => {
         const spentBefore = this.spentToday();
         // This purchase holds a reservation already; count everything else (settled + other holds).
-        const now = judge(spentBefore, Math.max(0, this.paymentsLastHour() - 1));
+        const now = judge(spentBefore, Math.max(0, this.paymentsLastHour() - 1), this.recentPayments(Date.now(), orderId));
         if (now.decision === "deny") return { kind: "done", outcome: { status: "denied", stage: "mandate", reasons: now.reasons, evaluation: now } };
         if (now.decision === "consent" && !consent) return { kind: "needs_approval", reasons: now.reasons };
         const spend = await signSpend({ agent: badge, asset: this.mandate.asset, day: utcDay(), spent: spentBefore.toString(), orderHash: offer.orderHash }, this.cfg.prover);

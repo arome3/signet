@@ -29,6 +29,8 @@ not compromised; at least one of the merchant and the witness is honest about th
 | Sub-agents splitting the owner's budget | sub-agents | One budget: every account of the chain counted from chain; each level's limits cover its whole sub-tree; funding transfers inside the chain not double counted | `delegation.test.ts` |
 | Sub-agent lying to itself about spending | compromised runtime | Merchants count ancestors' spending from chain themselves | `delegation.test.ts` |
 | Sub-agents surviving Stop | sub-agents | Merchants check the root credential on every delegated payment | `delegation.test.ts` |
+| One director approving what needs two | agent or a director | Approval matrix: merchants count distinct, verified directors' approvals for the amount's tier | `company.test.ts` |
+| Purchase split to stay under an approval threshold | agent | Split-purchase window: payments added up from chain, across suppliers | `company.test.ts` |
 | Token rules bypassed | anyone | Allow list, deny list and pause checked before signing and settling | `allowance.test.ts` |
 | Parser abuse (huge or deep input) | anyone | Caps on headers, requests, notes, SD-JWT, proofs | `security.test.ts`, `wallet-proofs.test.ts`, `spendproof.test.ts` |
 | Merchant crash mid-settlement | operator | State written before replying; in-flight orders never paid twice | `persistence.test.ts` |

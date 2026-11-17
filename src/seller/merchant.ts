@@ -4,7 +4,7 @@ import type { PaymentPayload, PaymentRequired, PaymentRequirements } from "@x402
 import { hashOf, randomHex } from "../core/canonical.js";
 import { orderMemo } from "../core/memo.js";
 import { type BadgeProof, type Challenge, checkBadgeProof, decodeHeader, newChallenge, proveBadge } from "../core/challenge.js";
-import { checkApproval } from "../core/consent.js";
+import { checkApproval, checkApprovals } from "../core/consent.js";
 import { signAs, verifySigned } from "../core/signing.js";
 import { ageSpec, checkAgePresentation, type CompanyProof } from "../core/proofs.js";
 import type { Listing } from "../core/directory.js";
@@ -425,11 +425,11 @@ export function createMerchantApp(cfg: SellerConfig) {
           else if (proofs.length !== chain.accounts.length) issues.push("spend_proof_missing");
           else {
             const internal = chain.accounts.map((a) => a.account);
-            const perAccount: { spentToday: bigint; paymentsLastHour?: number }[] = [];
+            const perAccount: { spentToday: bigint; paymentsLastHour?: number; recent?: { amount: bigint; time: number }[] }[] = [];
             for (const [i, a] of chain.accounts.entries()) {
               const r = await checkSpendProof(proofs[i], { account: a.account, from: a.spendFrom!, asset: m.mandate.asset, internal }, cfg.spend);
               issues.push(...r.issues.map((x) => `${x}:${a.badge}`));
-              perAccount.push({ spentToday: r.spentToday ?? 0n, paymentsLastHour: r.paymentsLastHour });
+              perAccount.push({ spentToday: r.spentToday ?? 0n, paymentsLastHour: r.paymentsLastHour, recent: r.recent });
             }
             if (issues.length === 0) {
               const self = await cfg.registry.check(cfg.badge);
@@ -443,7 +443,7 @@ export function createMerchantApp(cfg: SellerConfig) {
               mandateCheck = { hash: m.hash, evaluation };
               if (evaluation.decision === "deny") issues.push(...evaluation.reasons.map((r) => `mandate:${r}`));
               if (evaluation.decision === "consent") {
-                const approval = await checkApproval(consent, { owner: m.mandate.owner, agent: p.buyerBadge, orderHash: p.orderHash, merchant: cfg.badge, amount: p.requirements.amount, asset: p.requirements.asset }, cfg.verifier, cfg.proofs?.checker);
+                const approval = await checkApprovals(consent, m.mandate, { owner: m.mandate.owner, agent: p.buyerBadge, orderHash: p.orderHash, merchant: cfg.badge, amount: p.requirements.amount, asset: p.requirements.asset }, cfg.verifier, cfg.proofs?.checker);
                 issues.push(...approval.issues);
                 approvalAuditTx = approval.auditAnchorTx;
               }
@@ -479,13 +479,13 @@ export function createMerchantApp(cfg: SellerConfig) {
           { agent: p.buyerBadge, asset: m.mandate.asset, orderHash: p.orderHash, account: proof.account, atLeast: store.received(p.buyerBadge, m.mandate.asset) },
           cfg.verifier,
         );
-        let spend: { issues: string[]; spent?: bigint; paymentsLastHour?: number } = statement;
+        let spend: { issues: string[]; spent?: bigint; paymentsLastHour?: number; recent?: { amount: bigint; time: number }[] } = statement;
         if (m.mandate.spendFrom) {
           const chain = cfg.spend
             ? await checkSpendProof(mandateHeader.spendProof, { account: proof.account, from: m.mandate.spendFrom, asset: m.mandate.asset }, cfg.spend)
             : { issues: ["spend_proof_unverifiable"] };
           const spent = chain.spentToday !== undefined && statement.spent !== undefined ? (chain.spentToday > statement.spent ? chain.spentToday : statement.spent) : undefined;
-          spend = { issues: [...statement.issues, ...chain.issues], spent, paymentsLastHour: chain.paymentsLastHour };
+          spend = { issues: [...statement.issues, ...chain.issues], spent, paymentsLastHour: chain.paymentsLastHour, recent: chain.recent };
         }
         issues.push(...spend.issues);
         if (spend.spent !== undefined && spend.issues.length === 0) {
@@ -502,13 +502,14 @@ export function createMerchantApp(cfg: SellerConfig) {
             spend.spent,
             new Date(),
             // Velocity: counted from chain (spend proof); without one it is unverifiable, so the owner is asked.
-            { paymentsLastHour: spend.paymentsLastHour },
+            { paymentsLastHour: spend.paymentsLastHour, recent: spend.recent },
           );
           mandateCheck = { hash: m.hash, evaluation };
           if (evaluation.decision === "deny") issues.push(...evaluation.reasons.map((r) => `mandate:${r}`));
           if (evaluation.decision === "consent") {
-            const approval = await checkApproval(
+            const approval = await checkApprovals(
               consent,
+              m.mandate,
               { owner: m.mandate.owner, agent: p.buyerBadge, orderHash: p.orderHash, merchant: cfg.badge, amount: p.requirements.amount, asset: p.requirements.asset },
               cfg.verifier,
               cfg.proofs?.checker,

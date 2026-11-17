@@ -36,6 +36,24 @@ export const MandateSchema = z.object({
    * agent. Absent or 0: the agent may not delegate (the owner must opt in).
    */
   maxDelegationDepth: z.number().int().min(0).max(4).optional(),
+  /**
+   * Company mode: an approval matrix. When a payment needs approval, it needs `required` approvals from
+   * distinct `approvers` (directors' accounts), by the highest tier whose `above` the amount exceeds
+   * (one approval when no tier applies). Each approver signs or proves from their own account.
+   */
+  approvals: z
+    .object({
+      approvers: z.array(z.string().min(5)).min(1).max(10),
+      tiers: z.array(z.object({ above: z.string().regex(/^\d+$/), required: z.number().int().min(1) })).min(1),
+    })
+    .refine((a) => a.tiers.every((t) => t.required <= new Set(a.approvers).size), { message: "a tier needs more approvers than listed" })
+    .optional(),
+  /**
+   * Split-purchase detection: payments within this many minutes are added up. If they cross the
+   * per-payment limit although each is under it, the owner is asked (a purchase split to dodge approval,
+   * even across different suppliers: merchants count from chain).
+   */
+  splitWindowMinutes: z.number().int().min(1).max(1440).optional(),
   /** If non-empty, only these categories may be bought without consent. */
   allowedCategories: z.array(z.string()).default([]),
   /** Never buy these categories. */
@@ -118,8 +136,11 @@ export function evaluateMandate(
   intent: PaymentIntent,
   spentToday: bigint,
   now: Date = new Date(),
-  /** Payments by this agent in the last hour, when the caller can count them (needed for maxPaymentsPerHour). */
-  history: { paymentsLastHour?: number } = {},
+  /**
+   * The agent's recent payments, when the caller can count them: needed for maxPaymentsPerHour and
+   * splitWindowMinutes (`recent`: outgoing payments of the last 24 hours, amount and time).
+   */
+  history: { paymentsLastHour?: number; recent?: { amount: bigint; time: number }[] } = {},
 ): MandateEvaluation {
   const deny: string[] = [];
   const consent: string[] = [];
@@ -149,10 +170,27 @@ export function evaluateMandate(
     if (history.paymentsLastHour === undefined) consent.push("velocity_unverifiable");
     else if (history.paymentsLastHour + 1 > m.maxPaymentsPerHour) consent.push("velocity_limit_exceeded");
   }
+  if (m.splitWindowMinutes !== undefined && intent.amount <= BigInt(m.perPaymentLimit)) {
+    if (history.recent === undefined) consent.push("split_unverifiable");
+    else {
+      const since = now.getTime() - m.splitWindowMinutes * 60_000;
+      const inWindow = history.recent.filter((p) => p.time > since);
+      const sum = inWindow.reduce((s, p) => s + p.amount, 0n) + intent.amount;
+      if (inWindow.length > 0 && sum > BigInt(m.perPaymentLimit)) consent.push("split_purchase_suspected");
+    }
+  }
 
   if (deny.length) return { decision: "deny", reasons: deny, spentToday, projectedToday: projected };
   if (consent.length) return { decision: "consent", reasons: consent, spentToday, projectedToday: projected };
   return { decision: "allow", reasons: ["within_mandate"], spentToday, projectedToday: projected };
+}
+
+/** How many distinct approvals a payment of `amount` needs when it needs approval (company mode). */
+export function requiredApprovals(m: Mandate, amount: bigint): number {
+  if (!m.approvals) return 1;
+  let req = 1;
+  for (const t of m.approvals.tiers) if (amount > BigInt(t.above) && t.required > req) req = t.required;
+  return req;
 }
 
 export function formatAmount(atomic: bigint | string, decimals = 6, symbol = ""): string {
