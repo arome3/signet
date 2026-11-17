@@ -36,6 +36,8 @@ export async function mockApp(port = 4040): Promise<SignetApp> {
     signedOffers: true,
     clearing: { shortDeliver: short },
     extraShops: [DATA_AGENT],
+    witness: true,
+    trackRecords: true,
     // Ada answers on the owner page; when she approves, her (mock) wallet makes the proof.
     ownerWallet: (inner) => ({ present: async (req, d) => ((await page.confirm(d)) ? inner.present(req, d) : undefined) }),
   });

@@ -460,6 +460,7 @@ function render() {
       m.business ? pill("ok", "check", "Business identity") : "",
       m.legalName ? pill("ok", "check", "Company: " + m.legalName + (m.legalCountry ? " (" + m.legalCountry + ")" : "")) : "",
       m.domain ? '<span class="pill jas">' + esc(m.domain) + '</span>' : "",
+      m.track ? pill(m.track.arbiterForBuyer ? "hold" : "ok", m.track.arbiterForBuyer ? "clock" : "check", "Track record: " + m.track.ordersPaid + " orders, " + m.track.complaints + " complaint" + (m.track.complaints === 1 ? "" : "s") + ", " + m.track.arbiterForBuyer + " lost to the arbiter" + (m.track.witnessed ? " (witnessed)" : "")) : "",
     ].join("");
     const facts = [];
     if (o.approval) facts.push(o.approval.approved === undefined ? "Waiting for your approval (" + o.approval.reasons.map(say).join(", ") + ")." : (o.approval.approved ? "You approved it" : "Not approved") + (o.approval.method ? (/wallet/.test(o.approval.method) ? " in your Concordium wallet" : " (" + esc(o.approval.method) + ")") : "") + " because it was " + o.approval.reasons.map(say).join(", ") + ".");

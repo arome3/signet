@@ -16,7 +16,7 @@ export interface OwnerOrder {
   /** Time of the order's latest ledger entry. */
   last: string;
   status: OrderStatus;
-  merchant: { badge?: string; brand?: string; domain?: string; verified?: boolean; business?: boolean; legalName?: string; legalCountry?: string };
+  merchant: { badge?: string; brand?: string; domain?: string; verified?: boolean; business?: boolean; legalName?: string; legalCountry?: string; track?: { ordersPaid: number; complaints: number; disputes: number; arbiterForBuyer: number; witnessed: boolean } };
   total?: string;
   asset?: string;
   categories: string[];
@@ -81,6 +81,10 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
           business: d.business === true,
           legalName: company?.ok ? company.legalName : undefined,
           legalCountry: company?.ok ? company.legalCountry : undefined,
+          track: (() => {
+            const t = d.trackRecord as { ordersPaid?: number; complaints?: number; disputes?: number; arbiterForBuyer?: number; witnessed?: boolean; issues?: string[] } | undefined;
+            return t && typeof t.ordersPaid === "number" && !t.issues?.length ? { ordersPaid: t.ordersPaid, complaints: t.complaints ?? 0, disputes: t.disputes ?? 0, arbiterForBuyer: t.arbiterForBuyer ?? 0, witnessed: t.witnessed === true } : undefined;
+          })(),
         });
         if (Array.isArray(d.issues) && d.issues.length) o.reasons.push(...strs(d.issues));
         break;

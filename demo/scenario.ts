@@ -164,9 +164,11 @@ export async function buildMockScenario(
   const shopLog = opts.witness ? new LogPublisher("freshmart.example/signet-log", generateHolderKey().privateKey, merchantLedger) : undefined;
   const kitLedger = new AuditLedger();
   const kitLog = opts.witness ? new LogPublisher("signet.example/agents/kit", generateHolderKey().privateKey, kitLedger) : undefined;
+  // The logs the witness cosigns (extra shops add theirs below).
+  const witnessedLogs = new Map<string, string>(shopLog && kitLog ? [[shopLog.origin, shopLog.vkey], [kitLog.origin, kitLog.vkey]] : []);
   const witness =
     shopLog && kitLog
-      ? new Witness("witness.signet.example", witnessKey.privateKey, new Map([[shopLog.origin, shopLog.vkey], [kitLog.origin, kitLog.vkey]]))
+      ? new Witness("witness.signet.example", witnessKey.privateKey, witnessedLogs)
       : undefined;
   const makeShop = () =>
     createMerchantApp({
@@ -228,6 +230,9 @@ export async function buildMockScenario(
         })()
       : undefined;
     const extraOfferKey = opts.signedOffers ? generateHolderKey() : undefined;
+    const extraLedger = new AuditLedger();
+    const extraLog = witness ? new LogPublisher(`${e.domain}/signet-log`, generateHolderKey().privateKey, extraLedger) : undefined;
+    if (extraLog) witnessedLogs.set(extraLog.origin, extraLog.vkey);
     if (extraOfferKey) world.dnsTxt.set(`_controllers.${e.domain}`, [controllerTxt(extraOfferKey.publicKey)]);
     const app = createMerchantApp({
       name: e.name,
@@ -241,10 +246,11 @@ export async function buildMockScenario(
       registry: world.registry(),
       verifier: world.verifier(),
       attributes: world.attributeVerifier(),
-      ledger: new AuditLedger(),
+      ledger: extraLedger,
       credentials: { reader: world.credentialReader() },
       spend: world.spendReader(),
       digital: e.digital,
+      log: extraLog && witness ? { publisher: extraLog, witness: (b) => witness.addCheckpoint(b), anchor: world.anchorSink(acct.address) } : undefined,
       companyProof: extraCompanyProof,
       offerKey: extraOfferKey,
     });
