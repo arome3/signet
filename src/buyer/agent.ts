@@ -6,7 +6,7 @@ import { Mutex, withTimeout } from "../core/lock.js";
 import { checkBadgeProof, decodeHeader, encodeHeader, proveBadge } from "../core/challenge.js";
 import { checkMerchantListing, checkPrices, type SignedDirectory } from "../core/directory.js";
 import { checkSignedMandate, evaluateMandate, type Mandate, type MandateEvaluation, mandateHash, type SignedMandate, signSpend, utcDay } from "../core/mandate.js";
-import { checkDelegationChain, effectiveMandate, evaluateChain, type ChainCheck, type SignedDelegation } from "../core/delegation.js";
+import { checkDelegationChain, delegationHash, effectiveMandate, evaluateChain, signDelegation, wideningIssues, type ChainCheck, type Delegation, type SignedDelegation } from "../core/delegation.js";
 import { checkTrackRecord } from "../core/trackrecord.js";
 import { ap2Currency, closePayment, toMinor } from "../core/ap2.js";
 import type { AuditLedger } from "../core/ledger.js";
@@ -163,6 +163,20 @@ export class SignetBuyer {
       totals.push({ spentToday: r.spentToday ?? 0n, paymentsLastHour: r.paymentsLastHour, recent: r.recent });
     }
     return { totals };
+  }
+
+  /**
+   * Hands a sub-agent a slice of this agent's authority: a delegation link signed by this agent's account,
+   * chained to the owner's mandate (or to this agent's own last link), never wider than what this agent
+   * holds (merchants refuse a link that widens). The sub-agent supplies its badge, holder key and spendFrom.
+   */
+  async delegate(sub: Omit<Delegation, "v" | "parent" | "delegator">): Promise<{ chain: SignedDelegation[]; issues: string[] }> {
+    const own = this.cfg.delegation?.chain ?? [];
+    const parent = own.length ? delegationHash(own.at(-1)!.delegation) : mandateHash(this.cfg.mandate.mandate);
+    const d: Delegation = { v: 1, parent, delegator: this.cfg.badge, ...sub };
+    const issues = wideningIssues(this.mandate, d);
+    if (issues.length) return { chain: own, issues };
+    return { chain: [...own, await signDelegation(d, this.cfg.prover)], issues: [] };
   }
 
   /** This agent's own spend proof, for sub-agents it delegates to (they send it with their payments). */
