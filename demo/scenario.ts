@@ -187,7 +187,8 @@ export async function buildMockScenario(
     attributes: world.attributeVerifier(),
     ledger: new AuditLedger(),
   });
-  let shopSrv = await listen(makeShop());
+  let shopApp = makeShop();
+  let shopSrv = await listen(shopApp);
   const fakeSrv = await listen(fakeApp);
   const extra: Record<string, { name: string; domain: string; url: string; badge: string; account: string; listed: boolean; server: Server }> = {};
   for (const e of opts.extraShops ?? []) {
@@ -324,7 +325,8 @@ export async function buildMockScenario(
     // client may otherwise get one "fetch failed" on a stale connection (buyers treat that on /pay as an
     // unknown outcome and keep the spend hold).
     await new Promise((r) => setTimeout(r, 50));
-    shopSrv = await listen(makeShop(), port);
+    shopApp = makeShop();
+    shopSrv = await listen(shopApp, port);
   };
 
   /** Ada's Stop button: revoke Kit's mandate credential on chain. */
@@ -337,7 +339,10 @@ export async function buildMockScenario(
     world.restoreCredential(ada.address, credential.registry, credential.holder.publicKey);
   };
 
-  return { world, ada, directors, arbiter, credential, stopKit, restoreKit, witness, shopLog, kitLog, adaWallet, companyProof, kitAccount, kitBadge, kit, kitLedger, signedMandate, directory, directoryCfg, refusedListings, operator, fake, fakeBadge, shop, shopBadge, shopUrl: shopSrv.url, fakeUrl: fakeSrv.url, extra, merchantLedger, teenAgent, teenBadge, close, restartShop };
+  /** FreshMart's in-memory state (clearing records, log checkpoint) for its own console. */
+  const shopView = () => shopApp.view;
+
+  return { world, ada, directors, arbiter, credential, stopKit, restoreKit, witness, shopLog, kitLog, adaWallet, companyProof, kitAccount, kitBadge, kit, kitLedger, signedMandate, directory, directoryCfg, refusedListings, operator, fake, fakeBadge, shop, shopBadge, shopUrl: shopSrv.url, fakeUrl: fakeSrv.url, extra, merchantLedger, shopView, teenAgent, teenBadge, close, restartShop };
 }
 
 export type Scenario = Awaited<ReturnType<typeof buildMockScenario>>;

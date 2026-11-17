@@ -118,6 +118,24 @@ export interface SellerConfig {
   companyProof?: CompanyProof;
 }
 
+/** One order's clearing as the merchant holds it in memory (for its own console; never served to buyers). */
+export interface ClearingView {
+  record: ClearingRecord;
+  order: Order;
+  buyer: string;
+  payer: string;
+  paid: string;
+  asset: string;
+}
+
+/** Read-only view of the merchant's in-memory state, for the merchant's own console. */
+export interface MerchantView {
+  /** Clearing records (delivery notes, complaints, resolutions), as copies. Not persisted: lost on restart. */
+  clearing(): ClearingView[];
+  /** The latest checkpoint of the witnessed log, if the merchant publishes one. */
+  log(): { origin: string; size: number; witnessed: boolean; anchorTx?: string } | undefined;
+}
+
 /**
  * Seller-side Signet as an Express app: quotes orders over x402, refuses agents that cannot prove
  * an accountable owner, checks age-restricted baskets with zero-knowledge attribute proofs, and
@@ -268,12 +286,12 @@ export function createMerchantApp(cfg: SellerConfig) {
 
   // ---- Clearing --------------------------------------------------------------------------------
   const clearing = new Map<string, { rec: ClearingRecord; order: Order; owner: string; buyer: string; payer: string; paid: bigint; asset: string }>();
-  const setState = (c: { rec: ClearingRecord }, state: ClearingState, ref?: string) => {
+  const setState = (c: { rec: ClearingRecord }, state: ClearingState, ref?: string, extra: Record<string, unknown> = {}) => {
     const at = new Date();
     c.rec.state = state;
     c.rec.history.push({ state, at: at.toISOString(), ...(ref ? { ref } : {}) });
     c.rec.provisionalUntil = new Date(at.getTime() + (c.rec.promise?.appealSeconds ?? 0) * 1000).toISOString();
-    cfg.ledger.append({ type: "clearing", actor: cfg.badge, orderId: c.rec.orderId, data: { state, ...(ref ? { ref } : {}), provisionalUntil: c.rec.provisionalUntil } });
+    cfg.ledger.append({ type: "clearing", actor: cfg.badge, orderId: c.rec.orderId, data: { state, ...(ref ? { ref } : {}), ...extra, provisionalUntil: c.rec.provisionalUntil } });
   };
   async function openClearing(order: Order, orderHash: string, who: { owner: string; buyer: string; payer: string; paid: bigint; asset: string }) {
     const c = { rec: { orderId: order.id, orderHash, state: "captured" as ClearingState, promise: order.promise, provisionalUntil: new Date().toISOString(), history: [] } as ClearingRecord, order, ...who };
@@ -309,7 +327,7 @@ export function createMerchantApp(cfg: SellerConfig) {
     if (c.rec.promise && Date.now() > Date.parse(c.rec.promise.refundUntil)) issues.push("refund_window_closed");
     const ok = await checkApproval(approval, { owner: c.owner, agent: c.buyer, orderHash: complaintHash(complaint), merchant: cfg.badge, amount: complaint.refund, asset: complaint.asset }, cfg.verifier, cfg.proofs?.checker);
     issues.push(...ok.issues.map((i) => `complaint_${i}`));
-    if (issues.length) return reject(res, 403, issues, c.buyer);
+    if (issues.length) return reject(res, 403, issues, c.rec.orderId, c.buyer);
     c.rec.complaint = complaint;
     setState(c, "disputed", complaintHash(complaint));
     const own = deliveryShortfall(c.order, c.rec.delivery!.note);
@@ -318,7 +336,7 @@ export function createMerchantApp(cfg: SellerConfig) {
       const refundTx = await payRefund(c, claimed);
       const resolution: Resolution = { v: 1, orderId: c.rec.orderId, orderHash: c.rec.orderHash, complaintHash: complaintHash(complaint), outcome: "refunded", refund: claimed.toString(), refundTx, by: "merchant", reason: `merchant's own delivery note confirms: ${own.failed.join(", ")}`, decidedAt: new Date().toISOString() };
       c.rec.resolution = { resolution, signature: await signAs(cfg.prover, "signet-resolution", resolution) };
-      setState(c, "refunded", refundTx);
+      setState(c, "refunded", refundTx, { refund: claimed.toString(), by: "merchant" });
     }
     res.json({ ...c.rec, finality: finality(c.rec) });
   }));
@@ -336,10 +354,10 @@ export function createMerchantApp(cfg: SellerConfig) {
     if (r.outcome === "refunded") {
       const refundTx = await payRefund(c, BigInt(r.refund));
       c.rec.resolution = { resolution: r, signature: sr!.signature };
-      setState(c, "refunded", refundTx);
+      setState(c, "refunded", refundTx, { refund: String(r.refund), by: "arbiter" });
     } else {
       c.rec.resolution = { resolution: r, signature: sr!.signature };
-      setState(c, "rejected", hashOf(r));
+      setState(c, "rejected", hashOf(r), { by: "arbiter" });
     }
     res.json({ ...c.rec, finality: finality(c.rec) });
   }));
@@ -605,5 +623,13 @@ export function createMerchantApp(cfg: SellerConfig) {
     res.json(proof);
   });
 
-  return app;
+  const view: MerchantView = {
+    clearing: () => [...clearing.values()].map((c) => structuredClone({ record: c.rec, order: c.order, buyer: c.buyer, payer: c.payer, paid: c.paid.toString(), asset: c.asset })),
+    log: () => {
+      const l = cfg.log?.publisher;
+      if (!l?.latest) return undefined;
+      return { origin: l.origin, size: l.latest.checkpoint.size, witnessed: l.latest.witnessed, anchorTx: l.latest.anchorTx };
+    },
+  };
+  return Object.assign(app, { view });
 }

@@ -249,7 +249,7 @@ export class OwnerConsole implements PresentationWallet {
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
 /** Signet design system tokens (light and dark), from the design system's tokens.json. */
-const TOKENS = `
+export const TOKENS = `
 :root{--vellum:#f4f5f1;--raised:#fff;--line:#c9cfc6;--line-strong:#7c8781;--ink:#121a17;--muted:#55605a;--jasper:#1d4a3d;--jasper-soft:#dce8e2;--on-jasper:#f4f5f1;--brass:#7a5c17;--verified:#1c6a86;--verified-soft:#ddeef4;--warning:#8f5300;--warning-soft:#f5e7d2;--danger:#b3261e;--danger-soft:#f7e0dd;--cblue:#2667ff;--shadow:0 1px 2px rgba(18,26,23,.06),0 8px 24px rgba(18,26,23,.06);--impress:inset 0 1px 2px rgba(18,26,23,.18)}
 @media (prefers-color-scheme:dark){:root{--vellum:#0f1513;--raised:#18201d;--line:#3a4641;--line-strong:#6b7772;--ink:#e9ede8;--muted:#a3ada7;--jasper:#86c7ab;--jasper-soft:#1e3a31;--on-jasper:#0f1513;--brass:#d7b45e;--verified:#6cc3e0;--verified-soft:#12313b;--warning:#f0b45a;--warning-soft:#3a2a12;--danger:#f2857c;--danger-soft:#3d1a17;--cblue:#6e9bff;--shadow:0 1px 2px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.35);--impress:inset 0 1px 2px rgba(0,0,0,.5)}}
 *{box-sizing:border-box}

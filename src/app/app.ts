@@ -1,6 +1,11 @@
 import { buildMockScenario, CATALOG } from "../../demo/scenario.js";
 import { OwnerConsole, type OwnerBackend } from "../owner/console.js";
+import { checkOwnIdentity, MerchantConsole } from "../seller/console.js";
+import { MOCK_IDP } from "../mock/world.js";
 import { runTask, TASKS } from "./tasks.js";
+
+/** The merchant console's port: MERCHANT_CONSOLE_PORT, else the owner page's port + 1 (4041); 0 stays 0 (tests). */
+const merchantPort = (ownerPort: number) => Number(process.env.MERCHANT_CONSOLE_PORT ?? (ownerPort ? ownerPort + 1 : 0));
 
 /**
  * Signet as one app: the merchant, the agent and the owner page together. The owner gives the agent a
@@ -11,6 +16,8 @@ export interface SignetApp {
   console: OwnerConsole;
   backend: OwnerBackend;
   url: string;
+  /** The merchant console (FreshMart's side): sales, orders, receipts, complaints. */
+  merchant: { console: MerchantConsole; url: string };
   close(): void;
 }
 
@@ -43,7 +50,14 @@ export async function mockApp(port = 4040): Promise<SignetApp> {
   };
   page = new OwnerConsole(backend);
   const url = await page.start(port);
-  return { console: page, backend, url, close: () => (page.close(), s.close()) };
+  const shop = new MerchantConsole({
+    name: "FreshMart", badge: s.shopBadge, domain: "freshmart.example", network: backend.network, decimals: 6, asset: "USDR",
+    ledger: () => s.merchantLedger,
+    view: () => s.shopView(),
+    identity: () => checkOwnIdentity(s.shopBadge, s.world.registry(), { proof: s.companyProof, checker: s.world.presentationChecker(), businessIssuers: [MOCK_IDP.business] }),
+  });
+  const merchant = { console: shop, url: await shop.start(merchantPort(port)) };
+  return { console: page, backend, url, merchant, close: () => (page.close(), shop.close(), s.close()) };
 }
 
 /**
@@ -83,5 +97,13 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
     runTask: (id: string) => runTask(kit.buyer, merchantUrl, id, { shortNext: (on) => (shortNext = on) }),
   } satisfies Partial<OwnerBackend>);
   const url = await page.start(port);
-  return { console: page, backend, url, close: () => (page.close(), server.close()) };
+  const shopConsole = new MerchantConsole({
+    name: shop.name, badge: shop.badge, domain: shop.domain, network: `Concordium ${shop.cfg.network}`, decimals: 6, asset: shop.cfg.asset,
+    ledger: () => shop.ledger,
+    view: () => shop.app.view,
+    explorer: (tx: string) => explorerTx(shop.cfg, tx),
+    identity: shop.identity,
+  });
+  const merchant = { console: shopConsole, url: await shopConsole.start(merchantPort(port)) };
+  return { console: page, backend, url, merchant, close: () => (page.close(), shopConsole.close(), server.close()) };
 }

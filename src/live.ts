@@ -7,6 +7,7 @@ import type { ConsentProvider, PresentationWallet } from "./core/types.js";
 import type { Order } from "./core/protocol.js";
 import { SignetBuyer } from "./buyer/agent.js";
 import { createMerchantApp, type CatalogItem } from "./seller/merchant.js";
+import { checkOwnIdentity } from "./seller/console.js";
 import { ConcordiumAccountProver, ConcordiumAccountVerifier } from "./concordium/account.js";
 import { ConcordiumAnchorSink } from "./concordium/anchor.js";
 import { ConcordiumChainReader, ConcordiumSpendReader } from "./concordium/chain.js";
@@ -134,7 +135,11 @@ export function liveMerchant(catalog: CatalogItem[], opts: { ledgerFile?: string
     clearing: process.env.SIGNET_CLEARING === "1" ? { refund: liveRefund(cfg, grpc, merchant), arbiter: process.env.CLEARING_ARBITER || undefined, deliver: opts.deliver ?? demoShortDelivery(process.env.SIGNET_DEMO_SHORT_SKU) } : undefined,
     ledger,
   });
-  return { cfg, app, ledger, badge, anchorSink: new ConcordiumAnchorSink(cfg, grpc, merchant) };
+  const name = process.env.MERCHANT_NAME ?? "FreshMart";
+  const domain = process.env.MERCHANT_DOMAIN;
+  // For the merchant console: its own badge and company proof, checked as a buyer checks them (read only, no anchor).
+  const identity = () => checkOwnIdentity(badge, new ConcordiumRegistry(cfg, grpc), { proof: companyProof, checker: new ConcordiumPresentationChecker(cfg, grpc), businessIssuers: businessIssuers(cfg.network) });
+  return { cfg, app, ledger, badge, name, domain, identity, anchorSink: new ConcordiumAnchorSink(cfg, grpc, merchant) };
 }
 
 /**
