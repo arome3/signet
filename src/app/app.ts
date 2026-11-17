@@ -107,6 +107,12 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
     resume: sw && owner ? () => sw.resume() : undefined,
     walletTx: sw ? { plan: (k: "stop" | "resume") => sw.plan(k), settle: (k: "stop" | "resume", tx: string) => sw.settle(k, tx) } : undefined,
     runTask: (id: string) => runTask(kit.buyer, merchantUrl, id, { shortNext: (on) => (shortNext = on) }),
+    // The dispute file, signed by the agent's account, with FreshMart's receipt proof and clearing record.
+    disputeFile: async (id: string) => {
+      const clearing = await fetch(new URL(`/orders/${encodeURIComponent(id)}/clearing`, merchantUrl)).then((r) => (r.ok ? r.json() : undefined)).catch(() => undefined);
+      const receiptProof = await fetchReceiptProof(merchantUrl, id).catch(() => undefined);
+      return buildDisputeFile(kit.ledger, id, { side: "agent", badge: kit.badge, mandate: kit.mandate, receiptProof, clearing, signer: kit.prover });
+    },
   } satisfies Partial<OwnerBackend>);
   const url = await page.start(port);
   const shopConsole = new MerchantConsole({

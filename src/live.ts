@@ -73,6 +73,7 @@ export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string
   const owner = process.env.OWNER_WALLET_FILE ? loadWalletExport(process.env.OWNER_WALLET_FILE) : undefined;
   const ledger = new AuditLedger(opts.ledgerFile ?? process.env.AGENT_LEDGER_FILE ?? "out/agent-ledger.jsonl");
   const directory = loadDirectory();
+  const agentProver = new ConcordiumAccountProver(agent);
   // The owner answers approvals and age requests in their Concordium Browser Wallet, on a local page.
   // or, inside the one app, through the owner page itself.
   const ownerPage: PresentationWallet = opts.wallet ?? new BrowserWalletPage({ port: Number(process.env.OWNER_PAGE_PORT ?? 4031) });
@@ -84,7 +85,7 @@ export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string
   const buyer = new SignetBuyer({
     badge,
     mandate,
-    prover: new ConcordiumAccountProver(agent),
+    prover: agentProver,
     // Verify & Pay: the merchant's order-bound age request goes to the owner's wallet (after the agent
     // checked it asks for the age range only); the proof is about the mandate owner's account.
     attributes: new WalletAttributeProver(ownerPage, mandate.mandate.owner),
@@ -103,7 +104,7 @@ export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string
     spendReader: new ConcordiumSpendReader(cfg, grpc),
     logs: process.env.WITNESS_VKEYS ? { witnessVkeys: process.env.WITNESS_VKEYS.split(",").map((v) => v.trim()), requireWitness: process.env.SIGNET_REQUIRE_WITNESS === "1" } : undefined,
   });
-  return { cfg, grpc, buyer, ledger, badge, mandate, ownerPage, anchorSink: new ConcordiumAnchorSink(cfg, grpc, agent, sponsor), chain: new ConcordiumChainReader(cfg, grpc), registry: new ConcordiumRegistry(cfg, grpc), verifier: new ConcordiumAccountVerifier(grpc) };
+  return { cfg, grpc, buyer, ledger, badge, mandate, prover: agentProver, ownerPage, anchorSink: new ConcordiumAnchorSink(cfg, grpc, agent, sponsor), chain: new ConcordiumChainReader(cfg, grpc), registry: new ConcordiumRegistry(cfg, grpc), verifier: new ConcordiumAccountVerifier(grpc) };
 }
 
 export function liveMerchant(catalog: CatalogItem[], opts: { ledgerFile?: string; deliver?: (order: Order) => { sku: string; qty: number }[] } = {}) {
