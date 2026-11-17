@@ -31,6 +31,7 @@ not compromised; at least one of the merchant and the witness is honest about th
 | Sub-agents surviving Stop | sub-agents | Merchants check the root credential on every delegated payment | `delegation.test.ts` |
 | One director approving what needs two | agent or a director | Approval matrix: merchants count distinct, verified directors' approvals for the amount's tier | `company.test.ts` |
 | Purchase split to stay under an approval threshold | agent | Split-purchase window: payments added up from chain, across suppliers | `company.test.ts` |
+| Merchant ignores a ruling against it | merchant | Refund bond: the paid amount locked for the buyer, payable only by the arbiter until appeals end (devnet locks) | `bond.test.ts` |
 | Token rules bypassed | anyone | Allow list, deny list and pause checked before signing and settling | `allowance.test.ts` |
 | Parser abuse (huge or deep input) | anyone | Caps on headers, requests, notes, SD-JWT, proofs | `security.test.ts`, `wallet-proofs.test.ts`, `spendproof.test.ts` |
 | Merchant crash mid-settlement | operator | State written before replying; in-flight orders never paid twice | `persistence.test.ts` |

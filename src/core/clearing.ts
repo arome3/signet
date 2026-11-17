@@ -26,6 +26,10 @@ export interface OrderPromise {
   appealSeconds: number;
   /** What a delivery is checked against. */
   acceptance: "lines_and_quantities";
+  /** The human arbiter whose signed rulings settle contested complaints (named in the offer, so in the order hash). */
+  arbiter?: string;
+  /** The merchant locks the refundable amount for the buyer right after payment (core/bond.ts). */
+  bonded?: boolean;
 }
 
 export interface DeliveryNote {
@@ -94,6 +98,8 @@ export interface ClearingRecord {
   history: { state: ClearingState; at: string; ref?: string }[];
   /** As served by the merchant: whether the appeal window has passed. */
   finality?: "provisional" | "final";
+  /** The refund bond (a lock the arbiter can pay the buyer from), when the promise is bonded. */
+  bond?: { lockId: string; tx: string; until: string };
 }
 
 export function finality(r: ClearingRecord, now = new Date()): "provisional" | "final" {

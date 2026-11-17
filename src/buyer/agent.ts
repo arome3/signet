@@ -9,6 +9,7 @@ import { checkSignedMandate, evaluateMandate, type Mandate, type MandateEvaluati
 import { checkDelegationChain, delegationHash, effectiveMandate, evaluateChain, signDelegation, wideningIssues, type ChainCheck, type Delegation, type SignedDelegation } from "../core/delegation.js";
 import { checkTrackRecord } from "../core/trackrecord.js";
 import { ap2Currency, closePayment, toMinor } from "../core/ap2.js";
+import { checkBond, type LockBook } from "../core/bond.js";
 import type { AuditLedger } from "../core/ledger.js";
 import { H, type DigitalDelivery, type MandateHeader, type Order, type Receipt, type ReceiptProof, type SignetOffer } from "../core/protocol.js";
 import { receiptBody } from "../core/receipt.js";
@@ -104,6 +105,8 @@ export interface BuyerConfig {
    * this order) and sends it beside Signet's own proofs; payments the owner approved carry that approval.
    */
   ap2?: { openPayment: () => string | undefined; decimals?: number };
+  /** Reads locks from chain, to check a bonded merchant's refund bond for each order (core/bond.ts). */
+  locks?: Pick<LockBook, "info">;
   /** This agent's own log: C2SP checkpoints of its ledger, cosigned by a witness after each payment. */
   log?: { publisher: LogPublisher; witness?: (body: string) => Promise<WitnessResponse>; anchor?: AnchorSink };
   /** Refuse merchants whose 402 has no x402 offer signed by a key their domain authorises. */
@@ -118,6 +121,8 @@ export interface BuyerConfig {
 export type DeliveryOutcome = {
   status: "delivered" | "refunded" | "disputed" | "complaint_not_approved" | "complaint_refused" | "no_delivery_note" | "unknown_order";
   failed: string[];
+  /** For a bonded promise: whether the merchant's refund bond for this order is really there. */
+  bond?: { ok: boolean; issues: string[]; lockId?: string };
   refund?: string;
   reasons?: string[];
   record?: ClearingRecord;
@@ -277,7 +282,7 @@ export class SignetBuyer {
     this.logChain = this.logChain.then(() => l.publisher.publish(l.witness, l.anchor)).catch(() => undefined);
     return this.logChain;
   }
-  private readonly paidOrders = new Map<string, { merchantUrl: string; order: Order; orderHash: string; merchantBadge: string; merchantAccounts: (string | undefined)[] }>();
+  private readonly paidOrders = new Map<string, { merchantUrl: string; order: Order; orderHash: string; merchantBadge: string; merchantAccounts: (string | undefined)[]; payTo: string }>();
 
   /**
    * Clearing: reads the merchant's signed delivery note and checks it line by line against what was
@@ -289,15 +294,33 @@ export class SignetBuyer {
     if (!o) return { status: "unknown_order", failed: [] };
     const { ledger, badge } = this.cfg;
     const rec = (await (await this.f(new URL(`/orders/${orderId}/clearing`, o.merchantUrl))).json()) as ClearingRecord;
+    // A bonded promise (in the order hash) must be backed by a real lock: payable to us, by the arbiter only.
+    let bond: DeliveryOutcome["bond"];
+    if (o.order.promise?.bonded) {
+      const issues =
+        !this.cfg.locks || !o.order.promise.arbiter || !rec.bond
+          ? [!rec.bond ? "bond_missing" : "bond_unverifiable"]
+          : checkBond(await this.cfg.locks.info(rec.bond.lockId).catch(() => undefined), {
+              merchant: o.payTo,
+              payer: this.cfg.prover.account,
+              arbiter: o.order.promise.arbiter,
+              token: o.order.asset,
+              amount: BigInt(o.order.total),
+              until: new Date(Date.parse(o.order.promise.refundUntil) + o.order.promise.appealSeconds * 1000),
+              orderHash: o.orderHash,
+            });
+      bond = { ok: issues.length === 0, issues, lockId: rec.bond?.lockId };
+      ledger.append({ type: "clearing", actor: badge, orderId, data: { event: "bond_checked", ok: bond.ok, issues, lockId: rec.bond?.lockId } });
+    }
     const d = rec.delivery;
     if (!d || !(await verifySigned(this.cfg.verifier, d.merchantSignature, "signet-delivery", d.note, o.merchantAccounts))) {
       ledger.append({ type: "clearing", actor: badge, orderId, data: { state: "no_valid_delivery_note" } });
-      return { status: "no_delivery_note", failed: [], record: rec };
+      return { ...(bond ? { bond } : {}), status: "no_delivery_note", failed: [], record: rec };
     }
     const { failed, refund } = deliveryShortfall(o.order, d.note);
     if (failed.length === 0) {
       ledger.append({ type: "clearing", actor: badge, orderId, data: { state: "delivered_as_promised", note: hashOf(d.note) } });
-      return { status: "delivered", failed, record: rec };
+      return { ...(bond ? { bond } : {}), status: "delivered", failed, record: rec };
     }
     const complaint: Complaint = { v: 1, orderId, orderHash: o.orderHash, failed, refund: refund.toString(), asset: o.order.asset, evidence: [hashOf(d.note)], filedAt: new Date().toISOString() };
     ledger.append({ type: "clearing", actor: badge, orderId, data: { state: "shortfall", failed, refund: refund.toString() } });
@@ -317,13 +340,13 @@ export class SignetBuyer {
     );
     if (!answer?.approved) {
       ledger.append({ type: "clearing", actor: badge, orderId, data: { state: "complaint_not_approved" } });
-      return { status: "complaint_not_approved", failed, record: rec };
+      return { ...(bond ? { bond } : {}), status: "complaint_not_approved", failed, record: rec };
     }
     const r = await this.f(new URL(`/orders/${orderId}/complaint`, o.merchantUrl), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ complaint, approval: answer }) });
     const after = (await r.json()) as ClearingRecord & { reasons?: string[] };
     ledger.append({ type: "clearing", actor: badge, orderId, data: { state: after.state ?? "complaint_refused", refundTx: after.resolution?.resolution.refundTx, reasons: after.reasons }, privateRecord: { complaint, approval: answer } });
-    if (!r.ok) return { status: "complaint_refused", failed, reasons: after.reasons };
-    return { status: after.state === "refunded" ? "refunded" : "disputed", failed, refund: refund.toString(), record: after };
+    if (!r.ok) return { ...(bond ? { bond } : {}), status: "complaint_refused", failed, reasons: after.reasons };
+    return { ...(bond ? { bond } : {}), status: after.state === "refunded" ? "refunded" : "disputed", failed, refund: refund.toString(), record: after };
   }
 
   private async trackRecordOf(merchantUrl: string, merchant: { badge: string; owner?: string; agentWallet?: string }) {
@@ -675,7 +698,7 @@ export class SignetBuyer {
         }
         ledger.append({ type: "delivery", actor: badge, orderId, data: { receiptHash: hashOf(receipt), receiptOk: receiptIssues.length === 0, receiptIssues, ...(content !== undefined ? { contentHash: hashOf(content) } : {}) }, privateRecord: receipt });
         void this.publishLog();
-        this.paidOrders.set(orderId, { merchantUrl, order: offer.order, orderHash: offer.orderHash, merchantBadge: merchant.badge, merchantAccounts: [merchant.owner, merchant.agentWallet] });
+        this.paidOrders.set(orderId, { merchantUrl, order: offer.order, orderHash: offer.orderHash, merchantBadge: merchant.badge, merchantAccounts: [merchant.owner, merchant.agentWallet], payTo: req.payTo });
         return { kind: "done", outcome: { status: "paid", receipt, evaluation: now, consent, ...(content !== undefined ? { content } : {}) } };
       });
 

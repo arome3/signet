@@ -23,6 +23,7 @@ import type {
   ProofRequester,
 } from "../core/types.js";
 import { atomicStatements, issuerIndex, readRequest } from "../core/proofs.js";
+import type { LockBook, LockView } from "../core/bond.js";
 import type { SpendChainReader } from "../core/spendproof.js";
 import { CIS4_TEMPLATE_MODULE, type CredentialEntryView, type CredentialRegistryReader, type CredentialState } from "../core/credential.js";
 
@@ -134,6 +135,68 @@ export class MockWorld {
     this.transfers.set(txHash, { from, to, asset, amount: amount.toString(), sponsor: from, ...(memo ? { memo } : {}) });
     this.recordTx(txHash, from);
     return txHash;
+  }
+
+  // ---- Protocol-Level Locks (devnet semantics, modelled offline) -----------------------------------
+  /** Locked funds stay the owner's but cannot be spent by it; here they sit in the lock until moved. */
+  locks = new Map<string, { view: LockView }>();
+  private nextLock = 1;
+
+  lockBook(): LockBook {
+    const world = this;
+    const roles = (l: LockView, a: string) => new Set(l.grants.filter((g) => g.account === a).flatMap((g) => g.roles));
+    const must = (id: string) => {
+      const l = world.locks.get(id);
+      if (!l) throw new Error("unknown_lock");
+      return l.view;
+    };
+    return {
+      async create(owner, spec) {
+        if (world.balance(owner, spec.token) < spec.amount) throw new Error("insufficient_funds");
+        world.mustAccount(owner).balances.set(spec.token, world.balance(owner, spec.token) - spec.amount);
+        const id = `${world.nextLock++},0,0`;
+        world.locks.set(id, { view: { id, owner, token: spec.token, recipients: [...spec.recipients], amount: spec.amount, expiry: spec.expiry, grants: spec.grants.map((g) => ({ ...g, roles: [...g.roles] })), metadata: spec.metadata } });
+        const tx = randomHex(32);
+        world.recordTx(tx, owner);
+        return { lockId: id, tx };
+      },
+      async send(id, sender, to, amount, memo) {
+        const l = must(id);
+        if (Date.now() > l.expiry) throw new Error("lock_expired");
+        if (!roles(l, sender).has("send")) throw new Error("not_granted:send");
+        if (!l.recipients.includes(to)) throw new Error("not_a_recipient");
+        if (amount > l.amount) throw new Error("insufficient_locked");
+        l.amount -= amount;
+        world.mint(to, l.token, amount);
+        const tx = randomHex(32);
+        world.transfers.set(tx, { from: l.owner, to, asset: l.token, amount: amount.toString(), sponsor: sender, ...(memo ? { memo } : {}) });
+        world.recordTx(tx, sender);
+        return tx;
+      },
+      async release(id, sender, amount) {
+        const l = must(id);
+        if (!roles(l, sender).has("release")) throw new Error("not_granted:release");
+        if (amount > l.amount) throw new Error("insufficient_locked");
+        l.amount -= amount;
+        world.mint(l.owner, l.token, amount);
+        const tx = randomHex(32);
+        world.recordTx(tx, sender);
+        return tx;
+      },
+      async cancel(id, sender) {
+        const l = must(id);
+        if (Date.now() <= l.expiry && !roles(l, sender).has("cancel")) throw new Error("not_granted:cancel");
+        world.mint(l.owner, l.token, l.amount);
+        l.amount = 0n;
+        const tx = randomHex(32);
+        world.recordTx(tx, sender);
+        return tx;
+      },
+      async info(id) {
+        const l = world.locks.get(id)?.view;
+        return l ? { ...l, recipients: [...l.recipients], grants: l.grants.map((g) => ({ ...g, roles: [...g.roles] })) } : undefined;
+      },
+    };
   }
 
   nextNonce(account: string): bigint {

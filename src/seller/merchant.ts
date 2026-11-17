@@ -14,6 +14,7 @@ import { checkHolderProof, checkMandateCredential, type CredentialRegistryReader
 import { checkSpendProof, type SpendChainReader } from "../core/spendproof.js";
 import { checkDelegationChain, evaluateChain } from "../core/delegation.js";
 import { computeTrackRecord, signTrackRecord } from "../core/trackrecord.js";
+import { bondSpec, type LockBook } from "../core/bond.js";
 import { ap2Currency, toMinor, verifyAp2Payment } from "../core/ap2.js";
 import { verifyRequest } from "../core/httpsig.js";
 import type { LogPublisher, WitnessResponse } from "../core/witness.js";
@@ -109,6 +110,11 @@ export interface SellerConfig {
     appealSeconds?: number;
     /** What is actually delivered (default: exactly the order). The offline demo uses it to short-deliver. */
     deliver?: (order: Order) => { sku: string; qty: number }[];
+    /**
+     * Refund bonds (needs `arbiter`): right after each payment the merchant locks the refundable amount for
+     * the buyer, payable only by the arbiter until the appeal window ends (core/bond.ts). Devnet locks live.
+     */
+    bond?: LockBook;
   };
   /**
    * x402 offer-and-receipt: signs offers (402) and receipts (settlement) with this Ed25519 key. Publish
@@ -277,6 +283,8 @@ export function createMerchantApp(cfg: SellerConfig) {
               refundUntil: new Date(Date.now() + (cfg.clearing.refundWindowSeconds ?? 14 * 86400) * 1000).toISOString(),
               appealSeconds: cfg.clearing.appealSeconds ?? 7 * 86400,
               acceptance: "lines_and_quantities" as const,
+              ...(cfg.clearing.arbiter ? { arbiter: cfg.clearing.arbiter } : {}),
+              ...(cfg.clearing.bond && cfg.clearing.arbiter ? { bonded: true } : {}),
             },
           }
         : {}),
@@ -333,6 +341,17 @@ export function createMerchantApp(cfg: SellerConfig) {
     const c = { rec: { orderId: order.id, orderHash, state: "captured" as ClearingState, promise: order.promise, provisionalUntil: new Date().toISOString(), history: [] } as ClearingRecord, order, ...who };
     clearing.set(order.id, c);
     setState(c, "captured");
+    // The refund bond: lock what the buyer paid, payable to the buyer by the arbiter only, until appeals end.
+    if (order.promise?.bonded && cfg.clearing?.bond && cfg.clearing.arbiter) {
+      const until = new Date(Date.parse(order.promise.refundUntil) + order.promise.appealSeconds * 1000);
+      try {
+        const b = await cfg.clearing.bond.create(cfg.payTo, bondSpec({ merchant: cfg.payTo, payer: who.payer, arbiter: cfg.clearing.arbiter, token: who.asset, amount: who.paid, until, orderHash }));
+        c.rec.bond = { lockId: b.lockId, tx: b.tx, until: until.toISOString() };
+        cfg.ledger.append({ type: "clearing", actor: cfg.badge, orderId: order.id, data: { event: "bonded", lockId: b.lockId, tx: b.tx, until: until.toISOString() } });
+      } catch (e) {
+        cfg.ledger.append({ type: "clearing", actor: cfg.badge, orderId: order.id, data: { event: "bond_failed", error: String((e as Error).message).slice(0, 120) } });
+      }
+    }
     // Groceries are handed over at once; the note says what was actually delivered and is signed.
     const note: DeliveryNote = { v: 1, orderId: order.id, orderHash, lines: cfg.clearing?.deliver?.(order) ?? order.lines.map((l) => ({ sku: l.sku, qty: l.qty })), deliveredAt: new Date().toISOString() };
     c.rec.delivery = { note, merchantSignature: await signAs(cfg.prover, "signet-delivery", note) };
@@ -387,7 +406,12 @@ export function createMerchantApp(cfg: SellerConfig) {
     if (!r || r.by !== "arbiter" || r.orderId !== c.rec.orderId || r.complaintHash !== complaintHash(c.rec.complaint) || !["refunded", "rejected"].includes(r.outcome) || !/^\d+$/.test(String(r.refund)) || BigInt(r.refund) > c.paid)
       return reject(res, 400, ["ruling_malformed"]);
     if (!(await verifySigned(cfg.verifier, sr!.signature, "signet-resolution", r, [cfg.clearing.arbiter]))) return reject(res, 403, ["ruling_not_by_arbiter"]);
-    if (r.outcome === "refunded") {
+    if (r.outcome === "refunded" && c.rec.bond) {
+      // Bonded: the arbiter has already paid the buyer from the bond; the merchant only records it.
+      if (typeof r.refundTx !== "string") return reject(res, 400, ["ruling_needs_bond_refund_tx"]);
+      c.rec.resolution = { resolution: r, signature: sr!.signature };
+      setState(c, "refunded", r.refundTx, { refund: String(r.refund), by: "arbiter", from: "bond" });
+    } else if (r.outcome === "refunded") {
       const refundTx = await payRefund(c, BigInt(r.refund));
       c.rec.resolution = { resolution: r, signature: sr!.signature };
       setState(c, "refunded", refundTx, { refund: String(r.refund), by: "arbiter" });

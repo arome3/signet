@@ -108,7 +108,7 @@ export async function buildMockScenario(
     /** Witnessed log: FreshMart publishes C2SP checkpoints cosigned by a witness; Kit requires them. */
     witness?: boolean;
     /** Clearing: FreshMart promises delivery and refunds; `shortDeliver` lists skus it hands over one short. */
-    clearing?: { shortDeliver?: string[]; appealSeconds?: number };
+    clearing?: { shortDeliver?: string[]; appealSeconds?: number; /** FreshMart bonds every refund with a lock the arbiter can pay from. */ bond?: boolean };
     /**
      * Company mode: Ada's account stands for the company; `directors` accounts approve by the matrix
      * `tiers` (each director approves when `approve(i)` says so). Kit asks them through QuorumConsent.
@@ -209,6 +209,7 @@ export async function buildMockScenario(
             arbiter: arbiter.address,
             appealSeconds: opts.clearing.appealSeconds ?? 600,
             deliver: (order) => order.lines.map((l) => ({ sku: l.sku, qty: opts.clearing?.shortDeliver?.includes(l.sku) && l.qty >= 2 ? l.qty - 1 : l.qty })),
+            bond: opts.clearing.bond ? world.lockBook() : undefined,
           }
         : undefined,
     });
@@ -345,6 +346,7 @@ export async function buildMockScenario(
     log: kitLog && witness ? { publisher: kitLog, witness: (b) => witness.addCheckpoint(b) } : undefined,
     requireSignedOffers: opts.signedOffers,
     trackRecords: opts.trackRecords ? { require: true } : undefined,
+    locks: opts.clearing?.bond ? world.lockBook() : undefined,
     // Today's AP2 open payment mandate, issued by Ada's registry key for the merchants she lists.
     ap2: ap2Issuer ? { openPayment: () => exportAp2(mandate, { network: "testnet", issuerSeed: ap2Issuer.privateKey, payees: [{ id: shopBadge, name: "FreshMart", website: "https://freshmart.example" }] }).payment } : undefined,
   });
