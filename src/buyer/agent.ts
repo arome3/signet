@@ -7,6 +7,7 @@ import { checkBadgeProof, decodeHeader, encodeHeader, proveBadge } from "../core
 import { checkMerchantListing, checkPrices, type SignedDirectory } from "../core/directory.js";
 import { checkSignedMandate, evaluateMandate, type Mandate, type MandateEvaluation, mandateHash, type SignedMandate, signSpend, utcDay } from "../core/mandate.js";
 import { checkDelegationChain, effectiveMandate, evaluateChain, type ChainCheck, type SignedDelegation } from "../core/delegation.js";
+import { checkTrackRecord } from "../core/trackrecord.js";
 import type { AuditLedger } from "../core/ledger.js";
 import { H, type DigitalDelivery, type MandateHeader, type Order, type Receipt, type ReceiptProof, type SignetOffer } from "../core/protocol.js";
 import { receiptBody } from "../core/receipt.js";
@@ -84,6 +85,11 @@ export interface BuyerConfig {
    * saw from that merchant. A rewritten history is refused as log_split_view.
    */
   logs?: { witnessVkeys: string[]; requireWitness?: boolean };
+  /**
+   * Merchant track records: before buying, read the merchant's signed record (pinned to its witnessed log)
+   * and keep it with the order; with `require`, a merchant without a valid record is refused.
+   */
+  trackRecords?: { require?: boolean };
   /** This agent's own log: C2SP checkpoints of its ledger, cosigned by a witness after each payment. */
   log?: { publisher: LogPublisher; witness?: (body: string) => Promise<WitnessResponse>; anchor?: AnchorSink };
   /** Refuse merchants whose 402 has no x402 offer signed by a key their domain authorises. */
@@ -292,6 +298,16 @@ export class SignetBuyer {
     return { status: after.state === "refunded" ? "refunded" : "disputed", failed, refund: refund.toString(), record: after };
   }
 
+  private async trackRecordOf(merchantUrl: string, merchant: { badge: string; owner?: string; agentWallet?: string }) {
+    try {
+      const r = await this.f(new URL("/.well-known/signet/track-record", merchantUrl));
+      if (!r.ok) return { issues: ["track_record_unavailable"] };
+      return await checkTrackRecord(await r.json(), { merchant: merchant.badge, accounts: [merchant.owner, merchant.agentWallet], seenLog: (() => { const v = this.logViews.get(merchant.badge); return v ? { size: v.size, rootHash: v.root } : undefined; })() }, this.cfg.verifier);
+    } catch {
+      return { issues: ["track_record_unavailable"] };
+    }
+  }
+
   private async checkMerchantLog(merchantUrl: string, badge: string): Promise<string[]> {
     const l = this.cfg.logs!;
     try {
@@ -410,6 +426,8 @@ export class SignetBuyer {
       if (v.payload?.validUntil !== undefined && v.payload.validUntil < Math.floor(Date.now() / 1000)) merchantIssues.push("offer_expired");
     }
     const company = this.cfg.proofs ? await this.companyOf(merchantUrl, merchant) : undefined;
+    const track = this.cfg.trackRecords ? await this.trackRecordOf(merchantUrl, merchant) : undefined;
+    if (track?.issues.length && this.cfg.trackRecords?.require) merchantIssues.push(...track.issues);
     const business = merchant.ownerKind === "business" && (company?.ok || !this.cfg.proofs?.requireCompanyProof);
     const merchantOk = merchant.verified && merchantIssues.length === 0;
     ledger.append({
@@ -421,6 +439,7 @@ export class SignetBuyer {
         brand: listed.listing?.brand,
         domain: listed.listing?.domain,
         ...(company ? { company: { ok: company.ok, legalName: company.legalName, legalCountry: company.legalCountry, issuer: company.issuer, issues: company.issues } } : {}),
+        ...(track ? { trackRecord: track.record ? { ordersPaid: track.record.ordersPaid, complaints: track.record.complaints, refundedByMerchant: track.record.refundedByMerchant, disputes: track.record.disputes, arbiterForBuyer: track.record.arbiterForBuyer, arbiterForMerchant: track.record.arbiterForMerchant, pinned: Boolean(track.record.pinnedTo), witnessed: track.record.pinnedTo?.witnessed === true, since: track.record.since, issues: track.issues } : { issues: track.issues } } : {}),
         business,
       },
     });

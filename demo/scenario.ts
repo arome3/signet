@@ -110,6 +110,8 @@ export async function buildMockScenario(
      * `tiers` (each director approves when `approve(i)` says so). Kit asks them through QuorumConsent.
      */
     company?: { directors: number; tiers: { above: bigint; required: number }[]; approve?: (director: number) => boolean; splitWindowMinutes?: number };
+    /** Kit reads each merchant's signed track record before buying and requires a valid one. */
+    trackRecords?: boolean;
     /** Changes to Ada's default mandate for Kit (for example a velocity limit). */
     mandate?: Partial<Mandate>;
     /** Put something in front of Ada's wallet (the owner page asks her before the mock wallet proves). */
@@ -317,6 +319,7 @@ export async function buildMockScenario(
     logs: witness ? { witnessVkeys: [witness.vkey], requireWitness: true } : undefined,
     log: kitLog && witness ? { publisher: kitLog, witness: (b) => witness.addCheckpoint(b) } : undefined,
     requireSignedOffers: opts.signedOffers,
+    trackRecords: opts.trackRecords ? { require: true } : undefined,
   });
   kitLedger.append({ type: "mandate_published", actor: kitBadge, data: { mandate: kit.mandateHash, owner: ada.address, asset: mandate.asset, perPaymentLimit: mandate.perPaymentLimit, dailyLimit: mandate.dailyLimit } });
 

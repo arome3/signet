@@ -23,7 +23,8 @@ export type SigningPurpose =
   | "signet-delivery"
   | "signet-resolution"
   | "signet-delegation"
-  | "signet-content";
+  | "signet-content"
+  | "signet-track-record";
 
 export function signingMessage(purpose: SigningPurpose, payload: unknown): string {
   return canonicalJson({ purpose, v: 1, payload });

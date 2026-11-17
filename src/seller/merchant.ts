@@ -13,6 +13,7 @@ import { checkSignedMandate, checkSpend, evaluateMandate, type MandateEvaluation
 import { checkHolderProof, checkMandateCredential, type CredentialRegistryReader } from "../core/credential.js";
 import { checkSpendProof, type SpendChainReader } from "../core/spendproof.js";
 import { checkDelegationChain, evaluateChain } from "../core/delegation.js";
+import { computeTrackRecord, signTrackRecord } from "../core/trackrecord.js";
 import { verifyRequest } from "../core/httpsig.js";
 import type { LogPublisher, WitnessResponse } from "../core/witness.js";
 import { OFFER_RECEIPT, signOffer, signReceiptArtifact } from "../core/offerreceipt.js";
@@ -179,6 +180,17 @@ export function createMerchantApp(cfg: SellerConfig) {
     await logChain;
     res.type("text/plain; charset=utf-8").send(cfg.log.publisher.latest?.note ?? "");
   });
+  // The merchant's track record: counts from its own ledger, signed, pinned to its latest witnessed checkpoint.
+  app.get("/.well-known/signet/track-record", async (_req, res) => {
+    let pinnedTo: { size: number; rootHash: string; witnessed: boolean } | undefined;
+    if (cfg.log) {
+      if (!cfg.log.publisher.latest) await publishLog();
+      await logChain;
+      const l = cfg.log.publisher.latest;
+      if (l) pinnedTo = { size: l.checkpoint.size, rootHash: l.checkpoint.root.toString("base64"), witnessed: l.witnessed };
+    }
+    res.json(await signTrackRecord(computeTrackRecord(cfg.ledger.all, cfg.badge, pinnedTo), cfg.prover));
+  });
   app.get("/.well-known/signet/consistency", (req, res) => {
     if (!cfg.log) return res.status(404).json({ error: "no_log" });
     const from = Number(req.query.old);
@@ -297,6 +309,8 @@ export function createMerchantApp(cfg: SellerConfig) {
     c.rec.history.push({ state, at: at.toISOString(), ...(ref ? { ref } : {}) });
     c.rec.provisionalUntil = new Date(at.getTime() + (c.rec.promise?.appealSeconds ?? 0) * 1000).toISOString();
     cfg.ledger.append({ type: "clearing", actor: cfg.badge, orderId: c.rec.orderId, data: { state, ...(ref ? { ref } : {}), ...extra, provisionalUntil: c.rec.provisionalUntil } });
+    // Refunds and rulings are what a track record is for: witness the log as soon as they happen.
+    if (state !== "captured") void publishLog();
   };
   async function openClearing(order: Order, orderHash: string, who: { owner: string; buyer: string; payer: string; paid: bigint; asset: string }) {
     const c = { rec: { orderId: order.id, orderHash, state: "captured" as ClearingState, promise: order.promise, provisionalUntil: new Date().toISOString(), history: [] } as ClearingRecord, order, ...who };
