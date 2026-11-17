@@ -123,6 +123,13 @@ export class SignetBuyer {
     return this.cfg.ledger.spentToday(this.cfg.badge, this.mandate.asset);
   }
 
+  /** Our settled outgoing payments in the last hour, plus purchases holding a reservation (velocity limit). */
+  paymentsLastHour(now = Date.now()): number {
+    const since = now - 3_600_000;
+    const settled = this.cfg.ledger.all.filter((e) => e.type === "payment_settled" && e.actor === this.cfg.badge && e.data.direction !== "in" && Date.parse(e.ts) > since).length;
+    return settled + this.reservations.size;
+  }
+
   /**
    * Spend reservations. When the mandate allows a purchase (or sends it to the owner), its amount is
    * held against the daily limit until it settles (converted into a ledger entry) or is refused,
@@ -378,7 +385,7 @@ export class SignetBuyer {
       description: offer.order.lines.map((l) => `${l.qty}x ${l.name}`).join(", "),
     };
     const evaluation = await this.reserveLock.run(() => {
-      const ev = evaluateMandate(this.mandate, intent, this.spentToday() + this.reservedToday());
+      const ev = evaluateMandate(this.mandate, intent, this.spentToday() + this.reservedToday(), new Date(), { paymentsLastHour: this.paymentsLastHour() });
       if (ev.decision !== "deny") {
         this.reservations.set(orderId, { amount, asset: this.mandate.asset, day: utcDay() });
         hold.id = orderId;
@@ -447,7 +454,8 @@ export class SignetBuyer {
     const attempt = (): Promise<Attempt> =>
       this.payLock.run(async (): Promise<Attempt> => {
         const spentBefore = this.spentToday();
-        const now = evaluateMandate(this.mandate, intent, spentBefore);
+        // This purchase holds a reservation already; count everything else (settled + other holds).
+        const now = evaluateMandate(this.mandate, intent, spentBefore, new Date(), { paymentsLastHour: Math.max(0, this.paymentsLastHour() - 1) });
         if (now.decision === "deny") return { kind: "done", outcome: { status: "denied", stage: "mandate", reasons: now.reasons, evaluation: now } };
         if (now.decision === "consent" && !consent) return { kind: "needs_approval", reasons: now.reasons };
         const spend = await signSpend({ agent: badge, asset: this.mandate.asset, day: utcDay(), spent: spentBefore.toString(), orderHash: offer.orderHash }, this.cfg.prover);

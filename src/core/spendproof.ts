@@ -52,6 +52,8 @@ export interface SpendTotals {
   spentToday?: bigint;
   /** Spent in `asset` since the mandate started. */
   spentTotal?: bigint;
+  /** Outgoing payments in `asset` in blocks of the last hour before `now` (the velocity limit's count). */
+  paymentsLastHour?: number;
 }
 
 export async function checkSpendProof(
@@ -74,6 +76,8 @@ export async function checkSpendProof(
     const day = (expected.now ?? new Date()).toISOString().slice(0, 10);
     let today = 0n;
     let total = 0n;
+    let lastHour = 0;
+    const hourAgo = (expected.now ?? new Date()).getTime() - 3_600_000;
     for (const h of p.txs) {
       const tx = await reader.accountTx(h);
       if (!tx) return { issues: ["spend_proof_unverifiable"] };
@@ -83,9 +87,10 @@ export async function checkSpendProof(
         const a = BigInt(t.amount);
         total += a;
         if (new Date(tx.blockTime).toISOString().slice(0, 10) === day) today += a;
+        if (tx.blockTime > hourAgo) lastHour++;
       }
     }
-    return { issues: [], spentToday: today, spentTotal: total };
+    return { issues: [], spentToday: today, spentTotal: total, paymentsLastHour: lastHour };
   } catch {
     return { issues: ["spend_proof_unverifiable"] };
   }

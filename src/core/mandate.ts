@@ -26,6 +26,11 @@ export const MandateSchema = z.object({
   dailyLimit: z.string().regex(/^\d+$/),
   /** Never pay more than this in one payment, even with consent. */
   hardLimit: z.string().regex(/^\d+$/),
+  /**
+   * Velocity limit: more payments than this within any hour need the owner's approval (a runaway loop
+   * meets the owner after N payments, whatever their size). Merchants count from chain (spend proof).
+   */
+  maxPaymentsPerHour: z.number().int().positive().optional(),
   /** If non-empty, only these categories may be bought without consent. */
   allowedCategories: z.array(z.string()).default([]),
   /** Never buy these categories. */
@@ -108,6 +113,8 @@ export function evaluateMandate(
   intent: PaymentIntent,
   spentToday: bigint,
   now: Date = new Date(),
+  /** Payments by this agent in the last hour, when the caller can count them (needed for maxPaymentsPerHour). */
+  history: { paymentsLastHour?: number } = {},
 ): MandateEvaluation {
   const deny: string[] = [];
   const consent: string[] = [];
@@ -132,6 +139,11 @@ export function evaluateMandate(
 
   if (intent.amount > BigInt(m.perPaymentLimit)) consent.push("per_payment_limit_exceeded");
   if (projected > BigInt(m.dailyLimit)) consent.push("daily_limit_exceeded");
+  if (m.maxPaymentsPerHour !== undefined) {
+    // Fail closed: a limit that cannot be counted is not a pass; the owner is asked.
+    if (history.paymentsLastHour === undefined) consent.push("velocity_unverifiable");
+    else if (history.paymentsLastHour + 1 > m.maxPaymentsPerHour) consent.push("velocity_limit_exceeded");
+  }
 
   if (deny.length) return { decision: "deny", reasons: deny, spentToday, projectedToday: projected };
   if (consent.length) return { decision: "consent", reasons: consent, spentToday, projectedToday: projected };

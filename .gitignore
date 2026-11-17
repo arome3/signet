@@ -8,3 +8,4 @@ _planning/
 .DS_Store
 CLAUDE.md
 dist/
+.claude/worktrees/

@@ -26,7 +26,7 @@ describe("spend proof: the chain is the budget counter (unit)", () => {
 
   it("sums every outgoing transfer since the mandate started, today and in total", async () => {
     const r = chain(13n, { [h(1)]: tx(501n, "4000000"), [h(2)]: tx(502n, "0"), [h(3)]: tx(503n, "2000000", { blockTime: Date.parse("2026-11-15T09:00:00Z") }) });
-    expect(await checkSpendProof({ v: 1, account: A, txs: [h(1), h(2), h(3)] }, expected, r)).toEqual({ issues: [], spentToday: 4_000_000n, spentTotal: 6_000_000n });
+    expect(await checkSpendProof({ v: 1, account: A, txs: [h(1), h(2), h(3)] }, expected, r)).toMatchObject({ issues: [], spentToday: 4_000_000n, spentTotal: 6_000_000n });
   });
 
   it("refuses a proof that leaves a transaction out (the nonce counts it)", async () => {

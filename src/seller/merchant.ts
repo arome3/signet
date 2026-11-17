@@ -425,13 +425,13 @@ export function createMerchantApp(cfg: SellerConfig) {
           { agent: p.buyerBadge, asset: m.mandate.asset, orderHash: p.orderHash, account: proof.account, atLeast: store.received(p.buyerBadge, m.mandate.asset) },
           cfg.verifier,
         );
-        let spend: { issues: string[]; spent?: bigint } = statement;
+        let spend: { issues: string[]; spent?: bigint; paymentsLastHour?: number } = statement;
         if (m.mandate.spendFrom) {
           const chain = cfg.spend
             ? await checkSpendProof(mandateHeader.spendProof, { account: proof.account, from: m.mandate.spendFrom, asset: m.mandate.asset }, cfg.spend)
             : { issues: ["spend_proof_unverifiable"] };
           const spent = chain.spentToday !== undefined && statement.spent !== undefined ? (chain.spentToday > statement.spent ? chain.spentToday : statement.spent) : undefined;
-          spend = { issues: [...statement.issues, ...chain.issues], spent };
+          spend = { issues: [...statement.issues, ...chain.issues], spent, paymentsLastHour: chain.paymentsLastHour };
         }
         issues.push(...spend.issues);
         if (spend.spent !== undefined && spend.issues.length === 0) {
@@ -446,6 +446,9 @@ export function createMerchantApp(cfg: SellerConfig) {
               description: p.order.lines.map((l) => `${l.qty}x ${l.name}`).join(", "),
             },
             spend.spent,
+            new Date(),
+            // Velocity: counted from chain (spend proof); without one it is unverifiable, so the owner is asked.
+            { paymentsLastHour: spend.paymentsLastHour },
           );
           mandateCheck = { hash: m.hash, evaluation };
           if (evaluation.decision === "deny") issues.push(...evaluation.reasons.map((r) => `mandate:${r}`));

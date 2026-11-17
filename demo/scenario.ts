@@ -88,6 +88,8 @@ export async function buildMockScenario(
     witness?: boolean;
     /** Clearing: FreshMart promises delivery and refunds; `shortDeliver` lists skus it hands over one short. */
     clearing?: { shortDeliver?: string[]; appealSeconds?: number };
+    /** Changes to Ada's default mandate for Kit (for example a velocity limit). */
+    mandate?: Partial<Mandate>;
     /** Put something in front of Ada's wallet (the owner page asks her before the mock wallet proves). */
     ownerWallet?: (inner: PresentationWallet) => PresentationWallet;
     /** x402 offer-and-receipt: FreshMart signs offers and receipts; its DNS authorises the key; Kit requires it. */
@@ -231,7 +233,7 @@ export async function buildMockScenario(
   const directoryCfg = { listings: directory, operator: operator.address, domains, allowLoopbackEndpoints: true };
 
   // Ada signs Kit's mandate with her own account and publishes its hash on Kit's badge.
-  let mandate = adaMandate(kitBadge, ada.address);
+  let mandate = opts.mandate ? parseMandate({ ...adaMandate(kitBadge, ada.address), ...opts.mandate }) : adaMandate(kitBadge, ada.address);
   if (opts.spendProof) mandate = parseMandate({ ...mandate, spendFrom: { nonce: world.nextNonce(kitAccount.address).toString(), height: world.height.toString() } });
   let credential: { registry: string; holder: HolderKey } | undefined;
   if (opts.credential) {
