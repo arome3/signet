@@ -14,8 +14,9 @@
  * AGENT_WALLET_FILE (only `.value.address` is read from them, for the owner and the default payer).
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { AccountAddress, BlockHash, ContractAddress, Energy, Parameter, ReceiveName } from "@concordium/web-sdk";
-import { grpcClient, loadConfig } from "../src/concordium/config.js";
+import { AccountAddress, BlockHash, CcdAmount, ContractAddress, Energy, Parameter, ReceiveName, TransactionExpiry, TransactionHash } from "@concordium/web-sdk";
+import { Transaction } from "@concordium/web-sdk/transactions";
+import { explorerTx, grpcClient, loadConfig, loadWalletExport } from "../src/concordium/config.js";
 import { cis8ErrorName, GrpcExternalKeyReader, parseContractRef } from "../src/concordium/cis8.js";
 import { registryTool } from "../src/concordium/registry.js";
 import {
@@ -209,6 +210,28 @@ async function main() {
     console.log("  The owner would sign and send (NOT sent):");
     console.log(json(tx).replace(/^/gm, "    "));
     console.log(`  Full plan: ${OUT}/external-agent-plan.json`);
+    // --send: the owner signs and sends it (owner key file), only after the dry run accepted it.
+    if (process.argv.includes("--send")) {
+      if (!dryRun.ok) throw new Error("not sending: the dry run was rejected");
+      const ownerFile = process.env.OWNER_WALLET_FILE;
+      if (!ownerFile) throw new Error("not sending: set OWNER_WALLET_FILE (the owner signs CIS-8 registrations)");
+      const ownerAcct = loadWalletExport(ownerFile);
+      if (ownerAcct.address !== sender) throw new Error(`not sending: OWNER_WALLET_FILE is ${ownerAcct.address}, the plan's owner is ${sender}`);
+      const signed = await Transaction.sign(
+        Transaction.updateContract(
+          { amount: CcdAmount.zero(), address: ContractAddress.create(contract.index, contract.subindex), receiveName: ReceiveName.fromString(receiveName), message: Parameter.fromBuffer(param.buffer.slice(param.byteOffset, param.byteOffset + param.byteLength) as ArrayBuffer) },
+          Energy.create(tx.maxContractExecutionEnergy),
+        )
+          .addMetadata({ sender: ownerAcct.accountAddress, nonce: nonce.nonce, expiry: TransactionExpiry.futureMinutes(5) })
+          .build(),
+        ownerAcct.signer,
+      );
+      const hash = await grpc.sendTransaction(Transaction.finalize(signed));
+      await grpc.waitForTransactionFinalization(hash, 90_000);
+      console.log(`  SENT: ${explorerTx(cfg, TransactionHash.toHexString(hash))}`);
+      const after = await reader.ownerOfKey(key);
+      console.log(`  CIS-8 now: ${after ? `bound to ${after.owner}` : "not bound (check the explorer)"}`);
+    }
     return;
   }
 
