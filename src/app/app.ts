@@ -18,6 +18,8 @@ export interface SignetApp {
   url: string;
   /** The merchant console (FreshMart's side): sales, orders, receipts, complaints. */
   merchant: { console: MerchantConsole; url: string };
+  /** Live only: the parts a scripted end-to-end run needs to anchor ledgers and verify receipts on chain. */
+  live?: { kit: Awaited<ReturnType<typeof import("../live.js").liveBuyer>>; shop: ReturnType<typeof import("../live.js").liveMerchant>; merchantUrl: string };
   close(): void;
 }
 
@@ -105,5 +107,5 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
     identity: shop.identity,
   });
   const merchant = { console: shopConsole, url: await shopConsole.start(merchantPort(port)) };
-  return { console: page, backend, url, merchant, close: () => (page.close(), shopConsole.close(), server.close()) };
+  return { console: page, backend, url, merchant, live: { kit, shop, merchantUrl }, close: () => (page.close(), shopConsole.close(), server.close()) };
 }
