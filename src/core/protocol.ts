@@ -2,6 +2,7 @@ import type { BadgeProof, Challenge } from "./challenge.js";
 import type { InclusionProof, LedgerEntry } from "./ledger.js";
 import type { HolderProof } from "./credential.js";
 import type { SpendProof } from "./spendproof.js";
+import type { DelegationProof } from "./delegation.js";
 import type { OrderPromise } from "./clearing.js";
 import type { SignedMandate, SignedSpend } from "./mandate.js";
 import type { AccountSignature } from "./signing.js";
@@ -48,6 +49,8 @@ export interface MandateHeader {
   holder?: HolderProof;
   /** Every transaction the agent account sent since the mandate's `spendFrom` (when the mandate has one). */
   spendProof?: SpendProof;
+  /** A sub-agent paying under the owner's mandate: the signed delegation chain and its ancestors' spend proofs. */
+  delegation?: DelegationProof;
 }
 
 export interface OrderLine {

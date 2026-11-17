@@ -31,6 +31,11 @@ export const MandateSchema = z.object({
    * meets the owner after N payments, whatever their size). Merchants count from chain (spend proof).
    */
   maxPaymentsPerHour: z.number().int().positive().optional(),
+  /**
+   * Delegation to sub-agents (core/delegation.ts): how many links of sub-agents may hang below this
+   * agent. Absent or 0: the agent may not delegate (the owner must opt in).
+   */
+  maxDelegationDepth: z.number().int().min(0).max(4).optional(),
   /** If non-empty, only these categories may be bought without consent. */
   allowedCategories: z.array(z.string()).default([]),
   /** Never buy these categories. */

@@ -23,6 +23,12 @@ not compromised; at least one of the merchant and the witness is honest about th
 | Wrong or short delivery | merchant | Promise in the order hash, signed delivery note, owner-approved complaint, refund or arbiter ruling | `clearing.test.ts` |
 | Payment approval reused as complaint | agent | Complaint approval bound to the complaint's own hash | `clearing.test.ts` |
 | Log rewritten or split view | merchant | Witness cosigns only consistent checkpoints; agents check consistency; anchors | `witness.test.ts` |
+| Runaway loop of small payments | broken or hijacked loop | Velocity limit (payments per hour), counted by merchants from chain | `velocity.test.ts` |
+| Sub-agent given more than its parent holds | delegating agent | Each link must narrow every limit, category, merchant list, expiry and depth; owner must opt in (`maxDelegationDepth`) | `delegation.test.ts` |
+| Forged delegation link | anyone | Each link signed by the delegator's badge account; parent hash chains links to the owner's mandate | `delegation.test.ts` |
+| Sub-agents splitting the owner's budget | sub-agents | One budget: every account of the chain counted from chain; each level's limits cover its whole sub-tree; funding transfers inside the chain not double counted | `delegation.test.ts` |
+| Sub-agent lying to itself about spending | compromised runtime | Merchants count ancestors' spending from chain themselves | `delegation.test.ts` |
+| Sub-agents surviving Stop | sub-agents | Merchants check the root credential on every delegated payment | `delegation.test.ts` |
 | Token rules bypassed | anyone | Allow list, deny list and pause checked before signing and settling | `allowance.test.ts` |
 | Parser abuse (huge or deep input) | anyone | Caps on headers, requests, notes, SD-JWT, proofs | `security.test.ts`, `wallet-proofs.test.ts`, `spendproof.test.ts` |
 | Merchant crash mid-settlement | operator | State written before replying; in-flight orders never paid twice | `persistence.test.ts` |

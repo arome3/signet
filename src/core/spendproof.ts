@@ -58,7 +58,7 @@ export interface SpendTotals {
 
 export async function checkSpendProof(
   proof: unknown,
-  expected: { account: string; from: SpendFrom; asset: string; now?: Date },
+  expected: { account: string; from: SpendFrom; asset: string; now?: Date; /** Not spending: transfers to these accounts (a delegation chain funding its own sub-agents). */ internal?: string[] },
   reader: SpendChainReader,
 ): Promise<SpendTotals> {
   const p = proof as Partial<SpendProof> | undefined;
@@ -83,7 +83,7 @@ export async function checkSpendProof(
       if (!tx) return { issues: ["spend_proof_unverifiable"] };
       if (tx.sender !== expected.account || tx.blockHeight <= from) return { issues: ["spend_proof_foreign_tx"] };
       for (const t of tx.transfers) {
-        if (t.from !== expected.account || t.asset !== expected.asset) continue;
+        if (t.from !== expected.account || t.asset !== expected.asset || expected.internal?.includes(t.to)) continue;
         const a = BigInt(t.amount);
         total += a;
         if (new Date(tx.blockTime).toISOString().slice(0, 10) === day) today += a;

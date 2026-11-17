@@ -5,12 +5,13 @@ import { orderMemo } from "../core/memo.js";
 import { Mutex, withTimeout } from "../core/lock.js";
 import { checkBadgeProof, encodeHeader, proveBadge } from "../core/challenge.js";
 import { checkMerchantListing, checkPrices, type SignedDirectory } from "../core/directory.js";
-import { checkSignedMandate, evaluateMandate, type MandateEvaluation, mandateHash, type SignedMandate, signSpend, utcDay } from "../core/mandate.js";
+import { checkSignedMandate, evaluateMandate, type Mandate, type MandateEvaluation, mandateHash, type SignedMandate, signSpend, utcDay } from "../core/mandate.js";
+import { checkDelegationChain, effectiveMandate, evaluateChain, type ChainCheck, type SignedDelegation } from "../core/delegation.js";
 import type { AuditLedger } from "../core/ledger.js";
 import { H, type MandateHeader, type Order, type Receipt, type ReceiptProof, type SignetOffer } from "../core/protocol.js";
 import { receiptBody } from "../core/receipt.js";
 import { verifySigned } from "../core/signing.js";
-import type { SpendChainReader, SpendFrom, SpendProof } from "../core/spendproof.js";
+import { checkSpendProof, type SpendChainReader, type SpendFrom, type SpendProof } from "../core/spendproof.js";
 import { mergeSignatureHeaders, signRequest, TAP_PAYER_TAG } from "../core/httpsig.js";
 import { checkLogView, type LogPublisher, type LogView, type WitnessResponse } from "../core/witness.js";
 import type { AnchorSink } from "../core/anchor.js";
@@ -67,6 +68,12 @@ export interface BuyerConfig {
    */
   credential?: { reader?: CredentialRegistryReader; holderPrivateKey?: string };
   /**
+   * This agent is a sub-agent: `mandate` is the OWNER's root mandate (for another agent) and `chain` the
+   * signed delegation links down to this agent. It shops within the narrowed limits, signs with its own
+   * holder key, and sends its ancestors' spend proofs so merchants count one budget (core/delegation.ts).
+   */
+  delegation?: { chain: SignedDelegation[]; ancestorSpendProofs: () => Promise<SpendProof[]> };
+  /**
    * For mandates with `spendFrom`: chain reads used to keep only this account's transactions since the
    * mandate started when building the spend proof (candidates come from this agent's own ledger).
    */
@@ -115,8 +122,32 @@ export class SignetBuyer {
     return mandateHash(this.cfg.mandate.mandate);
   }
 
-  private get mandate() {
-    return this.cfg.mandate.mandate;
+  private effective?: Mandate;
+  /** The authority this agent holds: the owner's mandate, narrowed by its delegation chain if it is a sub-agent. */
+  private get mandate(): Mandate {
+    const d = this.cfg.delegation;
+    if (!d) return this.cfg.mandate.mandate;
+    return (this.effective ??= effectiveMandate(this.cfg.mandate.mandate, d.chain.map((x) => x.delegation)));
+  }
+
+  /** Today's spending and last hour's payments of each ancestor account, from their spend proofs (fail closed). */
+  private async ancestorTotals(chain: ChainCheck): Promise<{ totals: { spentToday: bigint; paymentsLastHour?: number }[] } | { issues: string[] }> {
+    const proofs = await this.cfg.delegation!.ancestorSpendProofs();
+    const ancestors = chain.accounts.slice(0, -1);
+    if (!this.cfg.spendReader || proofs.length !== ancestors.length) return { issues: ["spend_proof_unverifiable"] };
+    const internal = chain.accounts.map((a) => a.account);
+    const totals = [];
+    for (const [i, a] of ancestors.entries()) {
+      const r = await checkSpendProof(proofs[i], { account: a.account, from: a.spendFrom!, asset: this.mandate.asset, internal }, this.cfg.spendReader);
+      if (r.issues.length) return { issues: r.issues.map((x) => `${x}:${a.badge}`) };
+      totals.push({ spentToday: r.spentToday ?? 0n, paymentsLastHour: r.paymentsLastHour });
+    }
+    return { totals };
+  }
+
+  /** This agent's own spend proof, for sub-agents it delegates to (they send it with their payments). */
+  async ownSpendProof(): Promise<SpendProof | undefined> {
+    return this.mandate.spendFrom ? this.spendProof(this.mandate.spendFrom) : undefined;
   }
 
   spentToday(): bigint {
@@ -282,11 +313,20 @@ export class SignetBuyer {
     const nonce = randomHex(16);
 
     // 0. Our own mandate must be signed by our badge's owner and match what the badge publishes, or we do not shop.
-    const own = await this.cfg.registry.check(badge);
-    const mandateIssues = (await checkSignedMandate(this.cfg.mandate, { agent: badge, owner: own.owner, publishedHash: own.mandateHash }, this.cfg.verifier)).issues;
+    // A sub-agent checks the owner's mandate against the ROOT agent's badge, then its own delegation chain.
+    const root = this.cfg.mandate.mandate;
+    const rootBadge = this.cfg.delegation ? root.agent : badge;
+    const own = await this.cfg.registry.check(rootBadge);
+    const mandateIssues = (await checkSignedMandate(this.cfg.mandate, { agent: rootBadge, owner: own.owner, publishedHash: own.mandateHash }, this.cfg.verifier)).issues;
+    let chain: ChainCheck | undefined;
+    if (mandateIssues.length === 0 && this.cfg.delegation) {
+      chain = await checkDelegationChain(root, this.cfg.delegation.chain, { payer: badge, badges: (b) => this.cfg.registry.check(b), verifier: this.cfg.verifier });
+      mandateIssues.push(...chain.issues);
+    }
     // The owner's Stop: a revoked (or unreadable) credential means this agent does not shop at all.
+    // It is always the root credential: Stop cuts off every sub-agent too.
     if (mandateIssues.length === 0 && this.mandate.credential) {
-      mandateIssues.push(...(await checkMandateCredential(this.mandate, this.cfg.credential?.reader)));
+      mandateIssues.push(...(await checkMandateCredential(root, this.cfg.credential?.reader)));
       const key = this.cfg.credential?.holderPrivateKey;
       if (!key) mandateIssues.push("credential_holder_key_missing");
       else if (holderPublicKey(key) !== this.mandate.credential.holderKey) mandateIssues.push("credential_holder_key_mismatch");
@@ -384,8 +424,19 @@ export class SignetBuyer {
       categories: offer.order.categories,
       description: offer.order.lines.map((l) => `${l.qty}x ${l.name}`).join(", "),
     };
+    // A sub-agent counts its ancestors' spending from their proofs (as merchants will), so the owner is
+    // asked up front when the shared budget, not just this agent's slice, is reached.
+    const ancestors = chain ? await this.ancestorTotals(chain) : undefined;
+    if (ancestors && "issues" in ancestors) {
+      ledger.append({ type: "mandate_check", actor: badge, orderId, data: { decision: "deny", reasons: ancestors.issues, mandate: this.mandateHash } });
+      return { status: "denied", stage: "mandate", reasons: ancestors.issues };
+    }
+    const judge = (spent: bigint, hour: number) =>
+      chain && ancestors && !("issues" in ancestors)
+        ? evaluateChain(chain.levels, intent, [...ancestors.totals, { spentToday: spent, paymentsLastHour: hour }])
+        : evaluateMandate(this.mandate, intent, spent, new Date(), { paymentsLastHour: hour });
     const evaluation = await this.reserveLock.run(() => {
-      const ev = evaluateMandate(this.mandate, intent, this.spentToday() + this.reservedToday(), new Date(), { paymentsLastHour: this.paymentsLastHour() });
+      const ev = judge(this.spentToday() + this.reservedToday(), this.paymentsLastHour());
       if (ev.decision !== "deny") {
         this.reservations.set(orderId, { amount, asset: this.mandate.asset, day: utcDay() });
         hold.id = orderId;
@@ -455,14 +506,15 @@ export class SignetBuyer {
       this.payLock.run(async (): Promise<Attempt> => {
         const spentBefore = this.spentToday();
         // This purchase holds a reservation already; count everything else (settled + other holds).
-        const now = evaluateMandate(this.mandate, intent, spentBefore, new Date(), { paymentsLastHour: Math.max(0, this.paymentsLastHour() - 1) });
+        const now = judge(spentBefore, Math.max(0, this.paymentsLastHour() - 1));
         if (now.decision === "deny") return { kind: "done", outcome: { status: "denied", stage: "mandate", reasons: now.reasons, evaluation: now } };
         if (now.decision === "consent" && !consent) return { kind: "needs_approval", reasons: now.reasons };
         const spend = await signSpend({ agent: badge, asset: this.mandate.asset, day: utcDay(), spent: spentBefore.toString(), orderHash: offer.orderHash }, this.cfg.prover);
         const holderKey = this.cfg.credential?.holderPrivateKey;
         const holder = this.mandate.credential && holderKey ? proveHolder(holderKey, { audience: offer.merchant.badge, orderHash: offer.orderHash, session: offer.session, nonce: offer.challenge.nonce }) : undefined;
         const spendProof = this.mandate.spendFrom ? await this.spendProof(this.mandate.spendFrom) : undefined;
-        const mandateHeader: MandateHeader = { mandate: this.cfg.mandate, spend, ...(holder ? { holder } : {}), ...(spendProof ? { spendProof } : {}) };
+        const delegation = this.cfg.delegation ? { chain: this.cfg.delegation.chain, spendProofs: await this.cfg.delegation.ancestorSpendProofs() } : undefined;
+        const mandateHeader: MandateHeader = { mandate: this.cfg.mandate, spend, ...(holder ? { holder } : {}), ...(spendProof ? { spendProof } : {}), ...(delegation ? { delegation } : {}) };
         const payUrl = new URL(`/orders/${orderId}/pay`, merchantUrl);
         const paymentHeader = encodePaymentSignatureHeader(payment);
         // RFC 9421 / Web Bot Auth: sign the request (covering the x402 payment) with the credential's holder key.

@@ -12,6 +12,7 @@ import type { AuditLedger } from "../core/ledger.js";
 import { checkSignedMandate, checkSpend, evaluateMandate, type MandateEvaluation } from "../core/mandate.js";
 import { checkHolderProof, checkMandateCredential, type CredentialRegistryReader } from "../core/credential.js";
 import { checkSpendProof, type SpendChainReader } from "../core/spendproof.js";
+import { checkDelegationChain, evaluateChain } from "../core/delegation.js";
 import { verifyRequest } from "../core/httpsig.js";
 import type { LogPublisher, WitnessResponse } from "../core/witness.js";
 import { OFFER_RECEIPT, signOffer, signReceiptArtifact } from "../core/offerreceipt.js";
@@ -396,8 +397,61 @@ export function createMerchantApp(cfg: SellerConfig) {
     let mandateCheck: { hash?: string; evaluation?: MandateEvaluation } = {};
     let mandateOwner: string | undefined;
     let approvalAuditTx: string | undefined;
+    const requestHeaders = () => {
+      const headers: Record<string, string | undefined> = {};
+      for (const [k, v] of Object.entries(req.headers)) headers[k] = Array.isArray(v) ? v.join(", ") : v;
+      return { method: req.method, authority: String(req.headers.host ?? ""), path: new URL(req.originalUrl, "http://local").pathname, headers };
+    };
     if (!mandateHeader) issues.push("mandate_missing");
-    else {
+    else if (mandateHeader.delegation) {
+      // A sub-agent paying under the owner's mandate (core/delegation.ts): the root mandate as usual, then
+      // every link of the chain, the owner's Stop, and one budget counted from chain across all accounts.
+      const root = mandateHeader.mandate?.mandate;
+      const rootVerdict = root ? await cfg.registry.check(root.agent) : undefined;
+      const m = await checkSignedMandate(mandateHeader.mandate, { agent: root?.agent ?? "", owner: rootVerdict?.owner, publishedHash: rootVerdict?.mandateHash }, cfg.verifier);
+      mandateOwner = m.mandate?.owner;
+      issues.push(...m.issues);
+      if (m.mandate && m.issues.length === 0) {
+        const chain = await checkDelegationChain(m.mandate, mandateHeader.delegation.chain, { payer: p.buyerBadge, badges: (b) => cfg.registry.check(b), verifier: cfg.verifier });
+        issues.push(...chain.issues);
+        // The owner's Stop is the root credential: revoking it cuts off every sub-agent below.
+        if (m.mandate.credential || cfg.credentials?.require) issues.push(...(await checkMandateCredential(m.mandate, cfg.credentials?.reader, { require: cfg.credentials?.require, modules: cfg.credentials?.modules })));
+        if (chain.issues.length === 0) {
+          const leafKey = mandateHeader.delegation.chain.at(-1)!.delegation.holderKey;
+          issues.push(...checkHolderProof(mandateHeader.holder, leafKey, { audience: cfg.badge, orderHash: p.orderHash, session: p.session, nonce: p.challenge.nonce }));
+          issues.push(...verifyRequest(requestHeaders(), { pubHex: leafKey, require: ["payment-signature"], nonceSeen: (n, exp) => seenNonce(n, exp) }));
+          const proofs = [...(mandateHeader.delegation.spendProofs ?? []), mandateHeader.spendProof];
+          if (!cfg.spend) issues.push("spend_proof_unverifiable");
+          else if (proofs.length !== chain.accounts.length) issues.push("spend_proof_missing");
+          else {
+            const internal = chain.accounts.map((a) => a.account);
+            const perAccount: { spentToday: bigint; paymentsLastHour?: number }[] = [];
+            for (const [i, a] of chain.accounts.entries()) {
+              const r = await checkSpendProof(proofs[i], { account: a.account, from: a.spendFrom!, asset: m.mandate.asset, internal }, cfg.spend);
+              issues.push(...r.issues.map((x) => `${x}:${a.badge}`));
+              perAccount.push({ spentToday: r.spentToday ?? 0n, paymentsLastHour: r.paymentsLastHour });
+            }
+            if (issues.length === 0) {
+              const self = await cfg.registry.check(cfg.badge);
+              const evaluation = evaluateChain(chain.levels, {
+                merchant: { badge: cfg.badge, verified: self.verified, business: self.ownerKind === "business" },
+                asset: p.requirements.asset,
+                amount: BigInt(p.requirements.amount),
+                categories: p.order.categories,
+                description: p.order.lines.map((l) => `${l.qty}x ${l.name}`).join(", "),
+              }, perAccount);
+              mandateCheck = { hash: m.hash, evaluation };
+              if (evaluation.decision === "deny") issues.push(...evaluation.reasons.map((r) => `mandate:${r}`));
+              if (evaluation.decision === "consent") {
+                const approval = await checkApproval(consent, { owner: m.mandate.owner, agent: p.buyerBadge, orderHash: p.orderHash, merchant: cfg.badge, amount: p.requirements.amount, asset: p.requirements.asset }, cfg.verifier, cfg.proofs?.checker);
+                issues.push(...approval.issues);
+                approvalAuditTx = approval.auditAnchorTx;
+              }
+            }
+          }
+        }
+      }
+    } else {
       const m = await checkSignedMandate(mandateHeader.mandate, { agent: p.buyerBadge, owner: verdict.owner, publishedHash: verdict.mandateHash }, cfg.verifier);
       mandateOwner = m.mandate?.owner;
       issues.push(...m.issues);
@@ -473,7 +527,7 @@ export function createMerchantApp(cfg: SellerConfig) {
       const a = attest.find((x) => x.kind === "age_over" && x.threshold >= p.ageOver!);
       let ok = false;
       if (a && p.ageRequest && cfg.proofs) {
-        const r = await checkAgePresentation(p.ageRequest, a.proof, { threshold: p.ageOver, orderHash: p.orderHash, accounts: [verdict.owner, proof.account] }, cfg.proofs.checker);
+        const r = await checkAgePresentation(p.ageRequest, a.proof, { threshold: p.ageOver, orderHash: p.orderHash, accounts: [verdict.owner, mandateOwner, proof.account] }, cfg.proofs.checker);
         ok = r.ok;
         ageCheck = { subject: r.subject, auditAnchorTx: r.auditAnchorTx };
         if (!r.ok) issues.push(...r.issues);
