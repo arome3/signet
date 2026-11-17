@@ -3,7 +3,7 @@ import { loadSignedMandate } from "./core/mandate-file.js";
 import { TerminalConsent, WalletConsent } from "./core/consent.js";
 import { WalletAttributeProver, type CompanyProof } from "./core/proofs.js";
 import { BrowserWalletPage } from "./owner/wallet-page.js";
-import type { ConsentProvider } from "./core/types.js";
+import type { ConsentProvider, PresentationWallet } from "./core/types.js";
 import type { Order } from "./core/protocol.js";
 import { SignetBuyer } from "./buyer/agent.js";
 import { createMerchantApp, type CatalogItem } from "./seller/merchant.js";
@@ -57,7 +57,7 @@ export const GLOBAL_FINREG_IDP = { mainnet: 3, testnet: 4 } as const;
 export const businessIssuers = (network: keyof typeof GLOBAL_FINREG_IDP, env: Record<string, string | undefined> = process.env) =>
   indices(env.BUSINESS_IDP_INDICES, [GLOBAL_FINREG_IDP[network]]);
 
-export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string } = {}) {
+export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string; wallet?: PresentationWallet } = {}) {
   const cfg = loadConfig();
   const grpc = grpcClient(cfg);
   const agent = loadWalletExport(need("AGENT_WALLET_FILE"));
@@ -70,7 +70,8 @@ export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string
   const owner = process.env.OWNER_WALLET_FILE ? loadWalletExport(process.env.OWNER_WALLET_FILE) : undefined;
   const ledger = new AuditLedger(opts.ledgerFile ?? process.env.AGENT_LEDGER_FILE ?? "out/agent-ledger.jsonl");
   // The owner answers approvals and age requests in their Concordium Browser Wallet, on a local page.
-  const ownerPage = new BrowserWalletPage({ port: Number(process.env.OWNER_PAGE_PORT ?? 4031) });
+  // or, inside the one app, through the owner page itself.
+  const ownerPage: PresentationWallet = opts.wallet ?? new BrowserWalletPage({ port: Number(process.env.OWNER_PAGE_PORT ?? 4031) });
   const ownerIssuers = indices(process.env.OWNER_IDPS, [0, 1, 2, 3, 4, 5]);
   // Approval requests are anchored on chain (CCDVRA). They are the owner's, so the owner's account sends them
   // when its key is here; otherwise the agent's, and the agent then counts them in its spend proof.
@@ -95,10 +96,10 @@ export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string
     spendReader: new ConcordiumSpendReader(cfg, grpc),
     logs: process.env.WITNESS_VKEYS ? { witnessVkeys: process.env.WITNESS_VKEYS.split(",").map((v) => v.trim()), requireWitness: process.env.SIGNET_REQUIRE_WITNESS === "1" } : undefined,
   });
-  return { cfg, grpc, buyer, ledger, badge, ownerPage, anchorSink: new ConcordiumAnchorSink(cfg, grpc, agent, sponsor), chain: new ConcordiumChainReader(cfg, grpc), registry: new ConcordiumRegistry(cfg, grpc), verifier: new ConcordiumAccountVerifier(grpc) };
+  return { cfg, grpc, buyer, ledger, badge, mandate, ownerPage, anchorSink: new ConcordiumAnchorSink(cfg, grpc, agent, sponsor), chain: new ConcordiumChainReader(cfg, grpc), registry: new ConcordiumRegistry(cfg, grpc), verifier: new ConcordiumAccountVerifier(grpc) };
 }
 
-export function liveMerchant(catalog: CatalogItem[], opts: { ledgerFile?: string } = {}) {
+export function liveMerchant(catalog: CatalogItem[], opts: { ledgerFile?: string; deliver?: (order: Order) => { sku: string; qty: number }[] } = {}) {
   const cfg = loadConfig();
   const grpc = grpcClient(cfg);
   const merchant = loadWalletExport(need("MERCHANT_WALLET_FILE"));
@@ -130,7 +131,7 @@ export function liveMerchant(catalog: CatalogItem[], opts: { ledgerFile?: string
     // Witnessed log: C2SP checkpoints of this ledger, cosigned by WITNESS_URL, hash anchored by the merchant.
     log: merchantLog(ledger, new ConcordiumAnchorSink(cfg, grpc, merchant)),
     // Clearing: promise in each offer; refunds are transfers from the merchant with memo signet-refund:<orderHash>.
-    clearing: process.env.SIGNET_CLEARING === "1" ? { refund: liveRefund(cfg, grpc, merchant), arbiter: process.env.CLEARING_ARBITER || undefined, deliver: demoShortDelivery(process.env.SIGNET_DEMO_SHORT_SKU) } : undefined,
+    clearing: process.env.SIGNET_CLEARING === "1" ? { refund: liveRefund(cfg, grpc, merchant), arbiter: process.env.CLEARING_ARBITER || undefined, deliver: opts.deliver ?? demoShortDelivery(process.env.SIGNET_DEMO_SHORT_SKU) } : undefined,
     ledger,
   });
   return { cfg, app, ledger, badge, anchorSink: new ConcordiumAnchorSink(cfg, grpc, merchant) };

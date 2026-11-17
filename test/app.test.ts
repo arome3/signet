@@ -1,0 +1,98 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { mockApp, type SignetApp } from "../src/app/app.js";
+import { money, reasonWords } from "../src/owner/words.js";
+
+/** The one app, driven the way an owner drives it: tasks, approval cards, Stop, all over the page's API. */
+describe("the one app (offline)", () => {
+  let app: SignetApp | undefined;
+  afterEach(() => app?.close());
+
+  type State = { approvals: { id: string; kind: string; card?: { kind: string; amount?: string } }[]; activity: { text: string }[]; busy: boolean; credentialState: string; orders: { status: string }[] };
+  const client = async (a: SignetApp) => {
+    const token = /const TOKEN = "([0-9a-f]+)"/.exec(await (await fetch(a.url)).text())![1];
+    const post = (p: string, body: unknown = {}) => fetch(a.url + p, { method: "POST", headers: { "x-signet-owner": token, "content-type": "application/json" }, body: JSON.stringify(body) });
+    const state = async () => (await (await fetch(a.url + "/api/state")).json()) as State;
+    const until = async (ok: (s: State) => boolean, ms = 8000) => {
+      const end = Date.now() + ms;
+      for (;;) {
+        const s = await state();
+        if (ok(s)) return s;
+        if (Date.now() > end) throw new Error("timed out: " + JSON.stringify(s.activity.slice(0, 3)));
+        await new Promise((r) => setTimeout(r, 25));
+      }
+    };
+    return { post, state, until };
+  };
+
+  it("a task over the limit waits for the owner's card, then pays", async () => {
+    app = await mockApp(0);
+    const c = await client(app);
+    expect((await c.post("/api/tasks/eggs7")).status).toBe(200);
+    const s = await c.until((x) => x.approvals.length === 1);
+    expect(s.approvals[0]).toMatchObject({ kind: "confirm", card: { kind: "payment", amount: "22400000" } });
+    expect(s.activity[0].text).toBe("Waiting for you: FreshMart, 22.40 USDR.");
+    expect((await c.post(`/api/approvals/${s.approvals[0].id}`, { approved: true })).status).toBe(200);
+    const done = await c.until((x) => !x.busy);
+    expect(done.activity[0].text).toBe("Paid 22.40 USDR. Delivered as promised.");
+    expect(done.approvals).toHaveLength(0);
+  });
+
+  it("a short delivery becomes a refund card; approving it refunds", async () => {
+    app = await mockApp(0);
+    const c = await client(app);
+    await c.post("/api/tasks/short");
+    const s = await c.until((x) => x.approvals.some((a) => a.card?.kind === "refund"));
+    await c.post(`/api/approvals/${s.approvals[0].id}`, { approved: true });
+    const done = await c.until((x) => !x.busy);
+    expect(done.activity[0].text).toBe("Paid 6.40 USDR. Delivery was short; the merchant refunded 3.20 USDR.");
+    expect(done.orders[0].status).toBe("refunded");
+  });
+
+  it("declining a card means no payment", async () => {
+    app = await mockApp(0);
+    const c = await client(app);
+    await c.post("/api/tasks/eggs7");
+    const s = await c.until((x) => x.approvals.length === 1);
+    await c.post(`/api/approvals/${s.approvals[0].id}`, { approved: false });
+    const done = await c.until((x) => !x.busy);
+    expect(done.activity[0].text).toMatch(/^Refused/);
+  });
+
+  it("blocked categories are refused without asking; after Stop every task is refused", async () => {
+    app = await mockApp(0);
+    const c = await client(app);
+    await c.post("/api/tasks/cigarettes");
+    expect((await c.until((x) => !x.busy && x.activity.length > 1)).activity[0].text).toBe("Refused: a blocked category (tobacco).");
+    await c.post("/api/stop");
+    expect((await c.state()).credentialState).toBe("revoked");
+    await c.post("/api/tasks/groceries");
+    expect((await c.until((x) => !x.busy && x.activity[0].text.startsWith("Refused"))).activity[0].text).toBe("Refused: you pressed Stop.");
+  });
+
+  it("one task at a time; tasks and answers need the page token", async () => {
+    app = await mockApp(0);
+    const c = await client(app);
+    expect((await fetch(app.url + "/api/tasks/groceries", { method: "POST" })).status).toBe(403);
+    await c.post("/api/tasks/eggs7");
+    expect((await c.post("/api/tasks/groceries")).status).toBe(409);
+    const s = await c.until((x) => x.approvals.length === 1);
+    expect((await fetch(`${app.url}/api/approvals/${s.approvals[0].id}`, { method: "POST" })).status).toBe(403);
+  });
+
+  it("the page's script is valid JavaScript", async () => {
+    app = await mockApp(0);
+    const html = await (await fetch(app.url)).text();
+    const js = html.slice(html.indexOf("<script>") + 8, html.lastIndexOf("</script>"));
+    expect(() => new Function(js)).not.toThrow();
+  });
+});
+
+describe("owner wording", () => {
+  it("money always shows two decimals; reasons read as words", () => {
+    expect(money("22400000", 6, "USDR")).toBe("22.40 USDR");
+    expect(money(3_200_000n, 6, "CCD")).toBe("3.20 CCD");
+    expect(money("5", 6, "CCD")).toBe("0.000005 CCD");
+    expect(reasonWords("category_blocked:tobacco")).toBe("a blocked category (tobacco)");
+    expect(reasonWords("some_new_code")).toBe("some new code");
+  });
+});

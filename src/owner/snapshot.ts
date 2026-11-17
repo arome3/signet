@@ -5,11 +5,16 @@ import { mandateHash, utcDay, type SignedMandate } from "../core/mandate.js";
  * What the owner sees, computed from the agent's own hash-chained ledger and the signed mandate only.
  * No personal data: the ledger's public entries carry badges, amounts, reasons and transaction hashes.
  */
-export type OrderStatus = "paid" | "refunded" | "refused" | "waiting" | "declined";
+export type OrderStatus = "paid" | "refunded" | "refused" | "waiting" | "declined" | "not_completed";
+
+/** An order still "waiting" after this long was abandoned (the agent stopped, or the run ended). */
+export const ABANDONED_AFTER_MS = 10 * 60_000;
 
 export interface OwnerOrder {
   orderId: string;
   at: string;
+  /** Time of the order's latest ledger entry. */
+  last: string;
   status: OrderStatus;
   merchant: { badge?: string; brand?: string; domain?: string; verified?: boolean; business?: boolean; legalName?: string; legalCountry?: string };
   total?: string;
@@ -48,7 +53,7 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
 
   const order = (e: LedgerEntry) => {
     let o = orders.get(e.orderId!);
-    if (!o) orders.set(e.orderId!, (o = { orderId: e.orderId!, at: e.ts, status: "waiting", merchant: {}, categories: [], reasons: [] }));
+    if (!o) orders.set(e.orderId!, (o = { orderId: e.orderId!, at: e.ts, last: e.ts, status: "waiting", merchant: {}, categories: [], reasons: [] }));
     return o;
   };
 
@@ -59,6 +64,7 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
       continue;
     }
     const o = order(e);
+    o.last = e.ts;
     switch (e.type) {
       case "request":
         o.merchant.badge = String(d.merchant ?? "");
@@ -112,7 +118,10 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
       }
     }
   }
-  for (const o of orders.values()) o.reasons = [...new Set(o.reasons)];
+  for (const o of orders.values()) {
+    o.reasons = [...new Set(o.reasons)];
+    if (o.status === "waiting" && now.getTime() - Date.parse(o.last) > ABANDONED_AFTER_MS) o.status = "not_completed";
+  }
 
   const daily = big(m.dailyLimit);
   const net = spent > refunded ? spent - refunded : 0n;

@@ -84,7 +84,11 @@ export class WalletConsent implements ConsentProvider {
       info: { app: "signet", kind: "approval", order: r.orderHash, textHash },
     });
     const requestAnchorTx = readRequest(request)?.anchorTx;
-    const presentation = await this.wallet.present(request, { title: isRefundRequest(r) ? "Approve a refund request" : "Approve a payment by your agent", text });
+    const presentation = await this.wallet.present(request, {
+      title: isRefundRequest(r) ? "Approve a refund request" : "Approve a payment by your agent",
+      text,
+      card: { kind: isRefundRequest(r) ? "refund" : "payment", merchant: r.merchantName ?? r.merchantBadge, amount: r.amount.toString(), asset: r.asset, summary: r.summary, reasons: r.reasons },
+    });
     if (!presentation) return { approved: false, method: "concordium-wallet", textHash, requestAnchorTx };
     return { approved: true, method: "concordium-wallet", textHash, requestAnchorTx, wallet: { request, presentation } };
   }

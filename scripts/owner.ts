@@ -1,8 +1,7 @@
 /**
  * The owner page: the agent's allowance, the Stop switch, and every order with its evidence pack.
  *
- *   npm run owner            offline: a mock Concordium with Kit's demo orders; Stop and Resume work
- *   npm run owner -- --live  testnet: reads out/agent-ledger.jsonl and the signed mandate; Stop and Resume
+ *   npm run owner -- --live  testnet, read-only beside a separate agent process: reads out/agent-ledger.jsonl and the signed mandate; Stop and Resume
  *                            revoke and restore the mandate's CIS-4 credential, signed with OWNER_WALLET_FILE
  *
  * Serves http://127.0.0.1:4040 (OWNER_CONSOLE_PORT). Loopback only; no keys are sent to the page.
@@ -11,7 +10,6 @@ import { existsSync } from "node:fs";
 import { AuditLedger } from "../src/core/ledger.js";
 import { loadSignedMandate } from "../src/core/mandate-file.js";
 import { OwnerConsole, type OwnerBackend } from "../src/owner/console.js";
-import { buildMockScenario, SHORT_DELIVERY_STEP, STEPS } from "../demo/scenario.js";
 
 if (existsSync(".env")) process.loadEnvFile(".env");
 const port = Number(process.env.OWNER_CONSOLE_PORT ?? 4040);
@@ -41,28 +39,10 @@ async function liveBackend(): Promise<OwnerBackend> {
   };
 }
 
-async function mockBackend(): Promise<OwnerBackend> {
-  const s = await buildMockScenario({ walletProofs: true, credential: true, spendProof: true, clearing: { shortDeliver: ["eggs"] }, signedOffers: true });
-  // Kit's day so far: the offline demo's orders (paid, approved, blocked, refused, refunded).
-  for (const step of [...STEPS, SHORT_DELIVERY_STEP]) await step.run(s);
-  const reader = s.world.credentialReader();
-  const ref = s.signedMandate.mandate.credential!;
-  return {
-    agentName: "Kit",
-    network: "Offline demo · mock Concordium",
-    decimals: 6,
-    mandate: s.signedMandate,
-    ledger: () => s.kitLedger,
-    credentialStatus: async () => (await reader.status(ref.registry, ref.holderKey)) ?? "unverifiable",
-    stop: async () => (s.stopKit(), undefined),
-    resume: async () => (s.restoreKit(), undefined),
-    demoPurchase: async () => {
-      const o = await s.kit.purchase(s.shopUrl, [{ sku: "bread", qty: 1 }]);
-      return o.status === "paid" ? "FreshMart accepted: bread paid." : `Refused at the ${o.stage}: ${o.reasons.join(", ")}.`;
-    },
-  };
+if (!live) {
+  console.error("Offline, the owner page is part of the app: npm run app");
+  process.exit(1);
 }
-
-const backend = live ? await liveBackend() : await mockBackend();
+const backend = await liveBackend();
 const url = await new OwnerConsole(backend).start(port);
 console.log(`Owner page (${backend.network}): ${url}`);

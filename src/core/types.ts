@@ -167,8 +167,19 @@ export interface ProofRequester {
 }
 
 /** A wallet (Browser Wallet, ID App) behind some transport. Undefined = the person declined. */
+/** What the owner is asked, in plain words, beside the exact text the proof is bound to. */
+export interface ApprovalCard {
+  kind: "payment" | "refund" | "age";
+  merchant?: string;
+  /** Atomic amount and asset (payments and refunds). */
+  amount?: string;
+  asset?: string;
+  summary: string;
+  reasons: string[];
+}
+
 export interface PresentationWallet {
-  present(request: unknown, display: { title: string; text: string }): Promise<unknown | undefined>;
+  present(request: unknown, display: { title: string; text: string; card?: ApprovalCard }): Promise<unknown | undefined>;
 }
 
 export interface ProvenSubject {

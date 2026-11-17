@@ -240,7 +240,7 @@ export class WalletAttributeProver implements AttributeProver {
 
   async prove(kind: "age_over", threshold: number, _challenge: string, request?: unknown): Promise<AttributeProof> {
     if (!request) throw new Error("age proof needs the merchant's anchored request");
-    const presentation = await this.wallet.present(request, { title: `Prove you are ${threshold}+`, text: this.describe(threshold) });
+    const presentation = await this.wallet.present(request, { title: `Prove you are ${threshold}+`, text: this.describe(threshold), card: { kind: "age", summary: `Prove you are at least ${threshold}. Only that fact is shared; your birth date stays private.`, reasons: [`age_over:${threshold}`] } });
     if (!presentation) throw new Error("owner declined the age proof");
     return { kind, threshold, subject: this.subject, proof: presentation };
   }

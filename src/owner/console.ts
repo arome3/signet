@@ -5,7 +5,9 @@ import { randomHex } from "../core/canonical.js";
 import { buildEvidencePack, evidenceMarkdown } from "../core/evidence.js";
 import type { AuditLedger } from "../core/ledger.js";
 import type { SignedMandate } from "../core/mandate.js";
+import type { ApprovalCard, PresentationWallet } from "../core/types.js";
 import { ownerSnapshot } from "./snapshot.js";
+import { money, REASON_WORDS } from "./words.js";
 
 export type StopState = "active" | "revoked" | "expired" | "not_activated" | "none" | "unverifiable";
 
@@ -23,29 +25,49 @@ export interface OwnerBackend {
   /** Stop: revoke the mandate credential. Resume: restore it. Return the transaction hash, if any. */
   stop?(): Promise<string | undefined>;
   resume?(): Promise<string | undefined>;
-  /** Offline demo only: ask the agent for a small purchase, to show what Stop does. */
-  demoPurchase?(): Promise<string>;
+  /** Things the owner can ask the agent to do from the page; each run returns a one-line outcome. */
+  tasks?: { id: string; label: string; detail?: string }[];
+  runTask?(id: string): Promise<string>;
 }
+
+/** Something waiting for the owner: a proof in their own wallet, or (offline) a plain confirmation. */
+interface Pending {
+  id: string;
+  kind: "wallet" | "confirm";
+  title: string;
+  text: string;
+  card?: ApprovalCard;
+  request?: unknown;
+  at: string;
+  done: (answer: { presentation?: unknown; approved?: boolean }) => void;
+}
+
+const APPROVAL_TIMEOUT_MS = 10 * 60_000;
 
 /**
  * The owner page: the allowance, the Stop switch, and every order with its merchant, approval, payment,
  * refund and evidence pack. Loopback only. State-changing calls need a per-run token sent in a header, so
  * another website open in the same browser cannot press Stop (or Resume) through a cross-site request.
  */
-export class OwnerConsole {
+export class OwnerConsole implements PresentationWallet {
   private server?: Server;
   private readonly token = randomHex(16);
   private busy = false;
+  private readonly pending = new Map<string, Pending>();
+  private readonly activity: { at: string; text: string; tone?: "ok" | "bad" }[] = [];
+  private running?: string;
 
   constructor(private readonly b: OwnerBackend) {}
 
   app() {
     const app = express();
     app.disable("x-powered-by");
+    app.use(express.json({ limit: "512kb" }));
     app.use((_req, res, next) => {
+      // 'wasm-unsafe-eval': the Concordium wallet's injected provider compiles WebAssembly in the page.
       res.setHeader(
         "Content-Security-Policy",
-        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self'; img-src 'self' data:",
+        "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self'; img-src 'self' data:",
       );
       res.setHeader("X-Frame-Options", "DENY");
       res.setHeader("Referrer-Policy", "no-referrer");
@@ -58,9 +80,28 @@ export class OwnerConsole {
     app.get("/api/state", async (_req, res) => res.json(await this.state()));
     app.post("/api/stop", guard, (_req, res) => this.act(res, this.b.stop));
     app.post("/api/resume", guard, (_req, res) => this.act(res, this.b.resume));
-    app.post("/api/demo/purchase", guard, async (_req, res) => {
-      if (!this.b.demoPurchase) return res.status(404).json({ error: "not_available" });
-      res.json({ result: await this.b.demoPurchase() });
+    app.post("/api/approvals/:id", guard, (req, res) => {
+      const p = this.pending.get(req.params.id);
+      if (!p) return res.status(404).json({ error: "unknown_or_answered" });
+      this.pending.delete(p.id);
+      const body = (req.body ?? {}) as { presentation?: unknown; approved?: boolean };
+      const ok = p.kind === "wallet" ? Boolean(body.presentation && typeof body.presentation === "object") : body.approved === true;
+      this.note(`${ok ? "You approved" : "You declined"}: ${this.label(p)}.`, ok ? "ok" : "bad");
+      p.done(ok ? body : {});
+      res.json({ ok: true });
+    });
+    app.post("/api/tasks/:id", guard, (req, res) => {
+      const t = this.b.tasks?.find((x) => x.id === req.params.id);
+      if (!t || !this.b.runTask) return res.status(404).json({ error: "unknown_task" });
+      if (this.running) return res.status(409).json({ error: "busy" });
+      this.running = t.id;
+      this.note(`You asked ${this.b.agentName}: ${t.label}.`);
+      this.b
+        .runTask(t.id)
+        .then((r) => this.note(r, /refused|declined|not /i.test(r) ? "bad" : "ok"))
+        .catch((e) => this.note(`${t.label}: failed (${String((e as Error).message ?? e).slice(0, 120)}).`, "bad"))
+        .finally(() => (this.running = undefined));
+      res.json({ started: true });
     });
     app.get("/evidence/:orderId", (req, res) => {
       const ledger = this.b.ledger();
@@ -101,11 +142,54 @@ export class OwnerConsole {
       decimals: this.b.decimals,
       credentialState: credential,
       canStop: Boolean(this.b.stop),
-      canDemo: Boolean(this.b.demoPurchase),
+      tasks: (this.b.tasks ?? []).map((t) => ({ ...t, running: this.running === t.id })),
+      busy: Boolean(this.running),
+      approvals: [...this.pending.values()].map(({ done: _d, ...p }) => p),
+      activity: this.activity.slice(-12).reverse(),
       links: explorer
         ? Object.fromEntries(snap.orders.flatMap((o) => [o.paymentTx && [o.paymentTx, explorer(o.paymentTx)], o.refund?.tx && [o.refund.tx, explorer(o.refund.tx)]].filter(Boolean) as [string, string][]))
         : {},
     };
+  }
+
+  /** The owner's wallet, through this page: the request waits here until the owner proves it in the wallet. */
+  present(request: unknown, display: { title: string; text: string; card?: ApprovalCard }): Promise<unknown | undefined> {
+    return this.ask("wallet", display, request).then((a) => a.presentation);
+  }
+
+  /** Offline: the owner confirms on the page (the mock wallet then makes the proof). */
+  confirm(display: { title: string; text: string; card?: ApprovalCard }): Promise<boolean> {
+    return this.ask("confirm", display).then((a) => a.approved === true);
+  }
+
+  private ask(kind: Pending["kind"], display: { title: string; text: string; card?: ApprovalCard }, request?: unknown) {
+    return new Promise<{ presentation?: unknown; approved?: boolean }>((resolve) => {
+      const id = randomHex(12);
+      const timer = setTimeout(() => {
+        if (this.pending.delete(id)) {
+          this.note(`Not answered in time: ${this.label(display)}.`, "bad");
+          resolve({});
+        }
+      }, APPROVAL_TIMEOUT_MS);
+      timer.unref?.();
+      this.pending.set(id, { id, kind, ...display, request, at: new Date().toISOString(), done: (a) => (clearTimeout(timer), resolve(a)) });
+      this.note(`Waiting for you: ${this.label(display)}.`);
+    });
+  }
+
+  /** "FreshMart, 22.40 USDR", "refund request to FreshMart, 3.20 USDR", "age check (18+)". */
+  private label(d: { title: string; card?: ApprovalCard }): string {
+    const c = d.card;
+    if (!c) return d.title;
+    const amount = c.amount && c.asset ? `, ${money(c.amount, this.b.decimals, c.asset)}` : "";
+    if (c.kind === "age") return `age check (${c.reasons[0]?.split(":")[1] ?? "18"}+)`;
+    if (c.kind === "refund") return `refund request to ${c.merchant ?? "the merchant"}${amount}`;
+    return `${c.merchant ?? "a merchant"}${amount}`;
+  }
+
+  private note(text: string, tone?: "ok" | "bad") {
+    this.activity.push({ at: new Date().toISOString(), text, tone });
+    if (this.activity.length > 50) this.activity.shift();
   }
 
   async start(port = 4040): Promise<string> {
@@ -114,6 +198,8 @@ export class OwnerConsole {
   }
 
   close() {
+    for (const p of this.pending.values()) p.done({});
+    this.pending.clear();
     this.server?.closeAllConnections();
     this.server?.close();
   }
@@ -171,7 +257,22 @@ button.primary{background:var(--jasper);border-color:var(--jasper);color:var(--o
 .cblue{color:var(--cblue);border:1px solid var(--cblue);background:transparent}
 #msg{min-height:23px;margin-top:12px}
 .empty{color:var(--muted);margin-top:16px}
-@media (max-width:520px){main{padding:24px 16px 48px}.card{padding:16px}.stop{padding:16px}}
+.sheet{margin-top:24px;padding:24px;border:1px solid var(--line);border-top:3px solid var(--brass);border-radius:14px;background:var(--raised);box-shadow:var(--shadow)}
+.sheet h2{font-size:19px;margin:6px 0 4px}
+.sheet p{margin:4px 0}
+details{margin:12px 0}
+details summary{cursor:pointer;color:var(--muted);font-size:13px}
+details p{font:400 13px/20px "Red Hat Mono",ui-monospace,monospace;word-break:break-word;color:var(--muted)}
+.tasks{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.feed{list-style:none;padding:0;margin:12px 0 0}
+.feed li{padding:8px 0;border-bottom:1px solid var(--line);display:flex;gap:12px}
+.feed time{color:var(--muted);font-size:13px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.feed .ok{color:var(--verified);background:none}.feed .bad{color:var(--danger);background:none}
+.seg{display:inline-flex;border:1px solid var(--line-strong);border-radius:8px;overflow:hidden}
+.seg button{border:0;border-radius:0;padding:6px 12px;font-size:13px}
+.seg button[aria-pressed="true"]{background:var(--jasper);color:var(--on-jasper)}
+.nc{background:var(--warning-soft);color:var(--warning)}
+@media (max-width:520px){main{padding:24px 16px 48px}.card{padding:16px}.stop{padding:16px}.sheet{padding:16px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style></head><body>
 <header><span class="word">Signet</span><span class="caption" id="net"></span></header>
@@ -179,6 +280,7 @@ button.primary{background:var(--jasper);border-color:var(--jasper);color:var(--o
 <div class="label">Owner</div>
 <h1 id="title">${esc(agentName)}'s allowance</h1>
 <p class="lead" id="lead">Loading…</p>
+<div id="approvals"></div>
 
 <div class="meter"><div class="row" style="justify-content:space-between"><span class="label">Spent today</span><span id="state"></span></div>
 <div class="row" style="align-items:baseline;gap:12px;margin-top:8px"><span class="big" id="spent">–</span><span class="caption" id="of"></span></div>
@@ -190,9 +292,11 @@ button.primary{background:var(--jasper);border-color:var(--jasper);color:var(--o
 <div class="stop" id="stopbox"><div><h2 id="stopTitle">Stop</h2><p id="stopText"></p></div>
 <div class="row"><button class="danger" id="stopBtn" hidden>Stop</button><button id="cancelBtn" hidden>Cancel</button><button class="primary" id="resumeBtn" hidden>Resume</button></div></div>
 <div id="msg" role="status" aria-live="polite"></div>
-<div class="row" id="demoRow" hidden><button id="demoBtn">Ask the agent to buy bread</button><span class="caption">Offline demo: shows what a merchant does with the agent right now.</span></div>
 
-<section><div class="label">Activity</div><h2 style="margin-top:4px">Orders</h2><div id="orders"></div></section>
+<section id="taskbox" hidden><div class="label">Ask your agent</div><h2 style="margin-top:4px" id="taskTitle">Ask</h2><div class="tasks" id="tasks"></div><p class="caption" id="taskNote"></p></section>
+<section id="feedbox" hidden><div class="label">Activity</div><ul class="feed" id="feed"></ul></section>
+<section><div class="row" style="justify-content:space-between"><div><div class="label">History</div><h2 style="margin-top:4px">Orders</h2></div>
+<div class="seg" role="group" aria-label="Show orders"><button id="fToday" aria-pressed="true">Today</button><button id="fAll" aria-pressed="false">All</button></div></div><div id="orders"></div></section>
 <section><p class="caption" id="foot"></p></section>
 </main>
 <script>
@@ -214,28 +318,44 @@ const amt = (atomic) => {
   const whole = s.slice(0, -d), frac = s.slice(-d).replace(/0+$/, "");
   return whole + (frac ? "." + frac.padEnd(2, "0") : ".00") + " " + S.limits.asset;
 };
-const REASONS = {
-  per_payment_limit_exceeded: "over the per-payment limit", daily_limit_exceeded: "over the daily limit", hard_limit_exceeded: "over the hard cap",
-  category_blocked: "a blocked category", category_needs_consent: "a category you asked to approve", category_not_preapproved: "a category not pre-approved",
-  credential_revoked: "you pressed Stop", delivery_shortfall: "the delivery was short", merchant_not_verified: "the merchant is not verified",
-  merchant_not_business: "the merchant is not a verified business", card_hash_mismatch: "its Agent Card does not match its badge",
-  merchant_not_listed: "it is not in the signed merchant directory", offer_signed_artifact_missing: "its offer was not signed", price_mismatch: "the price differs from its listing",
-  log_unwitnessed: "its log is not witnessed", log_split_view: "it showed two different histories", mandate_expired: "the mandate has expired", asset_not_allowed: "a currency the mandate does not allow",
-};
+const REASONS = ${JSON.stringify(REASON_WORDS).replace(/</g, "\\u003c")};
 const say = (r) => { const [k, v] = String(r).split(":"); return esc((REASONS[k] || k.replace(/_/g, " ")) + (v ? " (" + v + ")" : "")); };
 const short = (h) => h ? h.slice(0, 10) + "…" + h.slice(-4) : "";
 const link = (tx, word) => tx ? (S.links[tx] ? '<a href="' + esc(S.links[tx]) + '" target="_blank" rel="noopener">' + esc(word) + ' <span class="mono">' + short(tx) + '</span></a>' : '<span class="mono">' + esc(word) + ' ' + short(tx) + '</span>') : "";
 const STATUS = {
   paid: () => pill("ok", "check", "Paid"), refunded: () => pill("jas", "undo", "Refunded"), refused: () => pill("bad", "x", "Refused"),
   declined: () => pill("bad", "x", "Declined"), waiting: () => pill("hold", "clock", "Waiting"),
+  not_completed: () => pill("nc", "clock", "Not completed"),
 };
+let filter = "today";
+const isToday = (iso) => new Date(iso).toDateString() === new Date().toDateString();
+let shownApprovals = null;
+function renderApprovals() {
+  const ids = S.approvals.map((a) => a.id).join(",");
+  if (ids === shownApprovals) return; // keep a card steady while its wallet flow runs
+  shownApprovals = ids;
+  setHTML("approvals", S.approvals.map((a) => {
+    const c = a.card || { kind: "payment", summary: a.text, reasons: [] };
+    const who = esc(c.merchant || "A merchant");
+    const head = c.kind === "refund" ? "Ask " + who + " for " + amt(c.amount) + " back" : c.kind === "age" ? esc(a.title) : who + " wants " + amt(c.amount);
+    const kind = c.kind === "refund" ? "Refund request" : c.kind === "age" ? "Age check" : "Payment over your limits";
+    const why = c.kind === "age" ? "" : '<p class="caption">' + (c.kind === "refund" ? "Because " : "Because it is ") + c.reasons.map(say).join(", ") + ".</p>";
+    const btn = a.kind === "wallet" ? "Approve in Concordium wallet" : "Approve";
+    return '<div class="sheet" data-id="' + esc(a.id) + '"><div class="label">Waiting for you · ' + esc(kind) + '</div><h2>' + head + '</h2><p>' + esc(c.summary) + '</p>' + why +
+      '<details><summary>Exact text you approve</summary><p>' + esc(a.text) + '</p></details>' +
+      '<div class="row"><button class="primary" data-approve="' + esc(a.id) + '">' + btn + '</button><button data-decline="' + esc(a.id) + '">Decline</button></div>' +
+      '<p class="caption" data-status="' + esc(a.id) + '">' + (a.kind === "wallet" ? "Your wallet proves this from your verified identity with zero knowledge. Nothing about you is revealed." : "Offline demo: the mock wallet makes the proof when you approve.") + '</p></div>';
+  }).join(""));
+}
 
+const html = {};
+function setHTML(id, h) { if (html[id] !== h) { html[id] = h; $(id).innerHTML = h; } }
 function render() {
   const L = S.limits, stopped = S.credentialState === "revoked";
   $("net").textContent = S.network;
   $("lead").textContent = S.agentName + " can spend up to " + amt(L.perPayment) + " per payment and " + amt(L.daily) + " a day without asking you. Anything more comes to your wallet first.";
   const state = { active: pill("ok", "check", "Active"), revoked: pill("bad", "ban", "Stopped"), none: pill("hold", "clock", "No Stop switch"), unverifiable: pill("bad", "x", "Could not check"), expired: pill("bad", "x", "Expired"), not_activated: pill("hold", "clock", "Not active yet") }[S.credentialState];
-  $("state").innerHTML = state;
+  setHTML("state", state);
   $("spent").textContent = amt(S.today.spent);
   $("of").textContent = "of " + amt(L.daily) + " today" + (BigInt(S.today.refunded) > 0n ? " · " + amt(S.today.refunded) + " refunded" : "");
   const pct = Math.min(100, Number((BigInt(S.today.spent) - BigInt(S.today.refunded)) * 100n / (BigInt(L.daily) || 1n)));
@@ -248,7 +368,7 @@ function render() {
     ["Never buys", L.blocked.join(", ") || "nothing blocked"], ["Asks you first for", L.askFirst.join(", ") || "nothing extra"],
     ["Pays", L.verifiedBusinessesOnly ? "verified businesses only" : "verified merchants"], ["Until", new Date(L.validUntil).toUTCString().slice(5, 16)],
   ];
-  $("limits").innerHTML = dl.map(([k, v]) => '<div><dt class="label">' + esc(k) + '</dt><dd>' + esc(v) + '</dd></div>').join("");
+  setHTML("limits", dl.map(([k, v]) => '<div><dt class="label">' + esc(k) + '</dt><dd>' + esc(v) + '</dd></div>').join(""));
 
   if (S.credentialState === "none") {
     $("stopTitle").textContent = "No Stop switch";
@@ -264,7 +384,13 @@ function render() {
   $("stopBtn").hidden = !S.canStop || stopped || S.credentialState === "none";
   $("cancelBtn").hidden = !confirming;
   $("resumeBtn").hidden = !S.canStop || !stopped;
-  $("demoRow").hidden = !S.canDemo;
+  renderApprovals();
+  $("taskbox").hidden = !S.tasks.length;
+  $("taskTitle").textContent = "Ask " + S.agentName;
+  setHTML("tasks", S.tasks.map((t) => '<button data-task="' + esc(t.id) + '"' + (S.busy ? " disabled" : "") + ' title="' + esc(t.detail || "") + '">' + esc(t.label) + '</button>').join(""));
+  $("taskNote").textContent = S.busy ? S.agentName + " is working on it…" : "Each task runs the full Signet flow: merchant checks, your limits, your approval when needed, payment, receipt.";
+  $("feedbox").hidden = !S.activity.length;
+  setHTML("feed", S.activity.map((a) => '<li><time>' + esc(new Date(a.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })) + '</time><span class="' + (a.tone || "") + '">' + esc(a.text) + '</span></li>').join(""));
 
   const standalone = S.standalone.map((r) => [r.at, '<div class="card"><div class="top"><div><h2>Refused before shopping</h2><div class="caption">' + esc(new Date(r.at).toLocaleString()) + '</div></div>' + pill("bad", "x", "Refused") + '</div><div class="facts"><span>Because ' + r.reasons.map(say).join(", ") + '.</span></div></div>']);
   const orders = S.orders.map((o) => {
@@ -283,20 +409,20 @@ function render() {
     facts.push('<a href="/evidence/' + encodeURIComponent(o.orderId) + '" target="_blank" rel="noopener">Evidence pack</a> <span class="caption">EU AI Act Art. 12, 14, 26</span>');
     return [o.at, '<div class="card"><div class="top"><div><h2>' + esc(name) + ' <span class="amount">' + amt(o.total) + '</span></h2><div class="caption">' + esc(new Date(o.at).toLocaleString()) + (o.categories.length ? " · " + esc(o.categories.join(", ")) : "") + '</div></div>' + (STATUS[o.status] || STATUS.waiting)() + '</div>' + (trust ? '<div class="trust">' + trust + '</div>' : "") + '<div class="facts">' + facts.map((f) => "<span>" + f + "</span>").join("") + '</div></div>'];
   });
-  const all = standalone.concat(orders).sort((a, b) => (a[0] < b[0] ? 1 : -1)).map((x) => x[1]);
-  $("orders").innerHTML = all.length ? all.join("") : '<p class="empty">No orders yet.</p>';
-  $("foot").innerHTML = "Read from your agent's own log: " + S.ledger.entries + " entries, head <span class=\\"mono\\">" + short(S.ledger.head || "") + "</span>. Mandate <span class=\\"mono\\">" + short(S.mandateHash) + "</span>. No personal data is shown or stored here.";
+  const all = standalone.concat(orders).filter((x) => filter === "all" || isToday(x[0])).sort((a, b) => (a[0] < b[0] ? 1 : -1)).map((x) => x[1]);
+  setHTML("orders", all.length ? all.join("") : '<p class="empty">' + (filter === "today" ? "No orders today." : "No orders yet.") + '</p>');
+  setHTML("foot", "Read from your agent's own log: " + S.ledger.entries + " entries, head <span class=\\"mono\\">" + short(S.ledger.head || "") + "</span>. Mandate <span class=\\"mono\\">" + short(S.mandateHash) + "</span>. No personal data is shown or stored here.");
 }
 
 let confirming = false;
 async function load() { try { S = await (await fetch("/api/state")).json(); render(); } catch (e) { $("msg").textContent = "Could not load: " + e.message; } }
-async function post(path) {
-  const r = await fetch(path, { method: "POST", headers: { "x-signet-owner": TOKEN } });
+async function post(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "x-signet-owner": TOKEN, "content-type": "application/json" }, body: JSON.stringify(body || {}) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 }
-const lockAll = (v) => ["stopBtn", "resumeBtn", "cancelBtn", "demoBtn"].forEach((id) => ($(id).disabled = v));
+const lockAll = (v) => ["stopBtn", "resumeBtn", "cancelBtn"].forEach((id) => ($(id).disabled = v));
 $("stopBtn").onclick = async () => {
   if (!confirming) { confirming = true; $("stopBtn").hidden = false; $("stopBtn").textContent = "Confirm: stop " + S.agentName; $("cancelBtn").hidden = false; $("msg").textContent = "Press again to stop. This sends a transaction from your account."; return; }
   lockAll(true); $("msg").textContent = "Revoking on Concordium…";
@@ -311,12 +437,43 @@ $("resumeBtn").onclick = async () => {
   catch (e) { $("msg").textContent = "Not resumed: " + e.message; }
   lockAll(false); await load();
 };
-$("demoBtn").onclick = async () => {
-  lockAll(true); $("msg").textContent = "Asking the agent…";
-  try { const j = await post("/api/demo/purchase"); $("msg").textContent = j.result; } catch (e) { $("msg").textContent = e.message; }
-  lockAll(false); await load();
-};
-load(); setInterval(() => { if (!confirming) load(); }, 4000);
+function provider(timeout = 4000) {
+  return new Promise((resolve, reject) => {
+    if (window.concordium) return resolve(window.concordium);
+    const t = setTimeout(() => (window.concordium ? resolve(window.concordium) : reject(new Error("Concordium wallet not found in this browser"))), timeout);
+    window.addEventListener("concordium#initialized", () => { clearTimeout(t); resolve(window.concordium); }, { once: true });
+  });
+}
+document.addEventListener("click", async (ev) => {
+  const el = ev.target.closest("button");
+  if (!el) return;
+  if (el.dataset.task) {
+    el.disabled = true;
+    try { await post("/api/tasks/" + encodeURIComponent(el.dataset.task)); } catch (e) { $("msg").textContent = e.message; }
+    return load();
+  }
+  const id = el.dataset.approve || el.dataset.decline;
+  if (!id) return;
+  const a = S.approvals.find((x) => x.id === id);
+  const st = document.querySelector('[data-status="' + id + '"]');
+  const sheet = document.querySelector('.sheet[data-id="' + id + '"]');
+  const lock = () => sheet && sheet.querySelectorAll("button").forEach((b) => (b.disabled = true));
+  try {
+    if (el.dataset.decline) { lock(); await post("/api/approvals/" + id, { approved: false }); }
+    else if (a && a.kind === "wallet") {
+      st.textContent = "Connect this page in your wallet if asked, then approve…";
+      const w = await provider();
+      await w.requestAccounts(); // the wallet answers proof requests only from connected sites
+      const vp = await w.requestVerifiablePresentationV1(a.request);
+      lock(); st.textContent = "Proof made. Sending it to your agent…";
+      await post("/api/approvals/" + id, { presentation: typeof vp.toJSON === "function" ? vp.toJSON() : vp });
+    } else { lock(); await post("/api/approvals/" + id, { approved: true }); }
+    shownApprovals = null; await load();
+  } catch (e) { if (st) { st.textContent = String((e && e.message) || e); st.style.color = "var(--danger)"; } }
+});
+$("fToday").onclick = () => { filter = "today"; $("fToday").setAttribute("aria-pressed", "true"); $("fAll").setAttribute("aria-pressed", "false"); render(); };
+$("fAll").onclick = () => { filter = "all"; $("fAll").setAttribute("aria-pressed", "true"); $("fToday").setAttribute("aria-pressed", "false"); render(); };
+load(); setInterval(() => { if (!confirming) load(); }, 2000);
 </script></body></html>`;
 }
 

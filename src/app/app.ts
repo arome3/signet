@@ -1,0 +1,85 @@
+import { buildMockScenario, CATALOG } from "../../demo/scenario.js";
+import { OwnerConsole, type OwnerBackend } from "../owner/console.js";
+import { runTask, TASKS } from "./tasks.js";
+
+/**
+ * Signet as one app: the merchant, the agent and the owner page together. The owner gives the agent a
+ * task on the page; anything outside the mandate comes back to the page as an approval card, answered in
+ * the owner's wallet (live) or on the page (offline, where the mock wallet then makes the proof).
+ */
+export interface SignetApp {
+  console: OwnerConsole;
+  backend: OwnerBackend;
+  url: string;
+  close(): void;
+}
+
+/** Offline: a mock Concordium; every flow works without keys or a network. */
+export async function mockApp(port = 4040): Promise<SignetApp> {
+  let page!: OwnerConsole;
+  const short: string[] = [];
+  const s = await buildMockScenario({
+    walletProofs: true,
+    credential: true,
+    spendProof: true,
+    signedOffers: true,
+    clearing: { shortDeliver: short },
+    // Ada answers on the owner page; when she approves, her (mock) wallet makes the proof.
+    ownerWallet: (inner) => ({ present: async (req, d) => ((await page.confirm(d)) ? inner.present(req, d) : undefined) }),
+  });
+  const ref = s.signedMandate.mandate.credential!;
+  const reader = s.world.credentialReader();
+  const backend: OwnerBackend = {
+    agentName: "Kit",
+    network: "Offline demo · mock Concordium",
+    decimals: 6,
+    mandate: s.signedMandate,
+    ledger: () => s.kitLedger,
+    credentialStatus: async () => (await reader.status(ref.registry, ref.holderKey)) ?? "unverifiable",
+    stop: async () => (s.stopKit(), undefined),
+    resume: async () => (s.restoreKit(), undefined),
+    tasks: [...TASKS],
+    runTask: (id) => runTask(s.kit, s.shopUrl, id, { shortNext: (on) => (on ? short.push("eggs") : short.splice(0)) }),
+  };
+  page = new OwnerConsole(backend);
+  const url = await page.start(port);
+  return { console: page, backend, url, close: () => (page.close(), s.close()) };
+}
+
+/**
+ * Testnet: FreshMart with live adapters on MERCHANT_PORT, the agent with live adapters, and the owner page
+ * as the owner's wallet bridge. Stop and Resume revoke and restore the mandate credential (owner key for
+ * now). Needs the same .env as `npm run demo:live`.
+ */
+export async function liveApp(port = 4040): Promise<SignetApp> {
+  process.env.SIGNET_CLEARING ??= "1";
+  const { liveBuyer, liveMerchant } = await import("../live.js");
+  const { explorerTx, loadWalletExport } = await import("../concordium/config.js");
+  const { ConcordiumStopSwitch } = await import("../concordium/stop.js");
+  let shortNext = false;
+  const shop = liveMerchant(CATALOG, {
+    deliver: (order) => order.lines.map((l) => ({ sku: l.sku, qty: shortNext && l.sku === "eggs" && l.qty >= 2 ? l.qty - 1 : l.qty })),
+  });
+  const shopPort = Number(process.env.MERCHANT_PORT ?? 4021);
+  const server = shop.app.listen(shopPort, "127.0.0.1");
+  const merchantUrl = process.env.MERCHANT_URL ?? `http://127.0.0.1:${shopPort}`;
+
+  const backend = { agentName: process.env.AGENT_NAME ?? "Kit", network: "Concordium testnet", decimals: 6, tasks: [...TASKS] } as OwnerBackend;
+  const page = new OwnerConsole(backend);
+  const kit = liveBuyer({ wallet: page });
+  const ref = kit.mandate.mandate.credential;
+  const owner = process.env.OWNER_WALLET_FILE ? loadWalletExport(process.env.OWNER_WALLET_FILE) : undefined;
+  const sw = ref && owner ? new ConcordiumStopSwitch(kit.grpc, owner, ref) : undefined;
+  Object.assign(backend, {
+    network: `Concordium ${kit.cfg.network}`,
+    mandate: kit.mandate,
+    ledger: () => kit.ledger,
+    explorer: (tx: string) => explorerTx(kit.cfg, tx),
+    credentialStatus: async () => (sw ? sw.status() : ref ? "unverifiable" : "none"),
+    stop: sw ? () => sw.stop() : undefined,
+    resume: sw ? () => sw.resume() : undefined,
+    runTask: (id: string) => runTask(kit.buyer, merchantUrl, id, { shortNext: (on) => (shortNext = on) }),
+  } satisfies Partial<OwnerBackend>);
+  const url = await page.start(port);
+  return { console: page, backend, url, close: () => (page.close(), server.close()) };
+}

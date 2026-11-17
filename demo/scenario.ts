@@ -7,7 +7,7 @@ import { mandateHash, parseMandate, signMandate, type Mandate } from "../src/cor
 import { credentialMetadataHash, generateHolderKey, type HolderKey } from "../src/core/credential.js";
 import { LogPublisher, Witness } from "../src/core/witness.js";
 import { controllerTxt } from "../src/core/offerreceipt.js";
-import type { ConsentProvider, ConsentRequest } from "../src/core/types.js";
+import type { ConsentProvider, ConsentRequest, PresentationWallet } from "../src/core/types.js";
 import { SignetBuyer, type DeliveryOutcome, type PurchaseOutcome } from "../src/buyer/agent.js";
 import { buildDirectory, signListing } from "../src/core/directory.js";
 import { catalogListing, createMerchantApp, type CatalogItem } from "../src/seller/merchant.js";
@@ -88,6 +88,8 @@ export async function buildMockScenario(
     witness?: boolean;
     /** Clearing: FreshMart promises delivery and refunds; `shortDeliver` lists skus it hands over one short. */
     clearing?: { shortDeliver?: string[]; appealSeconds?: number };
+    /** Put something in front of Ada's wallet (the owner page asks her before the mock wallet proves). */
+    ownerWallet?: (inner: PresentationWallet) => PresentationWallet;
     /** x402 offer-and-receipt: FreshMart signs offers and receipts; its DNS authorises the key; Kit requires it. */
     signedOffers?: boolean;
   } = {},
@@ -115,6 +117,7 @@ export async function buildMockScenario(
   const merchantLedger = new AuditLedger();
   const wp = opts.walletProofs;
   const adaWallet = world.wallet(ada.address);
+  const ownerWallet = opts.ownerWallet?.(adaWallet) ?? adaWallet;
   // FreshMart answers its own company request once, from its business account, and serves the proof.
   let companyProof: CompanyProof | undefined;
   if (wp) {
@@ -251,12 +254,12 @@ export async function buildMockScenario(
     badge: kitBadge,
     mandate: signedMandate,
     prover: world.prover(kitAccount.address),
-    attributes: wp ? new WalletAttributeProver(adaWallet, ada.address) : world.attributeProver(kitAccount.address),
+    attributes: wp ? new WalletAttributeProver(ownerWallet, ada.address) : world.attributeProver(kitAccount.address),
     rail: world.rail(kitAccount.address),
     registry: world.registry(),
     verifier: world.verifier(),
     // Simulated Ada: approves and signs with her key (or, with walletProofs, in her wallet), so FreshMart can check the approval itself.
-    consent: opts.consent ?? (wp ? new WalletConsent(world.proofRequester(kitAccount.address), adaWallet, { issuers: [MOCK_IDP.human] }) : new AutoConsent(opts.approve ?? true, world.prover(ada.address))),
+    consent: opts.consent ?? (wp ? new WalletConsent(world.proofRequester(kitAccount.address), ownerWallet, { issuers: [MOCK_IDP.human] }) : new AutoConsent(opts.approve ?? true, world.prover(ada.address))),
     proofs: wp ? { checker: world.presentationChecker(), businessIssuers: [MOCK_IDP.business], requireCompanyProof: true } : undefined,
     ledger: kitLedger,
     directory: directoryCfg,
