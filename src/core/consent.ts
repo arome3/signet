@@ -8,11 +8,16 @@ import type { AccountProver, AccountVerifier, ConsentProvider, ConsentRequest, C
 /** The exact sentence the owner approves. Its hash is what the audit trail commits to. */
 export function consentText(r: ConsentRequest, decimals = 6): string {
   const who = r.merchantName ? `${r.merchantName} (${r.merchantBadge})` : r.merchantBadge;
+  if (isRefundRequest(r))
+    return `I approve my agent ${r.agent} asking ${who} to refund ${formatAmount(r.amount, decimals, r.asset)} for order ${r.orderId}: ${r.summary}.`;
   return (
     `I approve my agent ${r.agent} paying ${formatAmount(r.amount, decimals, r.asset)} to ${who} ` +
     `for order ${r.orderId}: ${r.summary}. Reason asked: ${r.reasons.join(", ")}.`
   );
 }
+
+/** A complaint after a short or wrong delivery: the owner approves asking for money back, not paying. */
+export const isRefundRequest = (r: Pick<ConsentRequest, "reasons">) => r.reasons.includes("delivery_shortfall");
 
 /** What the owner signs when approving: binds the approval to one order, amount and merchant. */
 export function approvalPayload(a: { agent: string; orderHash: string; merchant: string; amount: bigint | string; asset: string; textHash: string }) {
@@ -79,7 +84,7 @@ export class WalletConsent implements ConsentProvider {
       info: { app: "signet", kind: "approval", order: r.orderHash, textHash },
     });
     const requestAnchorTx = readRequest(request)?.anchorTx;
-    const presentation = await this.wallet.present(request, { title: "Approve a payment by your agent", text });
+    const presentation = await this.wallet.present(request, { title: isRefundRequest(r) ? "Approve a refund request" : "Approve a payment by your agent", text });
     if (!presentation) return { approved: false, method: "concordium-wallet", textHash, requestAnchorTx };
     return { approved: true, method: "concordium-wallet", textHash, requestAnchorTx, wallet: { request, presentation } };
   }

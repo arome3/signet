@@ -27,7 +27,9 @@ export class BrowserWalletPage implements PresentationWallet {
     const app = express();
     app.disable("x-powered-by");
     app.use((_req, res, next) => {
-      res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'");
+      // 'wasm-unsafe-eval': the Concordium wallet's injected provider compiles WebAssembly inside the page;
+      // without it, window.concordium never appears (found in the first live run, 17 Nov 2026).
+      res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src 'self'");
       res.setHeader("X-Frame-Options", "DENY");
       res.setHeader("Referrer-Policy", "no-referrer");
       next();
@@ -124,9 +126,11 @@ document.getElementById("approve").onclick = async () => {
   try {
     status("Waiting for your wallet…");
     const w = await provider();
-    let vp;
-    try { vp = await w.requestVerifiablePresentationV1(request); }
-    catch (e) { if (/connect|allow/i.test(String(e && e.message))) { await w.requestAccounts(); vp = await w.requestVerifiablePresentationV1(request); } else throw e; }
+    // The wallet answers proof requests only from sites the owner has connected ("Site is not whitelisted"),
+    // so ask to connect first; a site already connected returns at once.
+    status("Connect this page in your wallet, then approve…");
+    await w.requestAccounts();
+    const vp = await w.requestVerifiablePresentationV1(request);
     lock();
     await send({ presentation: typeof vp.toJSON === "function" ? vp.toJSON() : vp });
     status("Approved. Your agent has the proof; you can close this tab.", "ok");

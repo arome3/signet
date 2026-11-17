@@ -167,8 +167,13 @@ export class SignetBuyer {
     const seen = new Set<string>();
     const txs: string[] = [];
     for (const e of this.cfg.ledger.all) {
-      const h = e.data.txHash;
-      const ours = (e.type === "payment_settled" && e.actor === this.cfg.badge && e.data.direction !== "in") || (e.type === "anchor" && e.actor === this.cfg.badge);
+      // Our payments, our log anchors, and approval-request anchors when our own account paid for them
+      // (the chain check below keeps only transactions this account actually sent).
+      const h = e.type === "consent_result" ? e.data.requestAnchorTx : e.data.txHash;
+      const ours =
+        (e.type === "payment_settled" && e.actor === this.cfg.badge && e.data.direction !== "in") ||
+        (e.type === "anchor" && e.actor === this.cfg.badge) ||
+        (e.type === "consent_result" && e.actor === this.cfg.badge);
       if (!ours || typeof h !== "string" || seen.has(h)) continue;
       seen.add(h);
       if (this.cfg.spendReader) {
@@ -223,7 +228,7 @@ export class SignetBuyer {
         merchantBadge: o.merchantBadge,
         amount: refund,
         asset: o.order.asset,
-        summary: `Refund request: ${failed.join(", ")}`,
+        summary: failed.map((f) => { const [k, sku, n] = f.split(":"); return k === "missing" ? `${n} x ${sku} not delivered` : f; }).join(", "),
         reasons: ["delivery_shortfall"],
       }),
       this.cfg.approvalTimeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS,

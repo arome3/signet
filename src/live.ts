@@ -72,7 +72,9 @@ export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string
   // The owner answers approvals and age requests in their Concordium Browser Wallet, on a local page.
   const ownerPage = new BrowserWalletPage({ port: Number(process.env.OWNER_PAGE_PORT ?? 4031) });
   const ownerIssuers = indices(process.env.OWNER_IDPS, [0, 1, 2, 3, 4, 5]);
-  const walletConsent = new WalletConsent(new ConcordiumProofRequester(cfg, grpc, sponsor ?? agent), ownerPage, { issuers: ownerIssuers });
+  // Approval requests are anchored on chain (CCDVRA). They are the owner's, so the owner's account sends them
+  // when its key is here; otherwise the agent's, and the agent then counts them in its spend proof.
+  const walletConsent = new WalletConsent(new ConcordiumProofRequester(cfg, grpc, sponsor ?? owner ?? agent), ownerPage, { issuers: ownerIssuers });
   const consent = opts.consent ?? (process.env.OWNER_APPROVAL === "wallet" ? walletConsent : new TerminalConsent(owner ? new ConcordiumAccountProver(owner) : undefined));
   const buyer = new SignetBuyer({
     badge,
