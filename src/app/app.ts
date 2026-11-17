@@ -1,4 +1,6 @@
 import { buildMockScenario, CATALOG, DATA_AGENT } from "../../demo/scenario.js";
+import { fetchReceiptProof } from "../buyer/agent.js";
+import { buildDisputeFile } from "../core/dispute.js";
 import { OwnerConsole, type OwnerBackend } from "../owner/console.js";
 import { checkOwnIdentity, MerchantConsole } from "../seller/console.js";
 import { MOCK_IDP } from "../mock/world.js";
@@ -50,6 +52,12 @@ export async function mockApp(port = 4040): Promise<SignetApp> {
     resume: async () => (s.restoreKit(), undefined),
     tasks: [...TASKS],
     runTask: (id) => runTask(s.kit, s.shopUrl, id, { shortNext: (on) => (on ? short.push("eggs") : short.splice(0)), dataAgentUrl: s.extra.pricecheck.url }),
+    // Signed by Kit's account, with FreshMart's receipt proof (once anchored) and clearing record.
+    disputeFile: async (id) => {
+      const clearing = await fetch(new URL(`/orders/${encodeURIComponent(id)}/clearing`, s.shopUrl)).then((r) => (r.ok ? r.json() : undefined)).catch(() => undefined);
+      const receiptProof = await fetchReceiptProof(s.shopUrl, id).catch(() => undefined);
+      return buildDisputeFile(s.kitLedger, id, { side: "agent", badge: s.kitBadge, mandate: s.signedMandate, receiptProof, clearing, signer: s.world.prover(s.kitAccount.address) });
+    },
   };
   page = new OwnerConsole(backend);
   const url = await page.start(port);

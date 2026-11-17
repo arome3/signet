@@ -4,8 +4,9 @@ import { Buffer } from "buffer";
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { ReceiptProof } from "../../src/core/protocol.js";
+import { DISPUTE_CHECK_LABELS, type DisputeFile, type DisputeVerification } from "../../src/core/dispute.js";
 import { formatAmount } from "../../src/core/mandate.js";
-import { NETWORK, verifyInBrowser, type VerifyResult } from "./verify.js";
+import { NETWORK, verifyDisputeInBrowser, verifyInBrowser, type VerifyResult } from "./verify.js";
 
 const SAMPLES = ["ord_936ded396b24", "ord_5456e039c4dd", "ord_03eae0ebd2d7"];
 
@@ -19,8 +20,35 @@ const LABELS: Record<string, string> = {
   payer_bound_to_buyer: "The payer is the buyer agent's own account",
 };
 
+/** Failures that mean "this browser cannot decide", not "the record is wrong". */
+const NOT_HERE: Record<string, string> = {
+  approval_unverifiable: "Wallet approvals are checked in Node (npm test, or the merchant's own check); a browser has no presentation checker.",
+  arbiter_not_trusted: "A ruling counts only for an arbiter you trust; this page trusts none.",
+};
+const notHere = (detail?: string) => Object.keys(NOT_HERE).find((k) => detail?.startsWith(k));
+
+const AUTHORISED: Record<DisputeVerification["findings"]["authorised"], string> = {
+  within_mandate: "Inside the owner's mandate; no approval needed",
+  owner_approved: "Outside the mandate's limits, approved by the owner",
+  not_shown: "Not shown by this file",
+};
+const DELIVERY: Record<DisputeVerification["findings"]["delivery"], string> = {
+  in_full: "Delivered in full (merchant's signed note)",
+  short: "Short delivery (merchant's signed note)",
+  not_shown: "Not shown by this file",
+};
+
 function short(s?: string, n = 10) {
   return s ? (s.length > 2 * n ? `${s.slice(0, n)}…${s.slice(-6)}` : s) : "–";
+}
+
+type Parsed = { kind: "receipt"; proof: ReceiptProof } | { kind: "dispute"; file: DisputeFile };
+
+function parse(json: string): Parsed {
+  const v = JSON.parse(json) as Record<string, unknown>;
+  if (v?.kind === "signet-dispute-file") return { kind: "dispute", file: v as unknown as DisputeFile };
+  if (v?.receipt && v?.entry && v?.anchor) return { kind: "receipt", proof: v as unknown as ReceiptProof };
+  throw new Error("not a Signet receipt proof (receipt, entry, anchor, path) or dispute file (kind: signet-dispute-file)");
 }
 
 function App() {
@@ -29,22 +57,27 @@ function App() {
   const [error, setError] = useState<string>();
   const [result, setResult] = useState<VerifyResult>();
   const [proof, setProof] = useState<ReceiptProof>();
+  const [dispute, setDispute] = useState<{ file: DisputeFile; v: DisputeVerification }>();
 
   const run = async (json: string) => {
     setError(undefined);
     setResult(undefined);
-    let p: ReceiptProof;
+    setDispute(undefined);
+    let p: Parsed;
     try {
-      p = JSON.parse(json) as ReceiptProof;
-      if (!p?.receipt || !p?.entry || !p?.anchor) throw new Error("not a Signet receipt proof (needs receipt, entry, anchor, path)");
+      p = parse(json);
     } catch (e) {
       setError((e as Error).message);
       return;
     }
-    setProof(p);
     setBusy(true);
     try {
-      setResult(await verifyInBrowser(p));
+      if (p.kind === "receipt") {
+        setProof(p.proof);
+        setResult(await verifyInBrowser(p.proof));
+      } else {
+        setDispute({ file: p.file, v: await verifyDisputeInBrowser(p.file) });
+      }
     } catch (e) {
       setError(`Could not reach Concordium: ${(e as Error).message}`);
     } finally {
@@ -64,6 +97,14 @@ function App() {
     }
   };
 
+  const upload = async (f: File | undefined) => {
+    if (!f) return;
+    if (f.size > 4 * 1024 * 1024) return setError("That file is over 4 MB; a dispute file is much smaller.");
+    const t = await f.text();
+    setText(t);
+    await run(t);
+  };
+
   useEffect(() => {
     const u = new URLSearchParams(location.search).get("r");
     if (u && /^https:\/\//.test(u)) void load(u);
@@ -75,26 +116,35 @@ function App() {
     <main>
       <header>
         <p className="eyebrow">Signet · public verifier · Concordium {NETWORK.name}</p>
-        <h1>Check a receipt against the chain</h1>
+        <h1>Check a receipt or a dispute file against the chain</h1>
         <p className="lead">
-          Paste a Signet receipt proof. Your browser checks it against Concordium directly over gRPC-web: the merchant's signature, its log, the anchor and
-          the payment. No Signet server is involved, so there is no one to trust but the chain.
+          Paste a Signet receipt proof, or a dispute file exported from an owner page or a merchant. Your browser checks it against Concordium directly over
+          gRPC-web: signatures, the owner's mandate on the agent's badge, the logs, the anchors, the payment and any refund. No Signet server is involved, so
+          there is no one to trust but the chain.
         </p>
       </header>
 
       <section className="input">
-        <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder='{"v":1,"receipt":{…},"entry":{…},"anchor":{…},"path":[…]}' spellCheck={false} aria-label="Receipt proof JSON" />
+        <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder='{"v":1,"receipt":{…},"entry":{…},"anchor":{…},"path":[…]}  or  {"kind":"signet-dispute-file",…}' spellCheck={false} aria-label="Receipt proof or dispute file JSON" />
         <div className="row">
           <button className="primary" disabled={busy || !text.trim()} onClick={() => run(text)}>
             {busy ? "Checking…" : "Verify"}
           </button>
-          <span className="muted">or try a real testnet receipt:</span>
+          <label className="upload">
+            or upload a file
+            <input type="file" accept="application/json,.json" disabled={busy} onChange={(e) => void upload(e.target.files?.[0])} />
+          </label>
+          <span className="muted">· real testnet receipts:</span>
           {SAMPLES.map((id) => (
             <button key={id} className="ghost" disabled={busy} onClick={() => load(`./samples/${id}.json`)}>
               {id}
             </button>
           ))}
         </div>
+        <p className="muted small">
+          No sample dispute file here: the ones the offline demo exports are signed by mock accounts and anchored on a mock chain, so against testnet they
+          would fail every chain check. Export one from a testnet owner page (each order's "Dispute file") to check it here.
+        </p>
         {error && <p className="error">{error}</p>}
       </section>
 
@@ -149,6 +199,8 @@ function App() {
         </section>
       )}
 
+      {dispute && <DisputeCard file={dispute.file} v={dispute.v} />}
+
       <footer className="muted small">
         Signet · proof of authorization and clearing for AI agent payments ·{" "}
         <a href="https://github.com/arome3/signet" target="_blank" rel="noreferrer">
@@ -156,6 +208,83 @@ function App() {
         </a>
       </footer>
     </main>
+  );
+}
+
+function DisputeCard({ file, v }: { file: DisputeFile; v: DisputeVerification }) {
+  const f = v.findings;
+  const order = file.offer?.order;
+  const pending = v.checks.filter((c) => !c.ok && notHere(c.detail));
+  const tx = (h?: string) =>
+    h ? (
+      <a href={NETWORK.explorer(h)} target="_blank" rel="noreferrer">
+        {short(h, 12)}
+      </a>
+    ) : (
+      "–"
+    );
+  return (
+    <section className={`card ${v.ok ? "good" : "bad"}`} aria-live="polite">
+      <div className="verdict">
+        <span className="badge">{v.ok ? "Every check passed" : `${v.checks.filter((c) => !c.ok).length} of ${v.checks.length} checks not passed`}</span>
+        {order && <strong>{formatAmount(order.total, 6, order.asset)}</strong>}
+        <span className="muted">
+          dispute file for order {file.orderId}, exported by the {file.exporter?.side}
+        </span>
+      </div>
+
+      <h2>What the checked records say</h2>
+      <dl>
+        <dt>Authorised</dt>
+        <dd>{AUTHORISED[f.authorised]}</dd>
+        <dt>Paid</dt>
+        <dd>{f.paid ? <>{formatAmount(f.paid.amount, 6, f.paid.asset)} in {tx(f.paid.txHash)}</> : "Not shown on chain"}</dd>
+        <dt>Delivered</dt>
+        <dd>
+          {DELIVERY[f.delivery]}
+          {f.failed.length > 0 && <span className="muted"> · {f.failed.join(", ")}{f.shortfallValue && order ? ` (${formatAmount(f.shortfallValue, 6, order.asset)})` : ""}</span>}
+        </dd>
+        <dt>Outcome</dt>
+        <dd>
+          {f.outcome === "none" ? "No complaint" : f.outcome === "disputed" ? "Complaint open" : f.outcome === "rejected" ? "Complaint rejected" : "Refunded"}
+          {f.refund && order && <> · {formatAmount(f.refund.amount, 6, order.asset)} by the {f.refund.by} in {tx(f.refund.tx)}</>}
+          {f.finality && <span className="muted"> · {f.finality}</span>}
+        </dd>
+        <dt>Agent</dt>
+        <dd>
+          <code>{short(file.parties?.agent, 12)}</code> <span className="muted">owner {short(file.parties?.owner, 8)}</span>
+        </dd>
+        <dt>Merchant</dt>
+        <dd>
+          <code>{short(file.parties?.merchant, 12)}</code>
+        </dd>
+      </dl>
+
+      <h2>Checks</h2>
+      <ul className="checks">
+        {v.checks.map((c) => {
+          const here = !c.ok && notHere(c.detail);
+          return (
+            <li key={c.check} className={c.ok ? "ok" : here ? "warn" : "fail"}>
+              <span className="mark" aria-hidden>
+                {c.ok ? "✓" : here ? "?" : "✕"}
+              </span>
+              <span className="grow">
+                {DISPUTE_CHECK_LABELS[c.check] ?? c.check}
+                {c.detail && <code className="detail">{c.detail}</code>}
+              </span>
+              <span className={`pill${c.ok ? "" : here ? " warn" : " bad"}`}>{c.ok ? "passed" : here ? "not checkable here" : "failed"}</span>
+            </li>
+          );
+        })}
+      </ul>
+      {pending.length > 0 && (
+        <p className="note">
+          {[...new Set(pending.map((c) => NOT_HERE[notHere(c.detail)!]))].join(" ")} These count as not passed: a check that cannot run never passes.
+        </p>
+      )}
+      <p className="muted small">The findings above hold only as far as the checks pass. A check that cannot run counts as failed, never as passed.</p>
+    </section>
   );
 }
 

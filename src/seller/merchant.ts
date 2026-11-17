@@ -273,7 +273,7 @@ export function createMerchantApp(cfg: SellerConfig) {
     const merchantProof: BadgeProof = await proveBadge(cfg.badge, cfg.prover, newChallenge(buyerBadge, orderHash, { session, nonce: buyerNonce, ttlSeconds: 300 }));
     const requirements = await cfg.rail.requirements({ payTo: cfg.payTo, asset: cfg.asset, amount: total, memo: orderMemo(orderHash) });
     const ageRequest = ageOver && cfg.proofs ? await cfg.proofs.requester.create(ageSpec(ageOver, orderHash, cfg.proofs.ageIssuers)) : undefined;
-    pending.set(order.id, { state: "quoted", order, orderHash, session, challenge, requirements, buyerBadge, ageOver, ageRequest });
+    pending.set(order.id, { state: "quoted", order, orderHash, session, challenge, requirements, buyerBadge, ageOver, ageRequest, merchantProof });
     store.save();
 
     const offer: SignetOffer = {
@@ -306,12 +306,12 @@ export function createMerchantApp(cfg: SellerConfig) {
 
   // ---- Clearing --------------------------------------------------------------------------------
   const clearing = new Map<string, { rec: ClearingRecord; order: Order; owner: string; buyer: string; payer: string; paid: bigint; asset: string }>();
-  const setState = (c: { rec: ClearingRecord }, state: ClearingState, ref?: string, extra: Record<string, unknown> = {}) => {
+  const setState = (c: { rec: ClearingRecord }, state: ClearingState, ref?: string, extra: Record<string, unknown> = {}, privateRecord?: unknown) => {
     const at = new Date();
     c.rec.state = state;
     c.rec.history.push({ state, at: at.toISOString(), ...(ref ? { ref } : {}) });
     c.rec.provisionalUntil = new Date(at.getTime() + (c.rec.promise?.appealSeconds ?? 0) * 1000).toISOString();
-    cfg.ledger.append({ type: "clearing", actor: cfg.badge, orderId: c.rec.orderId, data: { state, ...(ref ? { ref } : {}), ...extra, provisionalUntil: c.rec.provisionalUntil } });
+    cfg.ledger.append({ type: "clearing", actor: cfg.badge, orderId: c.rec.orderId, data: { state, ...(ref ? { ref } : {}), ...extra, provisionalUntil: c.rec.provisionalUntil }, privateRecord });
     // Refunds and rulings are what a track record is for: witness the log as soon as they happen.
     if (state !== "captured") void publishLog();
   };
@@ -351,7 +351,7 @@ export function createMerchantApp(cfg: SellerConfig) {
     issues.push(...ok.issues.map((i) => `complaint_${i}`));
     if (issues.length) return reject(res, 403, issues, c.rec.orderId, c.buyer);
     c.rec.complaint = complaint;
-    setState(c, "disputed", complaintHash(complaint));
+    setState(c, "disputed", complaintHash(complaint), {}, { complaint, approval });
     const own = deliveryShortfall(c.order, c.rec.delivery!.note);
     const claimed = BigInt(complaint.refund);
     if (claimed <= own.refund && complaint.failed.every((f) => own.failed.includes(f))) {
@@ -619,6 +619,8 @@ export function createMerchantApp(cfg: SellerConfig) {
         consent: consent ? { method: consent.method, textHash: consent.textHash, requestAnchorTx: consent.requestAnchorTx, auditAnchorTx: approvalAuditTx ?? consent.auditAnchorTx } : undefined,
         age: ageCheck,
       },
+      // Kept privately for a dispute file: what the agent presented and what the merchant signed.
+      privateRecord: { mandate: mandateHeader?.mandate, delegation: mandateHeader?.delegation?.chain, approval: consent, merchantProof: p.merchantProof, session: p.session },
     });
 
     const s = await cfg.rail.settle(payment, p.requirements);

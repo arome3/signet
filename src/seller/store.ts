@@ -2,7 +2,7 @@ import type { PaymentRequirements } from "@x402/core/types";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { randomHex } from "../core/canonical.js";
-import type { Challenge } from "../core/challenge.js";
+import type { BadgeProof, Challenge } from "../core/challenge.js";
 import { utcDay } from "../core/mandate.js";
 import type { Order, Receipt } from "../core/protocol.js";
 
@@ -23,6 +23,8 @@ export interface Pending {
   buyerBadge: string;
   ageOver?: number;
   ageRequest?: unknown;
+  /** The merchant's signature over this order for this buyer (its offer), kept for dispute files. */
+  merchantProof?: BadgeProof;
   paid?: Receipt;
 }
 

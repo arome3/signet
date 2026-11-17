@@ -59,3 +59,28 @@ the industry's term for the same questions at payment time. How Signet answers e
 | Can authority be withdrawn? | One revocation of the CIS-4 credential (Stop), effective at every merchant from the next block, for the agent and every sub-agent below it | Merchants, on every payment |
 | What did it do, and can that be proven later? | Hash-chained ledgers on both sides, witnessed C2SP checkpoints anchored on chain, signed receipts with inclusion proofs, evidence packs and dispute files | Anyone: the public verifier |
 | Did a human decide? | Approvals outside the mandate are zero-knowledge proofs from the owner's (or directors') own wallet, bound to the exact text and order | Merchants, against the chain |
+
+## Dispute file
+
+Card networks have no dispute rule for agent payments yet, and liability lands on the merchant, who is told
+to keep evidence of the owner's delegation. Signet's dispute file (`src/core/dispute.ts`) is that evidence in
+one portable JSON document per order, signed (purpose `signet-dispute`, over its canonical hash) by the badge
+account of whoever exports it: the agent (owner page, "Dispute file" on each order) or the merchant.
+
+| Question | What the file carries | How `verifyDisputeFile` checks it |
+|---|---|---|
+| Was it authorised? | Owner-signed mandate, delegation chain (sub-agents), owner approval (signature or wallet proof) | Mandate signed by the badge's owner and its hash = the badge's `signet.mandate`; chain links narrow only; order inside the mandate at payment time; approval bound to this order hash, merchant and amount |
+| What was promised? | The order (its hash commits to the delivery promise) and the merchant's signature over that hash, plus the x402 signed offer when there is one | Order hashes to the offered hash, total = lines; merchant badge account signed it for this agent |
+| Was it paid? | Signed receipt, Merkle path, anchor tx, payment tx with memo `signet:<orderHash>` | The receipt checks (`verifyReceipt`): signature, log entry, inclusion, anchor and payment on chain, payer = agent |
+| Was it delivered? | Signed delivery note; complaint with the owner's approval; refund or ruling | Note signed by the merchant for this order; complaint approval bound to the complaint hash; resolution signed by the merchant or an arbiter the reader trusts; refund on chain to the payer with memo `signet-refund:<orderHash>` |
+| Is the record whole? | The exporter's ledger entries for the order (public parts), with inclusion proofs; the evidence pack | Entry hashes, the same payment/receipt/approval as the file, every entry anchored by the exporter |
+
+The result is a checklist of `{ check, ok, detail }` plus findings (authorised, paid, delivered in full or
+short, refunded). Fail closed: a check that cannot run is not ok. Every check runs in a browser over gRPC-web
+(the public verifier accepts a dispute file beside a receipt) except two: an approval given in the owner's
+wallet needs a presentation checker (Node), and a ruling counts only for an arbiter the reader names.
+
+Limits: daily, velocity and split limits depend on other payments, so the file shows the decision recorded at
+the time rather than recomputing it; a mandate later replaced on the badge fails the published-hash check.
+The file holds no private records or nonces and no personal data; the order lines are included because they
+are the terms in dispute. Age proofs are left out.

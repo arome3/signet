@@ -300,7 +300,7 @@ export class SignetBuyer {
     }
     const r = await this.f(new URL(`/orders/${orderId}/complaint`, o.merchantUrl), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ complaint, approval: answer }) });
     const after = (await r.json()) as ClearingRecord & { reasons?: string[] };
-    ledger.append({ type: "clearing", actor: badge, orderId, data: { state: after.state ?? "complaint_refused", refundTx: after.resolution?.resolution.refundTx, reasons: after.reasons } });
+    ledger.append({ type: "clearing", actor: badge, orderId, data: { state: after.state ?? "complaint_refused", refundTx: after.resolution?.resolution.refundTx, reasons: after.reasons }, privateRecord: { complaint, approval: answer } });
     if (!r.ok) return { status: "complaint_refused", failed, reasons: after.reasons };
     return { status: after.state === "refunded" ? "refunded" : "disputed", failed, refund: refund.toString(), record: after };
   }
@@ -449,6 +449,8 @@ export class SignetBuyer {
         ...(track ? { trackRecord: track.record ? { ordersPaid: track.record.ordersPaid, complaints: track.record.complaints, refundedByMerchant: track.record.refundedByMerchant, disputes: track.record.disputes, arbiterForBuyer: track.record.arbiterForBuyer, arbiterForMerchant: track.record.arbiterForMerchant, pinned: Boolean(track.record.pinnedTo), witnessed: track.record.pinnedTo?.witnessed === true, since: track.record.since, issues: track.issues } : { issues: track.issues } } : {}),
         business,
       },
+      // Kept privately for a dispute file: the merchant's signature over this order (its offer).
+      privateRecord: { merchantProof: offer.merchantProof, session: offer.session, x402Offer: signedOffers?.info?.offers?.[0] },
     });
 
     // 3. Mandate, against settled spend plus everything held by purchases in progress; reserve.
@@ -505,7 +507,8 @@ export class SignetBuyer {
         ledger.append({ type: "consent_result", actor: badge, orderId, data: { approved: false, method: "timeout" } });
         return { status: "denied", stage: "consent", reasons: ["approval_timeout", ...reasons], evaluation };
       }
-      ledger.append({ type: "consent_result", actor: badge, orderId, data: { approved: answer.approved, method: answer.method, textHash: answer.textHash, requestAnchorTx: answer.requestAnchorTx, auditAnchorTx: answer.auditAnchorTx } });
+      // The approval itself (owner signature or wallet proof) is kept privately, for a dispute file.
+      ledger.append({ type: "consent_result", actor: badge, orderId, data: { approved: answer.approved, method: answer.method, textHash: answer.textHash, requestAnchorTx: answer.requestAnchorTx, auditAnchorTx: answer.auditAnchorTx }, privateRecord: answer.approved ? answer : undefined });
       if (!answer.approved) return { status: "denied", stage: "consent", reasons: ["owner_declined", ...reasons], evaluation };
       return answer;
     };

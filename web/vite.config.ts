@@ -12,6 +12,7 @@ export default defineConfig({
     alias: {
       "node:crypto": here("./src/shims/node-crypto.ts"),
       "node:fs": here("./src/shims/node-fs.ts"),
+      "node:readline/promises": here("./src/shims/node-readline.ts"),
     },
   },
   define: { global: "globalThis" },

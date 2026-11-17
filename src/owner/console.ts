@@ -2,6 +2,7 @@ import express from "express";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { randomHex } from "../core/canonical.js";
+import { buildDisputeFile, type DisputeFile } from "../core/dispute.js";
 import { buildEvidencePack, evidenceMarkdown } from "../core/evidence.js";
 import type { AuditLedger } from "../core/ledger.js";
 import type { SignedMandate } from "../core/mandate.js";
@@ -32,6 +33,8 @@ export interface OwnerBackend {
   /** Things the owner can ask the agent to do from the page; each run returns a one-line outcome. */
   tasks?: { id: string; label: string; detail?: string }[];
   runTask?(id: string): Promise<string>;
+  /** The order's signed dispute file (with the merchant's receipt proof and clearing record). Default: unsigned, from the ledger alone. */
+  disputeFile?(orderId: string): Promise<DisputeFile>;
 }
 
 /** Something waiting for the owner: a proof in their own wallet, or (offline) a plain confirmation. */
@@ -143,6 +146,18 @@ export class OwnerConsole implements PresentationWallet {
       if (!ledger.all.some((e) => e.orderId === req.params.orderId)) return res.status(404).type("text/plain").send("No such order.");
       const md = evidenceMarkdown(buildEvidencePack(ledger, req.params.orderId, { mandate: this.b.mandate }), this.b.decimals);
       res.type("html").send(evidenceHtml(req.params.orderId, md));
+    });
+    app.get("/dispute/:orderId", async (req, res) => {
+      const id = req.params.orderId;
+      const ledger = this.b.ledger();
+      if (!ledger.all.some((e) => e.orderId === id)) return res.status(404).type("text/plain").send("No such order.");
+      try {
+        const file = this.b.disputeFile ? await this.b.disputeFile(id) : await buildDisputeFile(ledger, id, { side: "agent", badge: this.b.mandate.mandate.agent, mandate: this.b.mandate });
+        res.setHeader("Content-Disposition", `attachment; filename="signet-dispute-${id.replace(/[^A-Za-z0-9_-]/g, "")}.json"`);
+        res.type("application/json").send(JSON.stringify(file, null, 2));
+      } catch (e) {
+        res.status(502).type("text/plain").send(String((e as Error).message ?? e).slice(0, 200));
+      }
     });
     return app;
   }
@@ -451,7 +466,7 @@ function render() {
     if (o.reasons.length && (o.status === "refused" || o.status === "declined")) facts.push("Refused: " + o.reasons.map(say).join(", ") + ".");
     if (o.paymentTx) facts.push(link(o.paymentTx, "Payment"));
     if (o.refund) facts.push((o.refund.failed?.length ? "Short delivery: " + o.refund.failed.map((f) => { const [k, sku, n] = f.split(":"); return k === "missing" ? esc(n + " × " + sku + " missing") : esc(f); }).join(", ") + ". " : "") + (o.refund.tx ? amt(o.refund.amount) + " refunded · " + link(o.refund.tx, "Refund") : "Refund of " + amt(o.refund.amount) + " requested."));
-    facts.push('<a href="/evidence/' + encodeURIComponent(o.orderId) + '" target="_blank" rel="noopener">Evidence pack</a> <span class="caption">EU AI Act Art. 12, 14, 26</span>');
+    facts.push('<a href="/evidence/' + encodeURIComponent(o.orderId) + '" target="_blank" rel="noopener">Evidence pack</a> <span class="caption">EU AI Act Art. 12, 14, 26</span> · <a href="/dispute/' + encodeURIComponent(o.orderId) + '" download>Dispute file</a> <span class="caption">signed JSON, for an issuer or arbiter</span>');
     return [o.at, '<div class="card"><div class="top"><div><h2>' + esc(name) + ' <span class="amount">' + amt(o.total) + '</span></h2><div class="caption">' + esc(new Date(o.at).toLocaleString()) + (o.categories.length ? " · " + esc(o.categories.join(", ")) : "") + '</div></div>' + (STATUS[o.status] || STATUS.waiting)() + '</div>' + (trust ? '<div class="trust">' + trust + '</div>' : "") + '<div class="facts">' + facts.map((f) => "<span>" + f + "</span>").join("") + '</div></div>'];
   });
   const all = standalone.concat(orders).filter((x) => filter === "all" || isToday(x[0])).sort((a, b) => (a[0] < b[0] ? 1 : -1)).map((x) => x[1]);
