@@ -15,6 +15,7 @@ How each piece of Signet maps onto the standards around it, and what Signet adds
 | **C2SP** signed-note, tlog-checkpoint, tlog-cosignature, tlog-witness | Checkpoints of both ledgers, a witness that cosigns only consistent trees, buyers that refuse split views | `src/core/tlog.ts`, `src/core/witness.ts` |
 | **RFC 9162** | Merkle tree hash, inclusion and consistency proofs | `src/core/tlog.ts` |
 | **Concordium CIS-8004** | Badges for agent and merchant; owner owns the agent's badge; `agentWallet`; `revoke` as the permanent Stop | `src/concordium/registry*.ts`, `scripts/testnet.ts` |
+| **Concordium CIS-8** (External Key Registry) and **ERC-8004** | External (EVM) agents: the owner binds the agent's secp256k1 key to their account; the mandate names the key; merchants read the binding from chain and require the key's personal_sign on every order | `src/core/external-agent.ts`, `src/concordium/cis8.ts`, `scripts/external-agent.ts` |
 | **Concordium CIS-4** (Web3 ID) | The mandate as a revocable credential in the owner's registry (template module); status read before every settlement | `src/core/credential.ts`, `scripts/credential.ts` |
 | **Concordium Verify & Access** | Owner approvals and order-bound age proofs from the Browser Wallet; company proof (Global FinReg) | `src/core/proofs.ts`, `src/concordium/proofs.ts` |
 | **EU AI Act** Art. 12, 14, 26 | Evidence pack per order (voluntary) | `src/core/evidence.ts` |
@@ -84,3 +85,64 @@ Limits: daily, velocity and split limits depend on other payments, so the file s
 the time rather than recomputing it; a mandate later replaced on the badge fails the published-hash check.
 The file holds no private records or nonces and no personal data; the order lines are included because they
 are the terms in dispute. Age proofs are left out.
+
+## External agents: ERC-8004, CIS-8 and Signet
+
+Most agents in Concordium's registry are external: they run on Ethereum, Base, Solana or Fetch.ai and are
+linked through **CIS-8**, the External Key Registry (testnet `<12801,0>`, mainnet `<10081,0>`; standard in
+`Concordium/concordium-update-proposals`, `source/CIS/cis-8.rst`). Signet lets such an agent pay under its
+owner's mandate without moving its identity to Concordium.
+
+**What CIS-8 requires** (from the standard and the deployed module's embedded schema, read over gRPC):
+
+- A registration binds an `ExternalKeyId` = (`namespace`, a CAIP-2 chain id such as `eip155:84532`;
+  `key_type`, `secp256k1-compressed` (33 bytes) or `secp256k1-uncompressed` (65); `public_key` bytes) to the
+  Concordium account that sends `registerExternalKey`. It binds a public key, not an address, so a lookup
+  needs the key. Every EVM registration on testnet so far uses the compressed form.
+- Proof of key possession: the external key signs the canonical message
+  `"CIS-8/v1/canonical" | account (32) | contract index, subindex (u64 LE) | genesis hash (32) |
+  namespace | ExternalKeyId | proof_scheme`. For EVM keys the scheme is `ethereum-personal-sign`: EIP-191
+  over those bytes, 65-byte `r || s || v`, checked by key recovery. The account and genesis hash in the
+  message stop the proof being replayed for another account or network; the transaction's own nonce stops
+  replays on the same chain.
+- `ownerOfKey(ExternalKeyId)` returns the active registration (owner, key, proof scheme, metadata, status,
+  last update) or nothing. `revoke` and `updateMetadata` are for the current owner only. A new
+  `registerExternalKey` by another account with a valid proof displaces the old owner (whoever holds the
+  key can move it). Rejections use the standard codes (-7100 `InvalidProof` ... -7108).
+- Concordium's hosted Agent Registry MCP has the same builders (`build_cis8_canonical_bytes`,
+  `build_cis8_register`, `owner_of_key`); Signet's encodings are byte-identical to them (checked by
+  `plan-register` and a test vector).
+
+**ERC-8004** (Trustless Agents, draft ERC) is the Ethereum side: an ERC-721 Identity Registry whose
+`agentURI` points to a registration file (`services`, `x402Support`, `registrations` with
+`agentRegistry` = `eip155:<chainId>:<registry>`), an `agentWallet` set with an EIP-712 or ERC-1271
+signature, and Reputation and Validation registries. CIS-8004 is its Concordium counterpart. An ERC-8004
+agent keeps its identity and adds a CIS-8 binding: its key answers to a Concordium account whose holder
+was identified by an identity provider.
+
+**How Signet uses it** (`src/core/external-agent.ts`):
+
+1. The owner runs `npm run external-agent -- plan-register`: the agent's EVM key signs CIS-8's canonical
+   message for the owner's account, and the script dry-runs `registerExternalKey` as the owner and prints
+   the transaction the owner signs. Metadata `signet.payer` names the Concordium account the agent pays
+   from; `signet.mandate` carries the mandate hash for an agent without a badge (the owner can add it later
+   with `updateMetadata`). Nothing is sent.
+2. The owner's mandate names the key (`mandate.external`: CIS-8 contract, namespace, key type, public key).
+   An agent without a badge uses its CAIP-10 address (`eip155:84532:0x...`) as its Signet id; an agent with
+   a CIS-8004 badge keeps it and needs both proofs.
+3. On every payment the merchant (`SellerConfig.external`, `SIGNET_EXTERNAL_AGENTS=1` live) reads the
+   binding from chain: Active, owned by the mandate's owner, made with `ethereum-personal-sign`; and checks
+   the agent's personal_sign over Signet's canonical JSON of the order (agent, merchant, session, nonce,
+   order hash). Missing reader, unknown key, revoked or re-bound key, or a bad signature: refused.
+   Revoking the binding is a Stop that works at every merchant at once.
+
+Order signatures use EIP-191 rather than a raw signature on Signet's hash: it is the scheme CIS-8 uses for
+the same key, every EVM wallet and agent framework exposes it, its prefix keeps it from being a valid
+Ethereum transaction signature, and the signed text names the merchant and the order. Payment still moves
+on Concordium (x402) from the agent's small Concordium account; the EVM key is identity and authorization.
+
+Crypto: Node's OpenSSL cannot sign or verify Keccak digests or recover keys, and the repo has no secp256k1
+library, so `src/core/secp256k1.ts` implements the curve (RFC 6979, low s, recovery) with Keccak-256 from
+`@noble/hashes`; it is cross-checked against OpenSSL in the tests and accepted by the deployed CIS-8
+contract in a dry-run. Signing is not constant-time: replace it with `@noble/curves` before an agent signs
+where it can be timed.

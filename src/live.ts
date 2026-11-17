@@ -22,6 +22,7 @@ import { TransactionExpiry, TransactionHash } from "@concordium/web-sdk";
 import { Transaction } from "@concordium/web-sdk/transactions";
 import { ConcordiumRegistry } from "./concordium/registry.js";
 import { ConcordiumCredentialReader } from "./concordium/credential.js";
+import { GrpcExternalKeyReader } from "./concordium/cis8.js";
 import { generateHolderKey, type HolderKey } from "./core/credential.js";
 import { LogPublisher } from "./core/witness.js";
 import { exportAp2 } from "./core/ap2.js";
@@ -134,6 +135,8 @@ export function liveMerchant(catalog: CatalogItem[], opts: { ledgerFile?: string
     companyProof,
     // Kill switch: credentials named by a mandate are read from chain before every settlement.
     credentials: { reader: new ConcordiumCredentialReader(grpc), require: process.env.SIGNET_REQUIRE_CREDENTIAL === "1" },
+    // External (EVM) agents: their key's CIS-8 binding to the mandate owner is read from chain on every payment.
+    external: process.env.SIGNET_EXTERNAL_AGENTS === "1" ? { reader: new GrpcExternalKeyReader(grpc, cfg.externalKeyRegistry, cfg.caip2) } : undefined,
     // Shared budget counter: for mandates with spendFrom, the agent's spending is computed from chain.
     spend: new ConcordiumSpendReader(cfg, grpc),
     // Witnessed log: C2SP checkpoints of this ledger, cosigned by WITNESS_URL, hash anchored by the merchant.

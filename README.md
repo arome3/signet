@@ -59,7 +59,7 @@ balance (or lock) forbids. Then clearing settles what happens if the order still
 
 ```bash
 npm install
-npm test               # 263 tests, including property (fast-check) and chaos tests
+npm test               # 321 tests, including property (fast-check) and chaos tests
 npm run demo           # 9 scenarios on a local mock of Concordium
 npm run demo:attacks   # "try to break it": 9 published attacks, a compromised agent, all refused
 npm run app            # the app at http://127.0.0.1:4040: give Kit tasks, approve on the page, Stop, evidence

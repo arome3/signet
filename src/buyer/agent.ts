@@ -22,6 +22,7 @@ import { complaintHash, deliveryShortfall, type ClearingRecord, type Complaint }
 import { parseCheckpointBody, parseNote } from "../core/tlog.js";
 import { checkMandateCredential, holderPublicKey, proveHolder, type CredentialRegistryReader } from "../core/credential.js";
 import { checkAgeRequest, checkCompanyProof, type CompanyProof, type CompanyVerdict } from "../core/proofs.js";
+import { checkExternalBinding, externalPublicKey, externalVerdict, isExternalAgentId, keyOf, signExternal, type ExternalKeyReader } from "../core/external-agent.js";
 import type {
   AccountProver,
   AccountVerifier,
@@ -69,6 +70,12 @@ export interface BuyerConfig {
    * revoked agent stops itself), `holderPrivateKey` signs each order (hex Ed25519 seed from keys/).
    */
   credential?: { reader?: CredentialRegistryReader; holderPrivateKey?: string };
+  /**
+   * External agent (mandate with `external`): `privateKey` is the agent's EVM key (hex, from keys/), which
+   * signs each order; `reader` reads its CIS-8 binding, so a revoked or re-bound key stops the agent before
+   * it shops. An agent without a badge (CAIP-10 `badge`) resolves its owner and mandate hash through it.
+   */
+  external?: { privateKey?: string; reader?: ExternalKeyReader };
   /**
    * This agent is a sub-agent: `mandate` is the OWNER's root mandate (for another agent) and `chain` the
    * signed delegation links down to this agent. It shops within the narrowed limits, signs with its own
@@ -349,8 +356,18 @@ export class SignetBuyer {
     // A sub-agent checks the owner's mandate against the ROOT agent's badge, then its own delegation chain.
     const root = this.cfg.mandate.mandate;
     const rootBadge = this.cfg.delegation ? root.agent : badge;
-    const own = await this.cfg.registry.check(rootBadge);
+    const ext = root.external;
+    const own = isExternalAgentId(rootBadge) ? await externalVerdict(rootBadge, ext && keyOf(ext), this.cfg.external?.reader) : await this.cfg.registry.check(rootBadge);
     const mandateIssues = (await checkSignedMandate(this.cfg.mandate, { agent: rootBadge, owner: own.owner, publishedHash: own.mandateHash }, this.cfg.verifier)).issues;
+    if (isExternalAgentId(rootBadge) && !own.verified) mandateIssues.push(...own.issues);
+    // External agent: our EVM key must be the one the mandate names, still bound to the owner in CIS-8.
+    if (mandateIssues.length === 0 && (ext || isExternalAgentId(rootBadge))) {
+      if (this.cfg.delegation) mandateIssues.push("external_delegation_unsupported");
+      mandateIssues.push(...(await checkExternalBinding(ext, root.owner, this.cfg.external?.reader)).issues);
+      const key = this.cfg.external?.privateKey;
+      if (!key) mandateIssues.push("external_private_key_missing");
+      else if (ext && externalPublicKey(key, ext.keyType) !== ext.publicKey) mandateIssues.push("external_key_mismatch");
+    }
     let chain: ChainCheck | undefined;
     if (mandateIssues.length === 0 && this.cfg.delegation) {
       chain = await checkDelegationChain(root, this.cfg.delegation.chain, { payer: badge, badges: (b) => this.cfg.registry.check(b), verifier: this.cfg.verifier });
@@ -372,7 +389,7 @@ export class SignetBuyer {
     // 1. Ask for an offer.
     const res = await this.f(new URL("/orders", merchantUrl), {
       method: "POST",
-      headers: { "content-type": "application/json", [H.nonce]: nonce, [H.agent]: badge },
+      headers: { "content-type": "application/json", [H.nonce]: nonce, [H.agent]: badge, ...(ext ? { [H.externalKey]: encodeHeader(keyOf(ext)) } : {}) },
       body: JSON.stringify({ items }),
     });
     if (res.status !== 402) return { status: "denied", stage: "seller", reasons: [`unexpected_status_${res.status}:${await res.text()}`] };
@@ -553,7 +570,10 @@ export class SignetBuyer {
         const holder = this.mandate.credential && holderKey ? proveHolder(holderKey, { audience: offer.merchant.badge, orderHash: offer.orderHash, session: offer.session, nonce: offer.challenge.nonce }) : undefined;
         const spendProof = this.mandate.spendFrom ? await this.spendProof(this.mandate.spendFrom) : undefined;
         const delegation = this.cfg.delegation ? { chain: this.cfg.delegation.chain, spendProofs: await this.cfg.delegation.ancestorSpendProofs() } : undefined;
-        const mandateHeader: MandateHeader = { mandate: this.cfg.mandate, spend, ...(holder ? { holder } : {}), ...(spendProof ? { spendProof } : {}), ...(delegation ? { delegation } : {}) };
+        const ext = this.mandate.external;
+        const evmKey = this.cfg.external?.privateKey;
+        const external = ext && evmKey ? signExternal(evmKey, keyOf(ext), { agent: this.cfg.mandate.mandate.agent, audience: offer.merchant.badge, orderHash: offer.orderHash, session: offer.session, nonce: offer.challenge.nonce }) : undefined;
+        const mandateHeader: MandateHeader = { mandate: this.cfg.mandate, spend, ...(holder ? { holder } : {}), ...(spendProof ? { spendProof } : {}), ...(delegation ? { delegation } : {}), ...(external ? { external } : {}) };
         const payUrl = new URL(`/orders/${orderId}/pay`, merchantUrl);
         const paymentHeader = encodePaymentSignatureHeader(payment);
         // RFC 9421 / Web Bot Auth: sign the request (covering the x402 payment) with the credential's holder key.

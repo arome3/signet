@@ -18,6 +18,8 @@ export interface LiveConfig {
    * so badges from other instances are refused ("verifiers choose which registries they trust").
    */
   registryContract: { index: bigint; subindex: bigint };
+  /** The CIS-8 External Key Registry trusted for external (EVM) agents, "index,subindex". */
+  externalKeyRegistry: string;
   /** PLT used for payments (testnet: request one via the PLT issuance form, or use USDR if you hold it). */
   asset: string;
   /** Identity-provider indices treated as agent / business issuers. Empty = auto-detect by IdP name. */
@@ -35,6 +37,8 @@ export function loadConfig(env = process.env): LiveConfig {
     grpcPort: Number(env.CCD_GRPC_PORT ?? 20000),
     registryMcpUrl: env.AGENT_REGISTRY_MCP_URL ?? "https://agent-registry-mcp.concordium.com/mcp",
     registryContract: parseContract(env.AGENT_REGISTRY_CONTRACT ?? (network === "mainnet" ? "10082,0" : "12802,0")),
+    // CIS-8 deployments per Concordium's hosted Agent Registry MCP (contract_info, 17 Nov 2026).
+    externalKeyRegistry: contractRef(env.EXTERNAL_KEY_REGISTRY_CONTRACT ?? (network === "mainnet" ? "10081,0" : "12801,0")),
     asset: env.SIGNET_ASSET ?? "USDR",
     agentIdps: list(env.AGENT_IDP_INDICES),
     businessIdps: list(env.BUSINESS_IDP_INDICES),
@@ -45,6 +49,12 @@ function parseContract(v: string): { index: bigint; subindex: bigint } {
   const m = /^\s*(\d+)\s*,\s*(\d+)\s*$/.exec(v);
   if (!m) throw new Error(`AGENT_REGISTRY_CONTRACT must look like "12802,0", got "${v}"`);
   return { index: BigInt(m[1]), subindex: BigInt(m[2]) };
+}
+
+/** Normalised "index,subindex" (validated). */
+function contractRef(v: string): string {
+  const c = parseContract(v);
+  return `${c.index},${c.subindex}`;
 }
 
 export function grpcClient(cfg: LiveConfig): ConcordiumGRPCNodeClient {

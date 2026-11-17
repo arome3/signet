@@ -23,7 +23,8 @@ import type { AnchorSink } from "../core/anchor.js";
 import { H, type DigitalDelivery, type MandateHeader, type Order, type OrderLine, type Receipt, type SignetOffer } from "../core/protocol.js";
 import { buildReceiptProof, signReceipt } from "../core/receipt.js";
 import { MerchantStore } from "./store.js";
-import type { AccountProver, AccountVerifier, AgentRegistry, AttributeProof, AttributeVerifier, ConsentResult, PaymentRail, PresentationChecker, ProofRequester } from "../core/types.js";
+import type { AccountProver, AccountVerifier, AgentRegistry, AttributeProof, AttributeVerifier, BadgeVerdict, ConsentResult, PaymentRail, PresentationChecker, ProofRequester } from "../core/types.js";
+import { checkExternalAuthority, externalAgentId, externalVerdict, isExternalAgentId, keyOf, type ExternalKey, type ExternalKeyReader } from "../core/external-agent.js";
 
 export interface CatalogItem {
   sku: string;
@@ -82,6 +83,12 @@ export interface SellerConfig {
    * without one.
    */
   credentials?: { reader: CredentialRegistryReader; require?: boolean; modules?: string[] };
+  /**
+   * External agents (core/external-agent.ts): accept agents identified by an EVM key bound to their owner in
+   * this CIS-8 External Key Registry. Without it, CAIP-10 agent ids are refused, and so is any mandate that
+   * names an external key (the binding cannot be checked: fail closed).
+   */
+  external?: { reader: ExternalKeyReader };
   /**
    * Witnessed transparency log: after each settlement the merchant signs a C2SP checkpoint of its ledger,
    * has the witness cosign it (only if it extends the last one) and, with `anchor`, anchors its hash.
@@ -159,6 +166,13 @@ export function createMerchantApp(cfg: SellerConfig) {
   const app = express();
   app.use(express.json());
 
+  /** Badge agents resolve through the CIS-8004 registry; external agents (CAIP-10 ids) through CIS-8, if accepted. */
+  const buyerVerdict = async (id: string, key: ExternalKey | undefined): Promise<BadgeVerdict> => {
+    if (!isExternalAgentId(id)) return cfg.registry.check(id);
+    if (cfg.external) return externalVerdict(id, key, cfg.external.reader);
+    return { badge: id, network: cfg.rail.network, found: false, active: false, cardHashMatches: false, verified: false, ownerKind: "unknown", issues: ["external_agents_not_accepted"] };
+  };
+
   const reject = (res: Response, status: number, reasons: string[], orderId?: string, actor = cfg.badge) => {
     cfg.ledger.append({ type: "payment_rejected", actor, orderId, data: { reasons, by: cfg.badge } });
     res.status(status).json({ error: "signet_rejected", reasons });
@@ -227,7 +241,7 @@ export function createMerchantApp(cfg: SellerConfig) {
     if (!buyerBadge || !buyerNonce) return reject(res, 401, ["missing_agent_badge_or_nonce"]);
 
     // Gate before quoting: unaccountable agents are never asked to pay.
-    const verdict = await cfg.registry.check(buyerBadge);
+    const verdict = await buyerVerdict(buyerBadge, decodeHeader<ExternalKey>(req.header(H.externalKey)));
     const issues = [...verdict.issues];
     if (!verdict.verified) issues.push("buyer_not_verified");
     if (policy.requireAgentAccount && verdict.ownerKind !== "agent") issues.push("buyer_not_agent_account");
@@ -425,7 +439,8 @@ export function createMerchantApp(cfg: SellerConfig) {
     store.markPaymentSeen(paymentId);
 
     // Who is paying, and can they prove it?
-    const verdict = await cfg.registry.check(proof.badge);
+    const mandateHeader = decodeHeader<MandateHeader>(req.header(H.mandate));
+    const verdict = await buyerVerdict(proof.badge, mandateHeader?.external?.key);
     const issues: string[] = [];
     if (proof.badge !== p.buyerBadge) issues.push("badge_changed_since_quote");
     if (!verdict.verified) issues.push("buyer_not_verified", ...verdict.issues);
@@ -433,7 +448,7 @@ export function createMerchantApp(cfg: SellerConfig) {
 
     // The owner's mandate, checked here as well: a compromised buyer runtime that skips its own
     // mandate check still cannot get paid outside the owner's limits.
-    const mandateHeader = decodeHeader<MandateHeader>(req.header(H.mandate));
+    let externalKeyChecked: string | undefined;
     let mandateCheck: { hash?: string; evaluation?: MandateEvaluation } = {};
     let mandateOwner: string | undefined;
     let approvalAuditTx: string | undefined;
@@ -452,6 +467,7 @@ export function createMerchantApp(cfg: SellerConfig) {
       const m = await checkSignedMandate(mandateHeader.mandate, { agent: root?.agent ?? "", owner: rootVerdict?.owner, publishedHash: rootVerdict?.mandateHash }, cfg.verifier);
       mandateOwner = m.mandate?.owner;
       issues.push(...m.issues);
+      if (root?.external || mandateHeader.external || isExternalAgentId(proof.badge)) issues.push("external_delegation_unsupported");
       if (m.mandate && m.issues.length === 0) {
         const chain = await checkDelegationChain(m.mandate, mandateHeader.delegation.chain, { payer: p.buyerBadge, badges: (b) => cfg.registry.check(b), verifier: cfg.verifier });
         issues.push(...chain.issues);
@@ -496,6 +512,13 @@ export function createMerchantApp(cfg: SellerConfig) {
       const m = await checkSignedMandate(mandateHeader.mandate, { agent: p.buyerBadge, owner: verdict.owner, publishedHash: verdict.mandateHash }, cfg.verifier);
       mandateOwner = m.mandate?.owner;
       issues.push(...m.issues);
+      if (m.mandate && m.issues.length === 0 && (m.mandate.external || isExternalAgentId(p.buyerBadge))) {
+        // External agent: the EVM key the mandate names must be bound to the mandate's owner in CIS-8 (read
+        // from chain now: a revoked binding stops the agent) and must have signed this order.
+        const ext = await checkExternalAuthority(m.mandate, mandateHeader.external, { audience: cfg.badge, orderHash: p.orderHash, session: p.session, nonce: p.challenge.nonce }, cfg.external?.reader);
+        issues.push(...ext);
+        if (ext.length === 0 && m.mandate.external) externalKeyChecked = externalAgentId(keyOf(m.mandate.external));
+      }
       if (m.mandate && m.issues.length === 0 && (m.mandate.credential || cfg.credentials?.require)) {
         // Revocation is read from chain on every payment: the owner's Stop works without the agent.
         issues.push(...(await checkMandateCredential(m.mandate, cfg.credentials?.reader, { require: cfg.credentials?.require, modules: cfg.credentials?.modules })));
@@ -614,6 +637,7 @@ export function createMerchantApp(cfg: SellerConfig) {
         mandate: mandateCheck.hash,
         mandateDecision: mandateCheck.evaluation?.decision,
         mandateReasons: mandateCheck.evaluation?.reasons,
+        ...(externalKeyChecked ? { externalKey: externalKeyChecked } : {}),
         spentBefore: mandateCheck.evaluation?.spentToday,
         ap2: ap2Reference,
         consent: consent ? { method: consent.method, textHash: consent.textHash, requestAnchorTx: consent.requestAnchorTx, auditAnchorTx: approvalAuditTx ?? consent.auditAnchorTx } : undefined,

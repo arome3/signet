@@ -3,6 +3,7 @@ import type { InclusionProof, LedgerEntry } from "./ledger.js";
 import type { HolderProof } from "./credential.js";
 import type { SpendProof } from "./spendproof.js";
 import type { DelegationProof } from "./delegation.js";
+import type { ExternalProof } from "./external-agent.js";
 import type { OrderPromise } from "./clearing.js";
 import type { SignedMandate, SignedSpend } from "./mandate.js";
 import type { AccountSignature } from "./signing.js";
@@ -44,6 +45,8 @@ export const H = {
   content: "X-SIGNET-CONTENT",
   /** AP2 v0.2 closed payment mandate (SD-JWT + KB-SD-JWT) for payments within the owner's limits. */
   ap2: "X-AP2-MANDATE",
+  /** External agents without a badge: their CIS-8 key (ExternalKey JSON), sent with POST /orders. */
+  externalKey: "X-SIGNET-EXTERNAL-KEY",
 } as const;
 
 /** What a data or API agent hands over once paid, signed so the buyer can prove what it received. */
@@ -65,6 +68,8 @@ export interface MandateHeader {
   spendProof?: SpendProof;
   /** A sub-agent paying under the owner's mandate: the signed delegation chain and its ancestors' spend proofs. */
   delegation?: DelegationProof;
+  /** personal_sign of this order by the EVM key the mandate names (when the mandate has `external`). */
+  external?: ExternalProof;
 }
 
 export interface OrderLine {

@@ -13,7 +13,10 @@ import { exportAp2 } from "../src/core/ap2.js";
 import { SignetBuyer, type DeliveryOutcome, type PurchaseOutcome } from "../src/buyer/agent.js";
 import { buildDirectory, signListing } from "../src/core/directory.js";
 import { catalogListing, createMerchantApp, type CatalogItem } from "../src/seller/merchant.js";
-import { MOCK_IDP, MockWorld } from "../src/mock/world.js";
+import { MOCK_CIS8, MOCK_IDP, MockWorld } from "../src/mock/world.js";
+import { cis8Proof, externalAgentId, externalPublicKey, META_MANDATE, META_PAYER, type ExternalKey } from "../src/core/external-agent.js";
+import { randomPrivateKey } from "../src/core/secp256k1.js";
+import type { SignedMandate } from "../src/core/mandate.js";
 
 export const USDR = (n: number) => BigInt(Math.round(n * 1_000_000));
 
@@ -124,6 +127,13 @@ export async function buildMockScenario(
     ownerWallet?: (inner: PresentationWallet) => PresentationWallet;
     /** x402 offer-and-receipt: FreshMart signs offers and receipts; its DNS authorises the key; Kit requires it. */
     signedOffers?: boolean;
+    /**
+     * "Base", an agent that runs on Base with its own EVM key. Ada binds the key to her account in the CIS-8
+     * External Key Registry and names it in Base's mandate; Base signs each order with it. `badge`: Base also
+     * has a CIS-8004 badge (otherwise its Signet id is its CAIP-10 address). `merchantAccepts: false` runs
+     * FreshMart without external-agent support.
+     */
+    externalAgent?: { badge?: boolean; merchantAccepts?: boolean };
   } = {},
 ) {
   const world = new MockWorld();
@@ -189,6 +199,7 @@ export async function buildMockScenario(
       companyProof,
       ap2: opts.ap2 ? { require: true } : undefined,
       credentials: { reader: world.credentialReader() },
+      external: opts.externalAgent && opts.externalAgent.merchantAccepts !== false ? { reader: world.externalKeyReader() } : undefined,
       spend: world.spendReader(),
       offerKey,
       log: shopLog && witness ? { publisher: shopLog, witness: (b) => witness.addCheckpoint(b), anchor: world.anchorSink(shop.address) } : undefined,
@@ -354,6 +365,37 @@ export async function buildMockScenario(
     directory: directoryCfg,
   });
 
+  let base: { buyer: SignetBuyer; id: string; account: string; privateKey: string; key: ExternalKey; signedMandate: SignedMandate; ledger: AuditLedger } | undefined;
+  if (opts.externalAgent) {
+    const privateKey = Buffer.from(randomPrivateKey()).toString("hex");
+    const key: ExternalKey = { namespace: "eip155:84532", keyType: "secp256k1-compressed", publicKey: externalPublicKey(privateKey) };
+    // Base pays from its own small Concordium account (the owner tops it up); its EVM key is its identity.
+    const baseAccount = world.createAccount("agent", { dob: "1995-04-12" });
+    world.mint(baseAccount.address, "USDR", USDR(150));
+    const id = opts.externalAgent.badge ? world.registerAgent(ada.address, { agentWallet: baseAccount.address }) : externalAgentId(key);
+    const baseMandate = parseMandate({ ...adaMandate(id, ada.address), external: { registry: MOCK_CIS8, ...key } });
+    const hash = mandateHash(baseMandate);
+    // Ada binds Base's key to her account: the EVM key signs CIS-8's canonical message, Ada's account sends it.
+    world.registerExternalKey(ada.address, key, cis8Proof(privateKey, world.cis8Message(ada.address, key)), { [META_MANDATE]: hash, [META_PAYER]: baseAccount.address });
+    if (opts.externalAgent.badge) world.publishMandate(id, hash, ada.address);
+    const ledger = new AuditLedger();
+    const signedBase = await signMandate(baseMandate, world.prover(ada.address));
+    const buyer = new SignetBuyer({
+      badge: id,
+      mandate: signedBase,
+      prover: world.prover(baseAccount.address),
+      attributes: world.attributeProver(baseAccount.address),
+      rail: world.rail(baseAccount.address),
+      registry: world.registry(),
+      verifier: world.verifier(),
+      consent: new AutoConsent(typeof opts.approve === "boolean" ? opts.approve : true, world.prover(ada.address)),
+      ledger,
+      directory: directoryCfg,
+      external: { privateKey, reader: world.externalKeyReader() },
+    });
+    base = { buyer, id, account: baseAccount.address, privateKey, key, signedMandate: signedBase, ledger };
+  }
+
   const close = () => {
     shopSrv.server.closeAllConnections();
     shopSrv.server.close();
@@ -390,7 +432,7 @@ export async function buildMockScenario(
   /** FreshMart's in-memory state (clearing records, log checkpoint) for its own console. */
   const shopView = () => shopApp.view;
 
-  return { world, ada, directors, arbiter, credential, stopKit, restoreKit, witness, shopLog, kitLog, adaWallet, companyProof, kitAccount, kitBadge, kit, kitLedger, signedMandate, directory, directoryCfg, refusedListings, operator, fake, fakeBadge, shop, shopBadge, shopUrl: shopSrv.url, fakeUrl: fakeSrv.url, extra, merchantLedger, shopView, teenAgent, teenBadge, close, restartShop };
+  return { base, world, ada, directors, arbiter, credential, stopKit, restoreKit, witness, shopLog, kitLog, adaWallet, companyProof, kitAccount, kitBadge, kit, kitLedger, signedMandate, directory, directoryCfg, refusedListings, operator, fake, fakeBadge, shop, shopBadge, shopUrl: shopSrv.url, fakeUrl: fakeSrv.url, extra, merchantLedger, shopView, teenAgent, teenBadge, close, restartShop };
 }
 
 export type Scenario = Awaited<ReturnType<typeof buildMockScenario>>;

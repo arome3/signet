@@ -1,4 +1,6 @@
-import { generateKeyPairSync, sign as edSign, verify as edVerify, KeyObject } from "node:crypto";
+import { createHash, generateKeyPairSync, sign as edSign, verify as edVerify, KeyObject } from "node:crypto";
+import { cis8CanonicalMessage, externalKeyIssues, PERSONAL_SIGN, type Cis8Registration, type ExternalKey, type ExternalKeyReader } from "../core/external-agent.js";
+import { verifyPersonal } from "../core/secp256k1.js";
 import type { PaymentPayload, PaymentRequirements, SettleResponse, VerifyResponse } from "@x402/core/types";
 import { canonicalJson, hashOf, randomHex } from "../core/canonical.js";
 import type { AnchorReceipt, AnchorSink } from "../core/anchor.js";
@@ -30,6 +32,11 @@ import { CIS4_TEMPLATE_MODULE, type CredentialEntryView, type CredentialRegistry
  * Used by tests and `npm run demo`. Every value it returns is marked as mock where relevant.
  */
 export const MOCK_NETWORK = "ccd:mock";
+
+/** The mock CIS-8 External Key Registry sits at the testnet address; its genesis hash is a fixed stand-in. */
+export const MOCK_CIS8 = "12801,0";
+const MOCK_GENESIS = createHash("sha256").update("signet-mock-genesis").digest();
+const cis8Id = (k: ExternalKey) => `${k.namespace}|${k.keyType}|${k.publicKey.toLowerCase()}`;
 
 /** Identity-provider indices used by the mock (live values come from config). */
 export const MOCK_IDP = { human: 0, business: 3, agent: 7 } as const;
@@ -201,6 +208,59 @@ export class MockWorld {
         return "active";
       },
       entry: async (address, holderKey) => world.credentialRegistries.get(address)?.entries.get(holderKey)?.info,
+    };
+  }
+
+  // ---- CIS-8 External Key Registry (one instance, at the testnet address) --------------------------
+
+  /** Active and revoked registrations, keyed by namespace|keyType|publicKey. */
+  cis8 = new Map<string, Cis8Registration>();
+
+  /** What the external key must sign for `sender` (mock accounts are not Base58, so their 32 bytes are a hash). */
+  cis8Message(sender: string, key: ExternalKey): Buffer {
+    return cis8CanonicalMessage({ account: createHash("sha256").update(sender).digest(), contract: { index: 12801n, subindex: 0n }, genesisHash: MOCK_GENESIS, key });
+  }
+
+  /**
+   * Like CIS-8 `registerExternalKey`: the proof must be the key's personal_sign over the canonical message
+   * for `sender`; an active binding to another account is displaced (that is how a key changes hands).
+   */
+  registerExternalKey(sender: string, key: ExternalKey, signature: Uint8Array, metadata: Record<string, string> = {}) {
+    this.mustAccount(sender);
+    if (externalKeyIssues(key).length) throw new Error("MalformedExternalKey");
+    if (!verifyPersonal(this.cis8Message(sender, key), signature, Buffer.from(key.publicKey, "hex"))) throw new Error("InvalidProof");
+    const id = cis8Id(key);
+    const cur = this.cis8.get(id);
+    if (cur?.status === "Active" && cur.owner === sender) throw new Error("AlreadyRegistered");
+    this.cis8.set(id, { owner: sender, key: { ...key }, proofScheme: PERSONAL_SIGN, metadata: { ...metadata }, status: "Active", lastUpdated: Date.now() });
+  }
+
+  /** CIS-8 `updateMetadata` (owner only). */
+  updateExternalKeyMetadata(sender: string, key: ExternalKey, metadata: Record<string, string>) {
+    const r = this.cis8.get(cis8Id(key));
+    if (!r || r.status !== "Active") throw new Error("NotRegistered");
+    if (r.owner !== sender) throw new Error("Unauthorized");
+    r.metadata = { ...metadata };
+  }
+
+  /** CIS-8 `revoke` (owner only): the entry stays for audit but ownerOfKey no longer returns it. */
+  revokeExternalKey(sender: string, key: ExternalKey) {
+    const r = this.cis8.get(cis8Id(key));
+    if (!r || r.status !== "Active") throw new Error("NotRegistered");
+    if (r.owner !== sender) throw new Error("Unauthorized");
+    r.status = "Revoked";
+    r.lastUpdated = Date.now();
+  }
+
+  externalKeyReader(): ExternalKeyReader {
+    const world = this;
+    return {
+      registry: MOCK_CIS8,
+      network: MOCK_NETWORK,
+      ownerOfKey: async (key) => {
+        const r = world.cis8.get(cis8Id(key));
+        return r && r.status === "Active" ? { ...r, metadata: { ...r.metadata } } : undefined;
+      },
     };
   }
 

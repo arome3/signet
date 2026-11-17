@@ -14,7 +14,10 @@ const isoDate = z.string().refine((s) => !Number.isNaN(Date.parse(s)), "not an I
  */
 export const MandateSchema = z.object({
   version: z.literal(1),
-  /** Badge (CIS-2 token address, Base58Check) of the agent this mandate governs. */
+  /**
+   * Badge (CIS-2 token address, Base58Check) of the agent this mandate governs, or for an external agent
+   * without a badge its CAIP-10 account id ("eip155:84532:0x...", see core/external-agent.ts).
+   */
   agent: z.string().min(5),
   /** Concordium account of the accountable owner (human or business). */
   owner: z.string().min(5),
@@ -79,6 +82,19 @@ export const MandateSchema = z.object({
     .object({
       registry: z.string().regex(/^\d+,\d+$/),
       holderKey: z.string().regex(/^[0-9a-f]{64}$/),
+    })
+    .optional(),
+  /**
+   * External agent (core/external-agent.ts): the agent's EVM key, which the owner bound to their account in
+   * the CIS-8 External Key Registry `registry` ("index,subindex"). Merchants refuse to settle unless that
+   * binding is Active and owned by `owner` on chain, and the agent signed this order with the key.
+   */
+  external: z
+    .object({
+      registry: z.string().regex(/^\d+,\d+$/),
+      namespace: z.string().regex(/^eip155:\d{1,20}$/),
+      keyType: z.enum(["secp256k1-compressed", "secp256k1-uncompressed"]),
+      publicKey: z.string().regex(/^([0-9a-f]{66}|[0-9a-f]{130})$/),
     })
     .optional(),
   /**
