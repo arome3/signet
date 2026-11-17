@@ -146,13 +146,13 @@ export class MockWorld {
   }
 
   /** CIS-4 credential registries (Web3 ID), keyed by contract address "index,subindex". */
-  credentialRegistries = new Map<string, { owner: string; module: string; entries: Map<string, { info: CredentialEntryView; revoked: boolean }> }>();
+  credentialRegistries = new Map<string, { owner: string; module: string; issuerKey?: string; entries: Map<string, { info: CredentialEntryView; revoked: boolean }> }>();
   private nextContract = 9000;
 
   /** Like init_credential_registry: the sender becomes the registry's owner and issuer. */
-  initCredentialRegistry(owner: string, module = CIS4_TEMPLATE_MODULE): string {
+  initCredentialRegistry(owner: string, module = CIS4_TEMPLATE_MODULE, issuerKey?: string): string {
     const address = `${this.nextContract++},0`;
-    this.credentialRegistries.set(address, { owner, module, entries: new Map() });
+    this.credentialRegistries.set(address, { owner, module, issuerKey, entries: new Map() });
     return address;
   }
 
@@ -190,6 +190,7 @@ export class MockWorld {
         const r = world.credentialRegistries.get(address);
         return r ? { owner: r.owner, module: r.module } : undefined;
       },
+      issuerKey: async (address) => world.credentialRegistries.get(address)?.issuerKey,
       status: async (address, holderKey): Promise<CredentialState | undefined> => {
         const e = world.credentialRegistries.get(address)?.entries.get(holderKey);
         if (!e) return undefined;

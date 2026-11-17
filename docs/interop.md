@@ -36,5 +36,8 @@ the same chain, rooted in Concordium identity instead of a card issuer:
 | L2 | User-signed mandate with constraints and the agent's `cnf` key | The owner-signed mandate, registered as a CIS-4 credential whose holder key is the agent's key; exported as an AP2 open mandate (`cnf` = holder key) | Mandate signature by the badge owner, credential status, metadata hash binding |
 | L3 | Agent-signed checkout and payment | Per order: holder-key signature, RFC 9421 request signature, AP2 closed payment mandate | Merchants, before settling |
 
-Status (16 Nov 2026): the AP2 closed mandate is produced and verified by the AP2 module but not yet sent
-with live payments; the other L3 signatures are sent and checked on every payment.
+Status (18 Nov 2026): every payment within the limits can carry an AP2 closed payment mandate (SIGNET_AP2=1):
+the agent closes the owner's daily open mandate with its holder key for this payee, amount and order, and
+the merchant checks it by AP2's rules against the registry's issuer key read from chain, with the budget
+from Signet's spend count. Payments over the limits carry the owner's wallet approval instead (AP2's
+human-present case). The other L3 signatures are sent and checked on every payment.

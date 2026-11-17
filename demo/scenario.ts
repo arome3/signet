@@ -9,6 +9,7 @@ import { LogPublisher, Witness } from "../src/core/witness.js";
 import { controllerTxt } from "../src/core/offerreceipt.js";
 import type { ConsentProvider, ConsentRequest, PresentationWallet } from "../src/core/types.js";
 import type { Order } from "../src/core/protocol.js";
+import { exportAp2 } from "../src/core/ap2.js";
 import { SignetBuyer, type DeliveryOutcome, type PurchaseOutcome } from "../src/buyer/agent.js";
 import { buildDirectory, signListing } from "../src/core/directory.js";
 import { catalogListing, createMerchantApp, type CatalogItem } from "../src/seller/merchant.js";
@@ -110,6 +111,11 @@ export async function buildMockScenario(
      * `tiers` (each director approves when `approve(i)` says so). Kit asks them through QuorumConsent.
      */
     company?: { directors: number; tiers: { above: bigint; required: number }[]; approve?: (director: number) => boolean; splitWindowMinutes?: number };
+    /**
+     * AP2 interop: Ada's CIS-4 registry has an issuer key that issues today's AP2 open payment mandate;
+     * Kit closes it for each payment within the limits; FreshMart requires and verifies it.
+     */
+    ap2?: boolean;
     /** Kit reads each merchant's signed track record before buying and requires a valid one. */
     trackRecords?: boolean;
     /** Changes to Ada's default mandate for Kit (for example a velocity limit). */
@@ -179,6 +185,7 @@ export async function buildMockScenario(
       stateFile: opts.shopStateFile,
       proofs: shopProofs,
       companyProof,
+      ap2: opts.ap2 ? { require: true } : undefined,
       credentials: { reader: world.credentialReader() },
       spend: world.spendReader(),
       offerKey,
@@ -270,6 +277,7 @@ export async function buildMockScenario(
   const directoryCfg = { listings: directory, operator: operator.address, domains, allowLoopbackEndpoints: true };
 
   // Ada signs Kit's mandate with her own account and publishes its hash on Kit's badge.
+  const ap2Issuer = opts.ap2 ? generateHolderKey() : undefined;
   let mandate = opts.mandate ? parseMandate({ ...adaMandate(kitBadge, ada.address), ...opts.mandate }) : adaMandate(kitBadge, ada.address);
   const directors = Array.from({ length: opts.company?.directors ?? 0 }, () => world.createAccount("human"));
   if (opts.company)
@@ -284,7 +292,7 @@ export async function buildMockScenario(
   if (opts.spendProof) mandate = parseMandate({ ...mandate, spendFrom: { nonce: world.nextNonce(kitAccount.address).toString(), height: world.height.toString() } });
   let credential: { registry: string; holder: HolderKey } | undefined;
   if (opts.credential) {
-    const registry = world.initCredentialRegistry(ada.address);
+    const registry = world.initCredentialRegistry(ada.address, undefined, ap2Issuer?.publicKey);
     const holder = generateHolderKey();
     mandate = parseMandate({ ...mandate, credential: { registry, holderKey: holder.publicKey } });
     world.registerCredential(ada.address, registry, {
@@ -320,6 +328,8 @@ export async function buildMockScenario(
     log: kitLog && witness ? { publisher: kitLog, witness: (b) => witness.addCheckpoint(b) } : undefined,
     requireSignedOffers: opts.signedOffers,
     trackRecords: opts.trackRecords ? { require: true } : undefined,
+    // Today's AP2 open payment mandate, issued by Ada's registry key for the merchants she lists.
+    ap2: ap2Issuer ? { openPayment: () => exportAp2(mandate, { network: "testnet", issuerSeed: ap2Issuer.privateKey, payees: [{ id: shopBadge, name: "FreshMart", website: "https://freshmart.example" }] }).payment } : undefined,
   });
   kitLedger.append({ type: "mandate_published", actor: kitBadge, data: { mandate: kit.mandateHash, owner: ada.address, asset: mandate.asset, perPaymentLimit: mandate.perPaymentLimit, dailyLimit: mandate.dailyLimit } });
 

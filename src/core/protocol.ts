@@ -42,6 +42,8 @@ export const H = {
   mandate: "X-SIGNET-MANDATE",
   /** Digital goods (data, API results) delivered with the payment, signed by the merchant: DigitalDelivery. */
   content: "X-SIGNET-CONTENT",
+  /** AP2 v0.2 closed payment mandate (SD-JWT + KB-SD-JWT) for payments within the owner's limits. */
+  ap2: "X-AP2-MANDATE",
 } as const;
 
 /** What a data or API agent hands over once paid, signed so the buyer can prove what it received. */

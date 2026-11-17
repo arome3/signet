@@ -8,6 +8,7 @@ import { checkMerchantListing, checkPrices, type SignedDirectory } from "../core
 import { checkSignedMandate, evaluateMandate, type Mandate, type MandateEvaluation, mandateHash, type SignedMandate, signSpend, utcDay } from "../core/mandate.js";
 import { checkDelegationChain, effectiveMandate, evaluateChain, type ChainCheck, type SignedDelegation } from "../core/delegation.js";
 import { checkTrackRecord } from "../core/trackrecord.js";
+import { ap2Currency, closePayment, toMinor } from "../core/ap2.js";
 import type { AuditLedger } from "../core/ledger.js";
 import { H, type DigitalDelivery, type MandateHeader, type Order, type Receipt, type ReceiptProof, type SignetOffer } from "../core/protocol.js";
 import { receiptBody } from "../core/receipt.js";
@@ -90,6 +91,12 @@ export interface BuyerConfig {
    * and keep it with the order; with `require`, a merchant without a valid record is refused.
    */
   trackRecords?: { require?: boolean };
+  /**
+   * AP2 interop: today's open payment mandate (issued by the owner's CIS-4 registry key, see core/ap2.ts).
+   * For each payment within the limits the agent closes it with its holder key (this payee, this amount,
+   * this order) and sends it beside Signet's own proofs; payments the owner approved carry that approval.
+   */
+  ap2?: { openPayment: () => string | undefined; decimals?: number };
   /** This agent's own log: C2SP checkpoints of its ledger, cosigned by a witness after each payment. */
   log?: { publisher: LogPublisher; witness?: (body: string) => Promise<WitnessResponse>; anchor?: AnchorSink };
   /** Refuse merchants whose 402 has no x402 offer signed by a key their domain authorises. */
@@ -557,6 +564,26 @@ export class SignetBuyer {
                 signRequest(sigReq, holderKey, this.mandate.credential.holderKey, { agentUrl, cover: ["payment-signature"], nonce: randomHex(16), label: "sig2", tag: TAP_PAYER_TAG, ttlSeconds: 480 }),
               )
             : {};
+        // AP2 closed payment mandate, for payments within the limits (human not present).
+        let ap2Chain: string | undefined;
+        const open = now.decision === "allow" && holderKey && this.mandate.credential ? this.cfg.ap2?.openPayment() : undefined;
+        if (open) {
+          try {
+            const { currency, minorDigits } = ap2Currency(req.asset);
+            ap2Chain = closePayment(open, {
+              holderSeed: holderKey!,
+              payee: { id: merchant.badge, name: listed.listing?.brand ?? merchant.badge, website: listed.listing?.domain ? `https://${listed.listing.domain}` : "" },
+              amountMinor: toMinor(BigInt(req.amount), this.cfg.ap2?.decimals ?? 6, minorDigits),
+              currency,
+              transactionId: offer.orderHash,
+              instrument: { id: `x402:${this.cfg.rail.network}`, type: "x402" },
+              aud: merchant.badge,
+              nonce: offer.challenge.nonce,
+            });
+          } catch (e) {
+            ledger.append({ type: "mandate_check", actor: badge, orderId, data: { decision: "note", reasons: ["ap2_not_closed"], error: String((e as Error).message).slice(0, 120) } });
+          }
+        }
         let payRes: Response;
         try {
           payRes = await this.f(payUrl, {
@@ -568,6 +595,7 @@ export class SignetBuyer {
               [H.attest]: encodeHeader(attest),
               [H.mandate]: encodeHeader(mandateHeader),
               ...(consent ? { [H.consent]: encodeHeader(consent) } : {}),
+              ...(ap2Chain ? { [H.ap2]: ap2Chain } : {}),
             },
           });
         } catch (e) {

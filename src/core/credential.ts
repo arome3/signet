@@ -37,6 +37,8 @@ export interface CredentialRegistryReader {
   registry(address: string): Promise<{ owner: string; module: string } | undefined>;
   status(address: string, holderKey: string): Promise<CredentialState | undefined>;
   entry(address: string, holderKey: string): Promise<CredentialEntryView | undefined>;
+  /** The registry's issuer public key (hex Ed25519): it signs the AP2 open mandates for this credential. */
+  issuerKey?(address: string): Promise<string | undefined>;
 }
 
 /** The credential document whose sha256 is registered on chain. Deterministic, so anyone can recompute it. */

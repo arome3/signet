@@ -24,6 +24,8 @@ import { ConcordiumRegistry } from "./concordium/registry.js";
 import { ConcordiumCredentialReader } from "./concordium/credential.js";
 import { generateHolderKey, type HolderKey } from "./core/credential.js";
 import { LogPublisher } from "./core/witness.js";
+import { exportAp2 } from "./core/ap2.js";
+import type { Mandate } from "./core/mandate.js";
 
 /**
  * Wires Signet to Concordium testnet from environment variables (see .env.example).
@@ -70,6 +72,7 @@ export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string
   // Without it, orders that need approval are refused by merchants (fail closed) until ID App approval lands.
   const owner = process.env.OWNER_WALLET_FILE ? loadWalletExport(process.env.OWNER_WALLET_FILE) : undefined;
   const ledger = new AuditLedger(opts.ledgerFile ?? process.env.AGENT_LEDGER_FILE ?? "out/agent-ledger.jsonl");
+  const directory = loadDirectory();
   // The owner answers approvals and age requests in their Concordium Browser Wallet, on a local page.
   // or, inside the one app, through the owner page itself.
   const ownerPage: PresentationWallet = opts.wallet ?? new BrowserWalletPage({ port: Number(process.env.OWNER_PAGE_PORT ?? 4031) });
@@ -90,7 +93,10 @@ export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string
     verifier: new ConcordiumAccountVerifier(grpc),
     consent,
     ledger,
-    directory: loadDirectory(),
+    directory,
+    // AP2 interop (SIGNET_AP2=1): today's open payment mandate, issued by the owner's CIS-4 registry key for
+    // the merchants in the signed directory; the agent closes it for each payment within the limits.
+    ap2: process.env.SIGNET_AP2 === "1" && mandate.mandate.credential ? ap2Opener(mandate.mandate, cfg.network, directory.listings) : undefined,
     proofs: { checker: new ConcordiumPresentationChecker(cfg, grpc), businessIssuers: businessIssuers(cfg.network), requireCompanyProof: process.env.SIGNET_REQUIRE_COMPANY_PROOF === "1" },
     // The mandate's CIS-4 credential: check our own status before shopping; sign each order with the holder key.
     credential: mandate.mandate.credential ? { reader: new ConcordiumCredentialReader(grpc), holderPrivateKey: loadHolderKey()?.privateKey } : undefined,
@@ -132,6 +138,7 @@ export function liveMerchant(catalog: CatalogItem[], opts: { ledgerFile?: string
     // Witnessed log: C2SP checkpoints of this ledger, cosigned by WITNESS_URL, hash anchored by the merchant.
     log: merchantLog(ledger, new ConcordiumAnchorSink(cfg, grpc, merchant)),
     // Clearing: promise in each offer; refunds are transfers from the merchant with memo signet-refund:<orderHash>.
+    ap2: process.env.SIGNET_AP2 === "1" ? { require: process.env.SIGNET_AP2_REQUIRE === "1" } : undefined,
     clearing: process.env.SIGNET_CLEARING === "1" ? { refund: liveRefund(cfg, grpc, merchant), arbiter: process.env.CLEARING_ARBITER || undefined, deliver: opts.deliver ?? demoShortDelivery(process.env.SIGNET_DEMO_SHORT_SKU) } : undefined,
     ledger,
   });
@@ -150,6 +157,15 @@ export function liveMerchant(catalog: CatalogItem[], opts: { ledgerFile?: string
 export function demoShortDelivery(sku: string | undefined) {
   if (!sku) return undefined;
   return (order: Order) => order.lines.map((l) => ({ sku: l.sku, qty: l.sku === sku ? Math.max(0, l.qty - 1) : l.qty }));
+}
+
+/** Issues today's AP2 open payment mandate with the registry's issuer key (keys/credential-issuer.json). */
+function ap2Opener(m: Mandate, network: "testnet" | "mainnet", listings: SignedDirectory) {
+  const f = process.env.CREDENTIAL_ISSUER_KEY_FILE ?? "keys/credential-issuer.json";
+  if (!existsSync(f)) return undefined;
+  const issuer = JSON.parse(readFileSync(f, "utf8")) as HolderKey;
+  const payees = listings.directory.listings.map((l) => ({ id: l.listing.badge, name: l.listing.brand, website: `https://${l.listing.domain}` }));
+  return { openPayment: () => exportAp2(m, { network, issuerSeed: issuer.privateKey, payees }).payment };
 }
 
 /** The agent's CIS-4 holder key (keys/agent-holder.json from `npm run credential -- holder`), if present. */

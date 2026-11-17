@@ -31,6 +31,10 @@ export class ConcordiumCredentialReader implements CredentialRegistryReader {
     return { owner: AccountAddress.toBase58(info.owner), module: ModuleReference.toHexString(info.sourceModule) };
   }
 
+  async issuerKey(address: string): Promise<string | undefined> {
+    return (await this.contract(address)).issuer();
+  }
+
   async status(address: string, holderKey: string): Promise<CredentialState | undefined> {
     const s = await (await this.contract(address)).credentialStatus(holderKey);
     switch (s) {

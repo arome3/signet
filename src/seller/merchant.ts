@@ -14,6 +14,7 @@ import { checkHolderProof, checkMandateCredential, type CredentialRegistryReader
 import { checkSpendProof, type SpendChainReader } from "../core/spendproof.js";
 import { checkDelegationChain, evaluateChain } from "../core/delegation.js";
 import { computeTrackRecord, signTrackRecord } from "../core/trackrecord.js";
+import { ap2Currency, toMinor, verifyAp2Payment } from "../core/ap2.js";
 import { verifyRequest } from "../core/httpsig.js";
 import type { LogPublisher, WitnessResponse } from "../core/witness.js";
 import { OFFER_RECEIPT, signOffer, signReceiptArtifact } from "../core/offerreceipt.js";
@@ -55,6 +56,8 @@ export interface SellerPolicy {
 }
 
 export interface SellerConfig {
+  /** AP2 interop: verify AP2 closed payment mandates sent with payments within the limits; `require` refuses without one. */
+  ap2?: { require?: boolean };
   /**
    * Digital goods: called once an order is paid; what it returns is handed to the buyer with the payment
    * response, signed (agent-to-agent commerce: data, API results, work products).
@@ -434,6 +437,7 @@ export function createMerchantApp(cfg: SellerConfig) {
     let mandateCheck: { hash?: string; evaluation?: MandateEvaluation } = {};
     let mandateOwner: string | undefined;
     let approvalAuditTx: string | undefined;
+    let ap2Reference: string | undefined;
     const requestHeaders = () => {
       const headers: Record<string, string | undefined> = {};
       for (const [k, v] of Object.entries(req.headers)) headers[k] = Array.isArray(v) ? v.join(", ") : v;
@@ -543,6 +547,26 @@ export function createMerchantApp(cfg: SellerConfig) {
           );
           mandateCheck = { hash: m.hash, evaluation };
           if (evaluation.decision === "deny") issues.push(...evaluation.reasons.map((r) => `mandate:${r}`));
+          // AP2 interop: a payment within the limits may carry (or, with ap2.require, must carry) an AP2 closed
+          // payment mandate, checked by AP2's own rules against the registry's issuer key read from chain and
+          // with the budget from Signet's spend count. Over-limit payments carry the owner's approval instead.
+          const ap2Header = req.header(H.ap2);
+          if (cfg.ap2 && evaluation.decision === "allow" && (ap2Header || cfg.ap2.require)) {
+            const reg = m.mandate.credential?.registry;
+            const key = reg && cfg.credentials?.reader?.issuerKey ? await cfg.credentials.reader.issuerKey(reg).catch(() => undefined) : undefined;
+            if (!ap2Header) issues.push("ap2_mandate_missing");
+            else if (!key) issues.push("ap2_unverifiable");
+            else {
+              const { currency, minorDigits } = ap2Currency(p.requirements.asset);
+              const v = verifyAp2Payment(ap2Header, { issuerKeyHex: key, aud: cfg.badge, nonce: p.challenge.nonce, spentMinor: toMinor(spend.spent, 6, minorDigits) });
+              if (!v.ok) issues.push(...v.errors.map((e) => `ap2:${e}`));
+              else {
+                if (v.payee?.id !== cfg.badge) issues.push("ap2:payee_mismatch");
+                if (v.amount?.currency !== currency || v.amount?.amount !== toMinor(BigInt(p.requirements.amount), 6, minorDigits)) issues.push("ap2:amount_mismatch");
+                ap2Reference = v.reference;
+              }
+            }
+          }
           if (evaluation.decision === "consent") {
             const approval = await checkApprovals(
               consent,
@@ -591,6 +615,7 @@ export function createMerchantApp(cfg: SellerConfig) {
         mandateDecision: mandateCheck.evaluation?.decision,
         mandateReasons: mandateCheck.evaluation?.reasons,
         spentBefore: mandateCheck.evaluation?.spentToday,
+        ap2: ap2Reference,
         consent: consent ? { method: consent.method, textHash: consent.textHash, requestAnchorTx: consent.requestAnchorTx, auditAnchorTx: approvalAuditTx ?? consent.auditAnchorTx } : undefined,
         age: ageCheck,
       },
