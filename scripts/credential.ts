@@ -20,12 +20,9 @@ import {
   CIS4Contract,
   ContractName,
   Energy,
-  EntrypointName,
   ModuleReference,
-  ReceiveName,
   SequenceNumber,
   serializeInitContractParameters,
-  serializeUpdateContractParameters,
   Timestamp,
   TransactionExpiry,
   TransactionHash,
@@ -36,6 +33,7 @@ import { contractAddress } from "../src/concordium/credential.js";
 import { explorerTx, grpcClient, loadConfig, loadWalletExport, type LoadedAccount } from "../src/concordium/config.js";
 import { CIS4_TEMPLATE_MODULE, CREDENTIAL_TYPE, credentialMetadataHash, generateHolderKey, type HolderKey } from "../src/core/credential.js";
 import { loadSignedMandate } from "../src/core/mandate-file.js";
+import { ConcordiumStopSwitch } from "../src/concordium/stop.js";
 
 if (existsSync(".env")) process.loadEnvFile(".env");
 const need = (n: string) => process.env[n] || (console.error(`missing env ${n} (see .env.example)`), process.exit(1));
@@ -161,27 +159,13 @@ switch (cmd) {
     if (cmd === "status") break;
     const owner = loadWalletExport(need("OWNER_WALLET_FILE"));
     const reason = rest.join(" ") || (cmd === "revoke" ? "owner pressed Stop" : "owner restored");
-    if (cmd === "revoke") {
-      const dry = await contract.dryRun.revokeCredentialAsIssuer(owner.accountAddress, ref.holderKey, reason);
-      if (dry.tag !== "success") {
-        console.error("revokeCredentialIssuer would be rejected (already revoked, or not the issuer)");
-        process.exit(1);
-      }
-      const hash = await contract.revokeCredentialAsIssuer(owner.signer, { senderAddress: owner.accountAddress, energy: Energy.create(10_000) }, ref.holderKey, reason);
-      await grpc.waitForTransactionFinalization(hash, 90_000);
-      console.log(`  STOP sent: ${explorerTx(cfg, TransactionHash.toHexString(hash))}`);
-    } else {
-      // restoreCredential is the template's own entrypoint (not part of CIS-4): {credential_id, reason}.
-      const entry = EntrypointName.fromString("restoreCredential");
-      const param = serializeUpdateContractParameters(CONTRACT, entry, { credential_id: ref.holderKey, reason: { Some: [{ reason }] } }, await schema(grpc));
-      await send(owner, (meta) =>
-        Transaction.sign(
-          Transaction.updateContract({ amount: CcdAmount.zero(), address: contractAddress(ref.registry), receiveName: ReceiveName.create(CONTRACT, entry), message: param }, Energy.create(10_000))
-            .addMetadata(meta)
-            .build(),
-          owner.signer,
-        ),
-      );
+    const sw = new ConcordiumStopSwitch(grpc, owner, ref);
+    try {
+      const tx = cmd === "revoke" ? await sw.stop(reason) : await sw.resume(reason);
+      console.log(`  ${cmd === "revoke" ? "STOP" : "RESUME"} sent: ${explorerTx(cfg, tx)}`);
+    } catch (e) {
+      console.error((e as Error).message);
+      process.exit(1);
     }
     const after = await contract.credentialStatus(ref.holderKey);
     console.log(`now: ${["Active", "Revoked", "Expired", "NotActivated"][after] ?? after}`);

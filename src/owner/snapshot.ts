@@ -1,0 +1,141 @@
+import type { LedgerEntry } from "../core/ledger.js";
+import { mandateHash, utcDay, type SignedMandate } from "../core/mandate.js";
+
+/**
+ * What the owner sees, computed from the agent's own hash-chained ledger and the signed mandate only.
+ * No personal data: the ledger's public entries carry badges, amounts, reasons and transaction hashes.
+ */
+export type OrderStatus = "paid" | "refunded" | "refused" | "waiting" | "declined";
+
+export interface OwnerOrder {
+  orderId: string;
+  at: string;
+  status: OrderStatus;
+  merchant: { badge?: string; brand?: string; domain?: string; verified?: boolean; business?: boolean; legalName?: string; legalCountry?: string };
+  total?: string;
+  asset?: string;
+  categories: string[];
+  /** Why the owner was asked, and how they answered. */
+  approval?: { reasons: string[]; approved?: boolean; method?: string };
+  reasons: string[];
+  paymentTx?: string;
+  refund?: { amount?: string; tx?: string; failed?: string[] };
+}
+
+export interface OwnerSnapshot {
+  agent: string;
+  owner: string;
+  mandateHash: string;
+  limits: { asset: string; perPayment: string; daily: string; hard: string; validUntil: string; blocked: string[]; askFirst: string[]; allowed: string[]; verifiedBusinessesOnly: boolean };
+  credential: { registry?: string; holderKey?: string };
+  today: { day: string; spent: string; refunded: string; remaining: string };
+  orders: OwnerOrder[];
+  /** Refusals that happened before any order existed (for example the agent's own credential check). */
+  standalone: { at: string; reasons: string[] }[];
+  ledger: { entries: number; head?: string };
+}
+
+const big = (v: unknown) => (typeof v === "string" && /^\d+$/.test(v) ? BigInt(v) : 0n);
+const strs = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
+
+export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMandate, now = new Date()): OwnerSnapshot {
+  const m = signed.mandate;
+  const day = utcDay(now);
+  const orders = new Map<string, OwnerOrder>();
+  const standalone: OwnerSnapshot["standalone"] = [];
+  let spent = 0n;
+  let refunded = 0n;
+
+  const order = (e: LedgerEntry) => {
+    let o = orders.get(e.orderId!);
+    if (!o) orders.set(e.orderId!, (o = { orderId: e.orderId!, at: e.ts, status: "waiting", merchant: {}, categories: [], reasons: [] }));
+    return o;
+  };
+
+  for (const e of entries) {
+    const d = e.data;
+    if (!e.orderId) {
+      if (e.type === "mandate_check" && d.decision === "deny") standalone.push({ at: e.ts, reasons: strs(d.reasons) });
+      continue;
+    }
+    const o = order(e);
+    switch (e.type) {
+      case "request":
+        o.merchant.badge = String(d.merchant ?? "");
+        o.total = String(d.total ?? "");
+        o.asset = String(d.asset ?? "");
+        o.categories = strs(d.categories);
+        break;
+      case "counterparty_check": {
+        const company = d.company as { ok?: boolean; legalName?: string; legalCountry?: string } | undefined;
+        Object.assign(o.merchant, {
+          brand: d.brand as string | undefined,
+          domain: d.domain as string | undefined,
+          verified: d.ok === true,
+          business: d.business === true,
+          legalName: company?.ok ? company.legalName : undefined,
+          legalCountry: company?.ok ? company.legalCountry : undefined,
+        });
+        if (Array.isArray(d.issues) && d.issues.length) o.reasons.push(...strs(d.issues));
+        break;
+      }
+      case "mandate_check":
+        if (d.decision === "deny") {
+          o.status = "refused";
+          o.reasons.push(...strs(d.reasons));
+        }
+        break;
+      case "consent_requested":
+        o.approval = { reasons: strs(d.reasons) };
+        break;
+      case "consent_result":
+        o.approval = { ...(o.approval ?? { reasons: [] }), approved: d.approved === true, method: d.method as string | undefined };
+        if (d.approved !== true) o.status = "declined";
+        break;
+      case "payment_rejected":
+        o.status = "refused";
+        o.reasons.push(...strs(d.reasons));
+        break;
+      case "payment_settled":
+        o.status = "paid";
+        o.paymentTx = String(d.txHash ?? "");
+        if (utcDay(new Date(e.ts)) === day && d.asset === m.asset) spent += big(d.amount);
+        break;
+      case "clearing": {
+        if (d.state === "shortfall") o.refund = { amount: String(d.refund ?? ""), failed: strs(d.failed) };
+        if (d.state === "refunded") {
+          o.status = "refunded";
+          o.refund = { ...(o.refund ?? {}), tx: d.refundTx as string | undefined };
+          if (utcDay(new Date(e.ts)) === day) refunded += big(o.refund.amount);
+        }
+        break;
+      }
+    }
+  }
+  for (const o of orders.values()) o.reasons = [...new Set(o.reasons)];
+
+  const daily = big(m.dailyLimit);
+  const net = spent > refunded ? spent - refunded : 0n;
+  const head = entries.at(-1)?.hash;
+  return {
+    agent: m.agent,
+    owner: m.owner,
+    mandateHash: mandateHash(m),
+    limits: {
+      asset: m.asset,
+      perPayment: m.perPaymentLimit,
+      daily: m.dailyLimit,
+      hard: m.hardLimit,
+      validUntil: m.validUntil,
+      blocked: m.blockedCategories,
+      askFirst: m.consentCategories,
+      allowed: m.allowedCategories,
+      verifiedBusinessesOnly: m.merchantPolicy.requireBusinessOwner,
+    },
+    credential: { registry: m.credential?.registry, holderKey: m.credential?.holderKey },
+    today: { day, spent: spent.toString(), refunded: refunded.toString(), remaining: (daily > net ? daily - net : 0n).toString() },
+    orders: [...orders.values()].sort((a, b) => (a.at < b.at ? 1 : -1)),
+    standalone: standalone.reverse(),
+    ledger: { entries: entries.length, head },
+  };
+}
