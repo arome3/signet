@@ -41,3 +41,21 @@ the agent closes the owner's daily open mandate with its holder key for this pay
 the merchant checks it by AP2's rules against the registry's issuer key read from chain, with the budget
 from Signet's spend count. Payments over the limits carry the owner's wallet approval instead (AP2's
 human-present case). The other L3 signatures are sent and checked on every payment.
+
+## Agent identity and authorization frameworks
+
+NIST's AI Agent Standards Initiative (CAISI, February 2026) names three areas: agent security, agent
+identity and authorization, and reliable agent-to-system interaction; its NCCoE concept paper asks how
+agents are identified and what strong authentication of an agent is. The FIDO Alliance is developing
+trusted-agent standards from Google's AP2 and Mastercard's Verifiable Intent. "Know your agent" (KYA) is
+the industry's term for the same questions at payment time. How Signet answers each:
+
+| Question | Signet's answer | Checked by |
+|---|---|---|
+| Who is this agent? | A CIS-8004 badge on Concordium's Agent Registry, its Agent Card hash on chain; external agents through CIS-8 key binding | Merchants, from chain, per session and order |
+| Who is accountable for it? | The badge owner: a Concordium account whose identity was verified by an identity provider (a person, or a company through Global FinReg); revealed only through Concordium's identity-disclosure process | Merchants (owner kind, company proof); courts (disclosure) |
+| How does it authenticate? | Ed25519 holder key named in the owner's credential; every order and request signed (holder proof, RFC 9421 / Web Bot Auth, Visa TAP tag) | Merchants, on every payment |
+| What may it do? | The owner-signed mandate: limits, categories, merchants, hourly count, split window, approval matrix; sub-agents get strictly narrower delegations | The agent, the merchant and the chain, independently |
+| Can authority be withdrawn? | One revocation of the CIS-4 credential (Stop), effective at every merchant from the next block, for the agent and every sub-agent below it | Merchants, on every payment |
+| What did it do, and can that be proven later? | Hash-chained ledgers on both sides, witnessed C2SP checkpoints anchored on chain, signed receipts with inclusion proofs, evidence packs and dispute files | Anyone: the public verifier |
+| Did a human decide? | Approvals outside the mandate are zero-knowledge proofs from the owner's (or directors') own wallet, bound to the exact text and order | Merchants, against the chain |
