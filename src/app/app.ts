@@ -1,4 +1,4 @@
-import { buildMockScenario, CATALOG } from "../../demo/scenario.js";
+import { buildMockScenario, CATALOG, DATA_AGENT } from "../../demo/scenario.js";
 import { OwnerConsole, type OwnerBackend } from "../owner/console.js";
 import { checkOwnIdentity, MerchantConsole } from "../seller/console.js";
 import { MOCK_IDP } from "../mock/world.js";
@@ -33,6 +33,7 @@ export async function mockApp(port = 4040): Promise<SignetApp> {
     spendProof: true,
     signedOffers: true,
     clearing: { shortDeliver: short },
+    extraShops: [DATA_AGENT],
     // Ada answers on the owner page; when she approves, her (mock) wallet makes the proof.
     ownerWallet: (inner) => ({ present: async (req, d) => ((await page.confirm(d)) ? inner.present(req, d) : undefined) }),
   });
@@ -48,7 +49,7 @@ export async function mockApp(port = 4040): Promise<SignetApp> {
     stop: async () => (s.stopKit(), undefined),
     resume: async () => (s.restoreKit(), undefined),
     tasks: [...TASKS],
-    runTask: (id) => runTask(s.kit, s.shopUrl, id, { shortNext: (on) => (on ? short.push("eggs") : short.splice(0)) }),
+    runTask: (id) => runTask(s.kit, s.shopUrl, id, { shortNext: (on) => (on ? short.push("eggs") : short.splice(0)), dataAgentUrl: s.extra.pricecheck.url }),
   };
   page = new OwnerConsole(backend);
   const url = await page.start(port);
@@ -80,7 +81,8 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
   const server = shop.app.listen(shopPort, "127.0.0.1");
   const merchantUrl = process.env.MERCHANT_URL ?? `http://127.0.0.1:${shopPort}`;
 
-  const backend = { agentName: process.env.AGENT_NAME ?? "Kit", network: "Concordium testnet", decimals: 6, tasks: [...TASKS] } as OwnerBackend;
+  // Live: no data agent runs on testnet yet, so the agent-to-agent task is offered offline only.
+  const backend = { agentName: process.env.AGENT_NAME ?? "Kit", network: "Concordium testnet", decimals: 6, tasks: TASKS.filter((t) => t.id !== "compare") } as OwnerBackend;
   const page = new OwnerConsole(backend);
   const kit = liveBuyer({ wallet: page });
   const ref = kit.mandate.mandate.credential;

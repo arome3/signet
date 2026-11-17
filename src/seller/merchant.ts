@@ -3,7 +3,7 @@ import { decodePaymentSignatureHeader, encodePaymentRequiredHeader, encodePaymen
 import type { PaymentPayload, PaymentRequired, PaymentRequirements } from "@x402/core/types";
 import { hashOf, randomHex } from "../core/canonical.js";
 import { orderMemo } from "../core/memo.js";
-import { type BadgeProof, type Challenge, checkBadgeProof, decodeHeader, newChallenge, proveBadge } from "../core/challenge.js";
+import { type BadgeProof, type Challenge, checkBadgeProof, decodeHeader, encodeHeader, newChallenge, proveBadge } from "../core/challenge.js";
 import { checkApproval, checkApprovals } from "../core/consent.js";
 import { signAs, verifySigned } from "../core/signing.js";
 import { ageSpec, checkAgePresentation, type CompanyProof } from "../core/proofs.js";
@@ -18,7 +18,7 @@ import type { LogPublisher, WitnessResponse } from "../core/witness.js";
 import { OFFER_RECEIPT, signOffer, signReceiptArtifact } from "../core/offerreceipt.js";
 import { complaintHash, deliveryShortfall, finality, refundMemo, type ClearingRecord, type ClearingState, type Complaint, type DeliveryNote, type Resolution, type SignedResolution } from "../core/clearing.js";
 import type { AnchorSink } from "../core/anchor.js";
-import { H, type MandateHeader, type Order, type OrderLine, type Receipt, type SignetOffer } from "../core/protocol.js";
+import { H, type DigitalDelivery, type MandateHeader, type Order, type OrderLine, type Receipt, type SignetOffer } from "../core/protocol.js";
 import { buildReceiptProof, signReceipt } from "../core/receipt.js";
 import { MerchantStore } from "./store.js";
 import type { AccountProver, AccountVerifier, AgentRegistry, AttributeProof, AttributeVerifier, ConsentResult, PaymentRail, PresentationChecker, ProofRequester } from "../core/types.js";
@@ -54,6 +54,11 @@ export interface SellerPolicy {
 }
 
 export interface SellerConfig {
+  /**
+   * Digital goods: called once an order is paid; what it returns is handed to the buyer with the payment
+   * response, signed (agent-to-agent commerce: data, API results, work products).
+   */
+  digital?: (order: Order) => unknown | Promise<unknown>;
   name: string;
   domain?: string;
   badge: string;
@@ -603,11 +608,17 @@ export function createMerchantApp(cfg: SellerConfig) {
     store.addReceived(proof.badge, receipt.asset, BigInt(receipt.paid));
     store.save();
     cfg.ledger.append({ type: "payment_settled", actor: cfg.badge, orderId, data: { amount: receipt.paid, asset: receipt.asset, txHash: s.transaction, buyer: proof.badge, direction: "in" } });
-    cfg.ledger.append({ type: "delivery", actor: cfg.badge, orderId, data: { receiptHash: hashOf(receipt) }, privateRecord: receipt });
+    let digital: DigitalDelivery | undefined;
+    if (cfg.digital) {
+      const content = await cfg.digital(p.order);
+      digital = { v: 1, orderId, orderHash: p.orderHash, content, signature: await signAs(cfg.prover, "signet-content", { orderId, orderHash: p.orderHash, contentHash: hashOf(content) }) };
+    }
+    cfg.ledger.append({ type: "delivery", actor: cfg.badge, orderId, data: { receiptHash: hashOf(receipt), ...(digital ? { contentHash: hashOf(digital.content) } : {}) }, privateRecord: receipt });
     if (cfg.clearing && mandateOwner) await openClearing(p.order, p.orderHash, { owner: mandateOwner, buyer: proof.badge, payer: receipt.payer, paid: BigInt(receipt.paid), asset: receipt.asset });
     void publishLog();
     if (cfg.offerKey)
       s.extensions = { ...(s.extensions ?? {}), [OFFER_RECEIPT]: { info: { receipt: signReceiptArtifact({ version: 1, network: s.network, resourceUrl: resourceUrlOf(orderId), payer: receipt.payer, issuedAt: Math.floor(Date.now() / 1000) }, cfg.offerKey.privateKey, cfg.offerKey.publicKey) } } };
+    if (digital) res.setHeader(H.content, encodeHeader(digital));
     res.status(200).setHeader(H.paymentResponse, encodePaymentResponseHeader(s)).json(receipt);
   }));
 

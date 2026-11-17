@@ -79,6 +79,14 @@ describe("the one app (offline)", () => {
     expect((await fetch(`${app.url}/api/approvals/${s.approvals[0].id}`, { method: "POST" })).status).toBe(403);
   });
 
+  it("agent to agent: Kit pays PriceCheck for data, held to the same bar as any merchant", async () => {
+    app = await mockApp(0);
+    const c = await client(app);
+    await c.post("/api/tasks/compare");
+    const done = await c.until((x) => !x.busy && x.activity.length > 1);
+    expect(done.activity[0].text).toBe("Paid PriceCheck 0.05 USDR for a price comparison (3 prices, signed by PriceCheck).");
+  });
+
   it("the page's script is valid JavaScript", async () => {
     app = await mockApp(0);
     const html = await (await fetch(app.url)).text();

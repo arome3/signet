@@ -8,6 +8,7 @@ export const TASKS = [
   { id: "wine", label: "Buy a bottle of wine", detail: "Age-restricted: asks you to prove you are 18+" },
   { id: "cigarettes", label: "Buy cigarettes", detail: "A category you blocked: refused" },
   { id: "short", label: "Buy 2 boxes of eggs (1 arrives)", detail: "Short delivery: you approve a refund request" },
+  { id: "compare", label: "Compare prices (pays PriceCheck)", detail: "Agent to agent: Kit pays a data agent per call and gets signed data" },
 ] as const;
 
 export type TaskId = (typeof TASKS)[number]["id"];
@@ -18,6 +19,7 @@ const ITEMS: Record<TaskId, { sku: string; qty: number }[]> = {
   wine: [{ sku: "wine", qty: 1 }],
   cigarettes: [{ sku: "cigarettes", qty: 1 }],
   short: [{ sku: "eggs", qty: 2 }],
+  compare: [{ sku: "compare", qty: 1 }],
 };
 
 /**
@@ -26,9 +28,16 @@ const ITEMS: Record<TaskId, { sku: string; qty: number }[]> = {
  * request. `shortNext` makes the demo merchant hand over one unit fewer for the "short" task only.
  * Returns one plain sentence for the owner's activity feed.
  */
-export async function runTask(buyer: SignetBuyer, merchantUrl: string, id: string, demo: { shortNext(on: boolean): void; decimals?: number }): Promise<string> {
+export async function runTask(buyer: SignetBuyer, merchantUrl: string, id: string, demo: { shortNext(on: boolean): void; decimals?: number; dataAgentUrl?: string }): Promise<string> {
   const items = ITEMS[id as TaskId];
   if (!items) throw new Error(`unknown task ${id}`);
+  if (id === "compare") {
+    if (!demo.dataAgentUrl) throw new Error("no data agent here");
+    const o = await buyer.purchase(demo.dataAgentUrl, items);
+    if (o.status !== "paid") return `Refused: ${o.reasons.map(reasonWords).join(", ")}.`;
+    const quotes = (o.content as { quotes?: unknown[] } | undefined)?.quotes;
+    return `Paid PriceCheck ${money(o.receipt.paid, demo.decimals ?? 6, o.receipt.asset)} for a price comparison${quotes ? ` (${quotes.length} prices, signed by PriceCheck)` : ", but its data did not verify"}.`;
+  }
   if (id === "short") demo.shortNext(true);
   try {
     const o = await buyer.purchase(merchantUrl, items);

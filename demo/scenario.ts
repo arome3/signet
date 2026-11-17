@@ -8,6 +8,7 @@ import { credentialMetadataHash, generateHolderKey, type HolderKey } from "../sr
 import { LogPublisher, Witness } from "../src/core/witness.js";
 import { controllerTxt } from "../src/core/offerreceipt.js";
 import type { ConsentProvider, ConsentRequest, PresentationWallet } from "../src/core/types.js";
+import type { Order } from "../src/core/protocol.js";
 import { SignetBuyer, type DeliveryOutcome, type PurchaseOutcome } from "../src/buyer/agent.js";
 import { buildDirectory, signListing } from "../src/core/directory.js";
 import { catalogListing, createMerchantApp, type CatalogItem } from "../src/seller/merchant.js";
@@ -23,6 +24,22 @@ export const CATALOG: CatalogItem[] = [
   { sku: "champagne", name: "Champagne brut 75cl", unitPrice: USDR(45), category: "alcohol", ageRestricted: 18 },
   { sku: "cigarettes", name: "Cigarettes x20", unitPrice: USDR(9), category: "tobacco", ageRestricted: 18 },
 ];
+
+/**
+ * PriceCheck: a data agent (badge-verified, business-owned) that sells one price comparison per call.
+ * Agent-to-agent commerce: Kit pays it over x402 under Ada's mandate and gets the data, signed.
+ */
+export const DATA_AGENT = {
+  key: "pricecheck",
+  name: "PriceCheck",
+  domain: "pricecheck.example",
+  catalog: [{ sku: "compare", name: "Price comparison, one basket", unitPrice: USDR(0.05), category: "data" }],
+  digital: (order: Order) => ({
+    for: order.id,
+    quotes: CATALOG.filter((c) => c.category === "groceries").map((c) => ({ shop: "FreshMart", sku: c.sku, price: c.unitPrice.toString() })),
+    cheapest: "FreshMart",
+  }),
+};
 
 export function adaMandate(agent: string, owner: string): Mandate {
   return parseMandate({
@@ -74,7 +91,7 @@ export async function buildMockScenario(
      * keeps one out of the directory; `listedCatalog` is what its signed listing shows when the server
      * charges something else.
      */
-    extraShops?: { key: string; name: string; domain: string; catalog: CatalogItem[]; listedCatalog?: CatalogItem[]; listed?: boolean }[];
+    extraShops?: { key: string; name: string; domain: string; catalog: CatalogItem[]; listedCatalog?: CatalogItem[]; listed?: boolean; digital?: (order: Order) => unknown }[];
     /** Kit's HTTP client (tests and the attack scene wrap it to capture requests). */
     kitFetch?: typeof fetch;
     /**
@@ -194,6 +211,15 @@ export async function buildMockScenario(
   for (const e of opts.extraShops ?? []) {
     const acct = world.createAccount("business", { attributes: { legalName: `${e.name} Ltd`, legalCountry: "NG" } });
     const badge = world.registerAgent(acct.address);
+    // Held to the same bar as FreshMart: a company proof (live design) and signed offers authorised in DNS.
+    const extraCompanyProof = wp
+      ? await (async () => {
+          const request = await world.proofRequester(acct.address).create(companySpec(badge, e.domain, [MOCK_IDP.business]));
+          return { v: 1 as const, badge, request, presentation: await world.wallet(acct.address).present(request, { title: "Prove your company", text: "legalName, legalCountry" }) };
+        })()
+      : undefined;
+    const extraOfferKey = opts.signedOffers ? generateHolderKey() : undefined;
+    if (extraOfferKey) world.dnsTxt.set(`_controllers.${e.domain}`, [controllerTxt(extraOfferKey.publicKey)]);
     const app = createMerchantApp({
       name: e.name,
       domain: e.domain,
@@ -209,6 +235,9 @@ export async function buildMockScenario(
       ledger: new AuditLedger(),
       credentials: { reader: world.credentialReader() },
       spend: world.spendReader(),
+      digital: e.digital,
+      companyProof: extraCompanyProof,
+      offerKey: extraOfferKey,
     });
     const srv = await listen(app);
     extra[e.key] = { name: e.name, domain: e.domain, url: srv.url, badge, account: acct.address, listed: e.listed !== false, server: srv.server };

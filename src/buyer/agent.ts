@@ -3,12 +3,12 @@ import type { PaymentRequired } from "@x402/core/types";
 import { hashOf, randomHex } from "../core/canonical.js";
 import { orderMemo } from "../core/memo.js";
 import { Mutex, withTimeout } from "../core/lock.js";
-import { checkBadgeProof, encodeHeader, proveBadge } from "../core/challenge.js";
+import { checkBadgeProof, decodeHeader, encodeHeader, proveBadge } from "../core/challenge.js";
 import { checkMerchantListing, checkPrices, type SignedDirectory } from "../core/directory.js";
 import { checkSignedMandate, evaluateMandate, type Mandate, type MandateEvaluation, mandateHash, type SignedMandate, signSpend, utcDay } from "../core/mandate.js";
 import { checkDelegationChain, effectiveMandate, evaluateChain, type ChainCheck, type SignedDelegation } from "../core/delegation.js";
 import type { AuditLedger } from "../core/ledger.js";
-import { H, type MandateHeader, type Order, type Receipt, type ReceiptProof, type SignetOffer } from "../core/protocol.js";
+import { H, type DigitalDelivery, type MandateHeader, type Order, type Receipt, type ReceiptProof, type SignetOffer } from "../core/protocol.js";
 import { receiptBody } from "../core/receipt.js";
 import { verifySigned } from "../core/signing.js";
 import { checkSpendProof, type SpendChainReader, type SpendFrom, type SpendProof } from "../core/spendproof.js";
@@ -104,7 +104,7 @@ export type DeliveryOutcome = {
 };
 
 export type PurchaseOutcome =
-  | { status: "paid"; receipt: Receipt; evaluation: MandateEvaluation; consent?: ConsentResult }
+  | { status: "paid"; receipt: Receipt; evaluation: MandateEvaluation; consent?: ConsentResult; content?: unknown }
   | { status: "denied"; stage: "merchant" | "mandate" | "consent" | "seller"; reasons: string[]; evaluation?: MandateEvaluation };
 
 /**
@@ -581,10 +581,18 @@ export class SignetBuyer {
           const rv = verifyArtifact<ReceiptPayload>(x402Receipt, offerDids, { payer: this.cfg.prover.account, network: settle.network });
           receiptIssues.push(...rv.issues.map((i) => `x402_receipt_${i}`));
         }
-        ledger.append({ type: "delivery", actor: badge, orderId, data: { receiptHash: hashOf(receipt), receiptOk: receiptIssues.length === 0, receiptIssues }, privateRecord: receipt });
+        // Digital goods: the merchant's signed content for this order (agent-to-agent commerce).
+        const digital = decodeHeader<DigitalDelivery>(payRes.headers.get(H.content) ?? undefined);
+        let content: unknown;
+        if (digital) {
+          const ok = digital.orderId === orderId && digital.orderHash === offer.orderHash && (await verifySigned(this.cfg.verifier, digital.signature, "signet-content", { orderId, orderHash: offer.orderHash, contentHash: hashOf(digital.content) }, [merchant.owner, merchant.agentWallet]));
+          if (ok) content = digital.content;
+          else receiptIssues.push("content_bad_signature");
+        }
+        ledger.append({ type: "delivery", actor: badge, orderId, data: { receiptHash: hashOf(receipt), receiptOk: receiptIssues.length === 0, receiptIssues, ...(content !== undefined ? { contentHash: hashOf(content) } : {}) }, privateRecord: receipt });
         void this.publishLog();
         this.paidOrders.set(orderId, { merchantUrl, order: offer.order, orderHash: offer.orderHash, merchantBadge: merchant.badge, merchantAccounts: [merchant.owner, merchant.agentWallet] });
-        return { kind: "done", outcome: { status: "paid", receipt, evaluation: now, consent } };
+        return { kind: "done", outcome: { status: "paid", receipt, evaluation: now, consent, ...(content !== undefined ? { content } : {}) } };
       });
 
     let result = await attempt();

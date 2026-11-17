@@ -40,7 +40,19 @@ export const H = {
   attest: "X-SIGNET-ATTEST",
   consent: "X-SIGNET-CONSENT",
   mandate: "X-SIGNET-MANDATE",
+  /** Digital goods (data, API results) delivered with the payment, signed by the merchant: DigitalDelivery. */
+  content: "X-SIGNET-CONTENT",
 } as const;
+
+/** What a data or API agent hands over once paid, signed so the buyer can prove what it received. */
+export interface DigitalDelivery {
+  v: 1;
+  orderId: string;
+  orderHash: string;
+  content: unknown;
+  /** Merchant's signature over { orderId, orderHash, contentHash }. */
+  signature: import("./signing.js").AccountSignature;
+}
 
 export interface MandateHeader {
   mandate: SignedMandate;
