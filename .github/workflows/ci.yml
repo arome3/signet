@@ -18,3 +18,4 @@ jobs:
       - run: npm run demo
       - run: npm run demo:attacks
       - run: npm run web:build
+      - run: npm run web:owner

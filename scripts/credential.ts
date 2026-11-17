@@ -159,7 +159,7 @@ switch (cmd) {
     if (cmd === "status") break;
     const owner = loadWalletExport(need("OWNER_WALLET_FILE"));
     const reason = rest.join(" ") || (cmd === "revoke" ? "owner pressed Stop" : "owner restored");
-    const sw = new ConcordiumStopSwitch(grpc, owner, ref);
+    const sw = new ConcordiumStopSwitch(grpc, owner.address, ref, owner.signer);
     try {
       const tx = cmd === "revoke" ? await sw.stop(reason) : await sw.resume(reason);
       console.log(`  ${cmd === "revoke" ? "STOP" : "RESUME"} sent: ${explorerTx(cfg, tx)}`);

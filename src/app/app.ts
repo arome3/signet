@@ -69,15 +69,17 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
   const kit = liveBuyer({ wallet: page });
   const ref = kit.mandate.mandate.credential;
   const owner = process.env.OWNER_WALLET_FILE ? loadWalletExport(process.env.OWNER_WALLET_FILE) : undefined;
-  const sw = ref && owner ? new ConcordiumStopSwitch(kit.grpc, owner, ref) : undefined;
+  const sw = ref ? new ConcordiumStopSwitch(kit.grpc, kit.mandate.mandate.owner, ref, owner?.signer) : undefined;
   Object.assign(backend, {
     network: `Concordium ${kit.cfg.network}`,
     mandate: kit.mandate,
     ledger: () => kit.ledger,
     explorer: (tx: string) => explorerTx(kit.cfg, tx),
     credentialStatus: async () => (sw ? sw.status() : ref ? "unverifiable" : "none"),
-    stop: sw ? () => sw.stop() : undefined,
-    resume: sw ? () => sw.resume() : undefined,
+    // Stop and Resume are signed in the owner's wallet from the page; an owner key file is only a fallback.
+    stop: sw && owner ? () => sw.stop() : undefined,
+    resume: sw && owner ? () => sw.resume() : undefined,
+    walletTx: sw ? { plan: (k: "stop" | "resume") => sw.plan(k), settle: (k: "stop" | "resume", tx: string) => sw.settle(k, tx) } : undefined,
     runTask: (id: string) => runTask(kit.buyer, merchantUrl, id, { shortNext: (on) => (shortNext = on) }),
   } satisfies Partial<OwnerBackend>);
   const url = await page.start(port);

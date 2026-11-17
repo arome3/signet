@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { buildMockScenario, SHORT_DELIVERY_STEP, type Scenario } from "../demo/scenario.js";
+import { adaMandate, buildMockScenario, SHORT_DELIVERY_STEP, type Scenario } from "../demo/scenario.js";
 import { markdownToHtml, OwnerConsole } from "../src/owner/console.js";
 import { ownerSnapshot } from "../src/owner/snapshot.js";
 
@@ -81,5 +81,33 @@ describe("owner page", () => {
     expect(html).not.toContain("<i>");
     expect(html).toContain("&lt;script&gt;");
     expect(html).toContain("<strong>b</strong>");
+  });
+});
+
+describe("owner page: Stop signed in the wallet", () => {
+  it("plans and settles through the wallet routes, behind the page token", async () => {
+    const calls: string[] = [];
+    const c = new OwnerConsole({
+      agentName: "Kit", network: "test", decimals: 6, mandate: { mandate: adaMandate("AGENT", "OWNER") } as never, ledger: () => ({ all: [] }) as never,
+      credentialStatus: async () => "active",
+      walletTx: {
+        plan: async (k) => (calls.push(`plan:${k}`), { kind: k, sender: "OWNER", contract: { index: "1", subindex: "0" }, receiveName: "credential_registry.revokeCredentialIssuer", parameters: {}, schema: "", energy: "10000" }),
+        settle: async (k, tx) => (calls.push(`settle:${k}:${tx.slice(0, 4)}`), tx),
+      },
+    });
+    const url = await c.start(0);
+    try {
+      expect((await fetch(`${url}/api/wallet-tx/stop/plan`, { method: "POST" })).status).toBe(403);
+      const token = /const TOKEN = "([0-9a-f]+)"/.exec(await (await fetch(url)).text())![1];
+      const post = (p: string, body: unknown = {}) => fetch(url + p, { method: "POST", headers: { "x-signet-owner": token, "content-type": "application/json" }, body: JSON.stringify(body) });
+      expect(await (await post("/api/wallet-tx/stop/plan")).json()).toMatchObject({ kind: "stop", sender: "OWNER" });
+      expect((await post("/api/wallet-tx/stop/settle", { tx: "ab".repeat(32) })).status).toBe(200);
+      expect((await post("/api/wallet-tx/nonsense/plan")).status).toBe(404);
+      expect(calls).toEqual(["plan:stop", "settle:stop:abab"]);
+      const state = await (await fetch(`${url}/api/state`)).json();
+      expect(state.activity[0].text).toBe("You stopped the agent everywhere, signed in your wallet.");
+    } finally {
+      c.close();
+    }
   });
 });

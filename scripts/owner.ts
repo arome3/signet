@@ -24,7 +24,7 @@ async function liveBackend(): Promise<OwnerBackend> {
   const mandate = loadSignedMandate(process.env.SIGNED_MANDATE_FILE ?? "out/mandate.signed.json", need("AGENT_BADGE"));
   const ref = mandate.mandate.credential;
   const owner = process.env.OWNER_WALLET_FILE ? loadWalletExport(process.env.OWNER_WALLET_FILE) : undefined;
-  const sw = ref && owner ? new ConcordiumStopSwitch(grpc, owner, ref) : undefined;
+  const sw = ref ? new ConcordiumStopSwitch(grpc, mandate.mandate.owner, ref, owner?.signer) : undefined;
   const ledgerFile = process.env.AGENT_LEDGER_FILE ?? "out/agent-ledger.jsonl";
   return {
     agentName: process.env.AGENT_NAME ?? "Your agent",
@@ -34,8 +34,9 @@ async function liveBackend(): Promise<OwnerBackend> {
     ledger: () => new AuditLedger(existsSync(ledgerFile) ? ledgerFile : undefined),
     explorer: (tx) => explorerTx(cfg, tx),
     credentialStatus: async () => (sw ? sw.status() : ref ? "unverifiable" : "none"),
-    stop: sw ? () => sw.stop() : undefined,
-    resume: sw ? () => sw.resume() : undefined,
+    stop: sw && owner ? () => sw.stop() : undefined,
+    resume: sw && owner ? () => sw.resume() : undefined,
+    walletTx: sw ? { plan: (k) => sw.plan(k), settle: (k, tx) => sw.settle(k, tx) } : undefined,
   };
 }
 

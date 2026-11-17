@@ -15,4 +15,5 @@ const port = Number(process.env.OWNER_CONSOLE_PORT ?? 4040);
 const live = process.argv.includes("--live");
 const app = live ? await liveApp(port) : await mockApp(port);
 console.log(`Signet (${app.backend.network})\nOwner page: ${app.url}`);
+if (live && !existsSync(process.env.OWNER_WALLET_BUNDLE ?? "dist/owner/owner-wallet.js")) console.log("To sign Stop in your wallet, build the page's wallet helper first: npm run web:owner");
 for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => (app.close(), process.exit(0)));

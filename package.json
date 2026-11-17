@@ -27,7 +27,8 @@
     "web:dev": "vite --config web/vite.config.ts",
     "web:build": "vite build --config web/vite.config.ts",
     "owner": "tsx scripts/owner.ts",
-    "app": "tsx scripts/app.ts"
+    "app": "tsx scripts/app.ts",
+    "web:owner": "vite build --config web/vite.owner.config.ts"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.325",

@@ -6,6 +6,8 @@ import { buildEvidencePack, evidenceMarkdown } from "../core/evidence.js";
 import type { AuditLedger } from "../core/ledger.js";
 import type { SignedMandate } from "../core/mandate.js";
 import type { ApprovalCard, PresentationWallet } from "../core/types.js";
+import type { WalletTxPlan } from "../concordium/stop.js";
+import { existsSync, readFileSync } from "node:fs";
 import { ownerSnapshot } from "./snapshot.js";
 import { money, REASON_WORDS } from "./words.js";
 
@@ -25,6 +27,8 @@ export interface OwnerBackend {
   /** Stop: revoke the mandate credential. Resume: restore it. Return the transaction hash, if any. */
   stop?(): Promise<string | undefined>;
   resume?(): Promise<string | undefined>;
+  /** Stop and Resume signed in the owner's own wallet: the server plans and dry-runs, the wallet signs. */
+  walletTx?: { plan(kind: "stop" | "resume"): Promise<WalletTxPlan>; settle(kind: "stop" | "resume", tx: string): Promise<string> };
   /** Things the owner can ask the agent to do from the page; each run returns a one-line outcome. */
   tasks?: { id: string; label: string; detail?: string }[];
   runTask?(id: string): Promise<string>;
@@ -67,7 +71,7 @@ export class OwnerConsole implements PresentationWallet {
       // 'wasm-unsafe-eval': the Concordium wallet's injected provider compiles WebAssembly in the page.
       res.setHeader(
         "Content-Security-Policy",
-        "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self'; img-src 'self' data:",
+        "default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self'; img-src 'self' data:",
       );
       res.setHeader("X-Frame-Options", "DENY");
       res.setHeader("Referrer-Policy", "no-referrer");
@@ -76,8 +80,39 @@ export class OwnerConsole implements PresentationWallet {
     const guard = (req: express.Request, res: express.Response, next: express.NextFunction) =>
       req.get("x-signet-owner") === this.token ? next() : res.status(403).json({ error: "missing_owner_token" });
 
-    app.get("/", (_req, res) => res.type("html").send(pageHtml(this.token, this.b.agentName)));
-    app.get("/api/state", async (_req, res) => res.json(await this.state()));
+    app.get("/", (_req, res) => res.type("html").send(pageHtml(this.token, this.b.agentName, this.walletBundle() !== undefined)));
+    // The page's wallet helper (built by `npm run web:owner`): builds the typed contract update for the wallet.
+    app.get("/owner-wallet.js", (_req, res) => {
+      const f = this.walletBundle();
+      if (!f) return res.status(404).type("text/plain").send("not built: npm run web:owner");
+      res.type("application/javascript").send(readFileSync(f));
+    });
+    app.post("/api/wallet-tx/:kind/plan", guard, async (req, res) => {
+      const kind = req.params.kind;
+      if (!this.b.walletTx || (kind !== "stop" && kind !== "resume")) return res.status(404).json({ error: "not_available" });
+      try {
+        res.json(await this.b.walletTx.plan(kind));
+      } catch (e) {
+        res.status(409).json({ error: String((e as Error).message ?? e).slice(0, 200) });
+      }
+    });
+    app.post("/api/wallet-tx/:kind/settle", guard, async (req, res) => {
+      const kind = req.params.kind;
+      const tx = String((req.body as { tx?: unknown })?.tx ?? "");
+      if (!this.b.walletTx || (kind !== "stop" && kind !== "resume")) return res.status(404).json({ error: "not_available" });
+      await this.act(res, async () => {
+        const h = await this.b.walletTx!.settle(kind, tx);
+        this.note(kind === "stop" ? "You stopped the agent everywhere, signed in your wallet." : "You resumed the agent, signed in your wallet.", kind === "stop" ? "bad" : "ok");
+        return h;
+      });
+    });
+    app.get("/api/state", async (_req, res) => {
+      try {
+        res.json(await this.state());
+      } catch (e) {
+        res.status(500).json({ error: String((e as Error).message ?? e).slice(0, 200) });
+      }
+    });
     app.post("/api/stop", guard, (_req, res) => this.act(res, this.b.stop));
     app.post("/api/resume", guard, (_req, res) => this.act(res, this.b.resume));
     app.post("/api/approvals/:id", guard, (req, res) => {
@@ -112,6 +147,11 @@ export class OwnerConsole implements PresentationWallet {
     return app;
   }
 
+  private walletBundle(): string | undefined {
+    const f = process.env.OWNER_WALLET_BUNDLE ?? "dist/owner/owner-wallet.js";
+    return existsSync(f) ? f : undefined;
+  }
+
   private async act(res: express.Response, fn: (() => Promise<string | undefined>) | undefined) {
     if (!fn) return res.status(404).json({ error: "not_available" });
     if (this.busy) return res.status(409).json({ error: "busy" });
@@ -142,6 +182,7 @@ export class OwnerConsole implements PresentationWallet {
       decimals: this.b.decimals,
       credentialState: credential,
       canStop: Boolean(this.b.stop),
+      walletStop: Boolean(this.b.walletTx) && this.walletBundle() !== undefined,
       tasks: (this.b.tasks ?? []).map((t) => ({ ...t, running: this.running === t.id })),
       busy: Boolean(this.running),
       approvals: [...this.pending.values()].map(({ done: _d, ...p }) => p),
@@ -220,7 +261,7 @@ a{color:var(--jasper)}
 :focus-visible{outline:2px solid var(--jasper);outline-offset:2px}
 `;
 
-function pageHtml(token: string, agentName: string): string {
+function pageHtml(token: string, agentName: string, walletBundle = false): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Signet · ${esc(agentName)}</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Marcellus&family=Hanken+Grotesk:wght@400;500;600&family=Red+Hat+Mono:wght@400;500&display=swap">
@@ -299,6 +340,7 @@ details p{font:400 13px/20px "Red Hat Mono",ui-monospace,monospace;word-break:br
 <div class="seg" role="group" aria-label="Show orders"><button id="fToday" aria-pressed="true">Today</button><button id="fAll" aria-pressed="false">All</button></div></div><div id="orders"></div></section>
 <section><p class="caption" id="foot"></p></section>
 </main>
+${walletBundle ? '<script src="/owner-wallet.js"></script>' : ""}
 <script>
 const TOKEN = ${JSON.stringify(token)};
 const $ = (id) => document.getElementById(id);
@@ -381,9 +423,10 @@ function render() {
     $("stopText").textContent = "Revokes the mandate on Concordium. Every merchant refuses the agent from the next block, wherever it shops.";
   }
   $("stopBtn").textContent = confirming ? "Confirm: stop " + S.agentName : "Stop " + S.agentName;
-  $("stopBtn").hidden = !S.canStop || stopped || S.credentialState === "none";
+  const canAct = S.canStop || S.walletStop;
+  $("stopBtn").hidden = !canAct || stopped || S.credentialState === "none";
   $("cancelBtn").hidden = !confirming;
-  $("resumeBtn").hidden = !S.canStop || !stopped;
+  $("resumeBtn").hidden = !canAct || !stopped;
   renderApprovals();
   $("taskbox").hidden = !S.tasks.length;
   $("taskTitle").textContent = "Ask " + S.agentName;
@@ -424,16 +467,25 @@ async function post(path, body) {
 }
 const lockAll = (v) => ["stopBtn", "resumeBtn", "cancelBtn"].forEach((id) => ($(id).disabled = v));
 $("stopBtn").onclick = async () => {
-  if (!confirming) { confirming = true; $("stopBtn").hidden = false; $("stopBtn").textContent = "Confirm: stop " + S.agentName; $("cancelBtn").hidden = false; $("msg").textContent = "Press again to stop. This sends a transaction from your account."; return; }
-  lockAll(true); $("msg").textContent = "Revoking on Concordium…";
-  try { const j = await post("/api/stop"); $("msg").innerHTML = "Stopped. " + (j.explorer ? '<a href="' + esc(j.explorer) + '" target="_blank" rel="noopener">See the transaction</a>' : ""); }
+  if (!confirming) { confirming = true; $("stopBtn").hidden = false; $("stopBtn").textContent = "Confirm: stop " + S.agentName; $("cancelBtn").hidden = false; $("msg").textContent = S.walletStop ? "Press again, then sign in your wallet. Every merchant refuses the agent from the next block." : "Press again to stop. This sends a transaction from your account."; return; }
+  lockAll(true); $("msg").textContent = S.walletStop ? "Sign Stop in your wallet…" : "Revoking on Concordium…";
+  try { const j = await act("stop"); $("msg").innerHTML = "Stopped. " + (j.explorer ? '<a href="' + esc(j.explorer) + '" target="_blank" rel="noopener">See the transaction</a>' : ""); }
   catch (e) { $("msg").textContent = "Not stopped: " + e.message; }
   confirming = false; lockAll(false); await load();
 };
+// Stop and Resume: signed in the owner's wallet when the page can (the server only plans and dry-runs),
+// otherwise by the server with an owner key (offline demo, or a key file on this machine).
+async function act(kind) {
+  if (!S.walletStop || !window.signetWallet) return post("/api/" + kind);
+  const plan = await post("/api/wallet-tx/" + kind + "/plan");
+  const tx = await window.signetWallet.sendPlanned(plan);
+  $("msg").textContent = "Sent from your wallet. Waiting for Concordium to finalize…";
+  return post("/api/wallet-tx/" + kind + "/settle", { tx });
+}
 $("cancelBtn").onclick = () => { confirming = false; $("msg").textContent = ""; render(); };
 $("resumeBtn").onclick = async () => {
-  lockAll(true); $("msg").textContent = "Restoring on Concordium…";
-  try { const j = await post("/api/resume"); $("msg").innerHTML = "Resumed. " + (j.explorer ? '<a href="' + esc(j.explorer) + '" target="_blank" rel="noopener">See the transaction</a>' : ""); }
+  lockAll(true); $("msg").textContent = S.walletStop ? "Sign Resume in your wallet…" : "Restoring on Concordium…";
+  try { const j = await act("resume"); $("msg").innerHTML = "Resumed. " + (j.explorer ? '<a href="' + esc(j.explorer) + '" target="_blank" rel="noopener">See the transaction</a>' : ""); }
   catch (e) { $("msg").textContent = "Not resumed: " + e.message; }
   lockAll(false); await load();
 };
