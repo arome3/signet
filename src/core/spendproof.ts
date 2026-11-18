@@ -33,7 +33,9 @@ export interface AccountTxView {
   blockHeight: bigint;
   /** Block slot time, ms since the epoch. */
   blockTime: number;
-  transfers: { from: string; to: string; asset: string; amount: string }[];
+  transfers: { from: string; to: string; asset: string; amount: string; /** Paid out of a lock: already counted when the lock was funded. */ viaLock?: string }[];
+  /** Locks this transaction created and funded (pay on delivery): spending at funding time. */
+  lockFunded?: { asset: string; amount: string }[];
 }
 
 export interface SpendChainReader {
@@ -86,8 +88,13 @@ export async function checkSpendProof(
       const tx = await reader.accountTx(h);
       if (!tx) return { issues: ["spend_proof_unverifiable"] };
       if (tx.sender !== expected.account || tx.blockHeight <= from) return { issues: ["spend_proof_foreign_tx"] };
-      for (const t of tx.transfers) {
-        if (t.from !== expected.account || t.asset !== expected.asset || expected.internal?.includes(t.to)) continue;
+      const outgoing = [
+        ...tx.transfers.filter((t) => t.from === expected.account && !t.viaLock && !expected.internal?.includes(t.to)),
+        // Funding a lock commits the money (only the merchant can be paid from it): counted now, not at capture.
+        ...(tx.lockFunded ?? []),
+      ];
+      for (const t of outgoing) {
+        if (t.asset !== expected.asset) continue;
         const a = BigInt(t.amount);
         total += a;
         if (new Date(tx.blockTime).toISOString().slice(0, 10) === day) today += a;

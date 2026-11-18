@@ -114,6 +114,14 @@ export async function verifyReceipt(
   await run("payment_on_chain", async () => {
     if (r.network !== deps.chain.network) return "network_mismatch";
     if (!merchantAccounts.includes(r.payTo)) return "payto_not_merchant_account";
+    // Pay on delivery: the transaction funded a lock payable only to the merchant, for this order.
+    if (r.hold) {
+      if (!deps.chain.lockFunding) return "hold_unverifiable";
+      const f = await deps.chain.lockFunding(r.txHash);
+      if (!f) return "hold_tx_not_found";
+      if (f.lockId !== r.hold.lockId || f.owner !== r.payer || f.token !== r.asset || f.amount !== r.paid || f.recipients.length !== 1 || f.recipients[0] !== r.payTo) return "hold_does_not_match_receipt";
+      return f.order === r.orderHash ? undefined : "hold_not_for_order";
+    }
     const transfers = await deps.chain.transfers(r.txHash);
     if (!transfers) return "payment_tx_not_found";
     const hits = transfers.filter((t) => t.from === r.payer && t.to === r.payTo && t.asset === r.asset && t.amount === r.paid);

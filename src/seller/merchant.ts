@@ -15,6 +15,11 @@ import { checkSpendProof, type SpendChainReader } from "../core/spendproof.js";
 import { checkDelegationChain, evaluateChain } from "../core/delegation.js";
 import { computeTrackRecord, signTrackRecord } from "../core/trackrecord.js";
 import { bondSpec, type LockBook } from "../core/bond.js";
+import { HOLD_SCHEME } from "../core/hold.js";
+import type { OrderPromise } from "../core/clearing.js";
+
+/** The earliest expiry a pay-on-delivery lock may have: delivery deadline plus the appeal window. */
+const holdUntil = (p: OrderPromise) => Date.parse(p.deliverBy) + p.appealSeconds * 1000;
 import { ap2Currency, toMinor, verifyAp2Payment } from "../core/ap2.js";
 import { verifyRequest } from "../core/httpsig.js";
 import type { LogPublisher, WitnessResponse } from "../core/witness.js";
@@ -115,6 +120,12 @@ export interface SellerConfig {
      * the buyer, payable only by the arbiter until the appeal window ends (core/bond.ts). Devnet locks live.
      */
     bond?: LockBook;
+    /**
+     * Pay on delivery (needs `arbiter` and a rail with the signet-hold scheme): the agent pays with a lock
+     * payable only to this merchant, and captures from it what the signed delivery note says was delivered
+     * (core/hold.ts). This book reads the agent's lock and releases what was not captured back to it.
+     */
+    holds?: LockBook;
   };
   /**
    * x402 offer-and-receipt: signs offers (402) and receipts (settlement) with this Ed25519 key. Publish
@@ -284,7 +295,7 @@ export function createMerchantApp(cfg: SellerConfig) {
               appealSeconds: cfg.clearing.appealSeconds ?? 7 * 86400,
               acceptance: "lines_and_quantities" as const,
               ...(cfg.clearing.arbiter ? { arbiter: cfg.clearing.arbiter } : {}),
-              ...(cfg.clearing.bond && cfg.clearing.arbiter ? { bonded: true } : {}),
+              ...(cfg.clearing.holds && cfg.clearing.arbiter ? { payOnDelivery: true } : cfg.clearing.bond && cfg.clearing.arbiter ? { bonded: true } : {}),
             },
           }
         : {}),
@@ -293,7 +304,8 @@ export function createMerchantApp(cfg: SellerConfig) {
     const session = "ses_" + randomHex(16);
     const challenge = newChallenge(cfg.badge, orderHash, { session });
     const merchantProof: BadgeProof = await proveBadge(cfg.badge, cfg.prover, newChallenge(buyerBadge, orderHash, { session, nonce: buyerNonce, ttlSeconds: 300 }));
-    const requirements = await cfg.rail.requirements({ payTo: cfg.payTo, asset: cfg.asset, amount: total, memo: orderMemo(orderHash) });
+    const pod = order.promise?.payOnDelivery && order.promise.arbiter ? { arbiter: order.promise.arbiter, until: holdUntil(order.promise), orderHash } : undefined;
+    const requirements = await cfg.rail.requirements({ payTo: cfg.payTo, asset: cfg.asset, amount: total, memo: orderMemo(orderHash), ...(pod ? { hold: pod } : {}) });
     const ageRequest = ageOver && cfg.proofs ? await cfg.proofs.requester.create(ageSpec(ageOver, orderHash, cfg.proofs.ageIssuers)) : undefined;
     pending.set(order.id, { state: "quoted", order, orderHash, session, challenge, requirements, buyerBadge, ageOver, ageRequest, merchantProof });
     store.save();
@@ -338,8 +350,8 @@ export function createMerchantApp(cfg: SellerConfig) {
     if (state !== "captured") void publishLog();
     store.save();
   };
-  async function openClearing(order: Order, orderHash: string, who: { owner: string; buyer: string; payer: string; paid: bigint; asset: string }) {
-    const c = { rec: { orderId: order.id, orderHash, state: "captured" as ClearingState, promise: order.promise, provisionalUntil: new Date().toISOString(), history: [] } as ClearingRecord, order, ...who };
+  async function openClearing(order: Order, orderHash: string, who: { owner: string; buyer: string; payer: string; paid: bigint; asset: string }, hold?: { lockId: string; tx: string; until: string }) {
+    const c = { rec: { orderId: order.id, orderHash, state: "captured" as ClearingState, promise: order.promise, provisionalUntil: new Date().toISOString(), history: [], ...(hold ? { hold: { ...hold, held: who.paid.toString() } } : {}) } as ClearingRecord, order, ...who };
     clearing.set(order.id, c);
     setState(c, "captured");
     // The refund bond: lock what the buyer paid, payable to the buyer by the arbiter only, until appeals end.
@@ -378,6 +390,8 @@ export function createMerchantApp(cfg: SellerConfig) {
     const approval = req.body?.approval as ConsentResult | undefined;
     const issues: string[] = [];
     if (c.rec.state !== "delivered") issues.push(`complaint_not_open:${c.rec.state}`);
+    // Pay on delivery: a shortfall is settled by capturing less, not by a refund.
+    if (c.rec.hold && c.rec.hold.captured === undefined) issues.push("capture_instead_of_complaint");
     if (!complaint || complaint.v !== 1 || complaint.orderId !== c.rec.orderId || complaint.orderHash !== c.rec.orderHash || complaint.asset !== c.asset || !Array.isArray(complaint.failed) || complaint.failed.length === 0 || !/^\d+$/.test(String(complaint.refund)))
       return reject(res, 400, ["complaint_malformed"]);
     if (BigInt(complaint.refund) > c.paid) issues.push("refund_exceeds_payment");
@@ -401,6 +415,36 @@ export function createMerchantApp(cfg: SellerConfig) {
       c.rec.resolution = { resolution, signature: await signAs(cfg.prover, "signet-resolution", resolution) };
       setState(c, "refunded", refundTx, { refund: claimed.toString(), by: "merchant" });
     }
+    res.json({ ...c.rec, finality: finality(c.rec) });
+  }));
+
+  // Pay on delivery: the agent reports its capture from the lock. The merchant reads the lock itself (it can
+  // only have paid this merchant: the one recipient), checks it covers what its own signed note says was
+  // delivered, then releases the rest back to the agent at once. A short capture is left to the arbiter,
+  // who can pay the merchant from the lock until it expires.
+  app.post("/orders/:id/capture", guarded(async (req: Request, res: Response) => {
+    const c = clearing.get(req.params.id);
+    if (!c) return reject(res, 404, ["unknown_order"]);
+    const h = c.rec.hold;
+    if (!h || !cfg.clearing?.holds) return reject(res, 409, ["not_pay_on_delivery"]);
+    if (h.captured !== undefined) return res.json({ ...c.rec, finality: finality(c.rec) });
+    if (c.rec.state !== "delivered" || !c.rec.delivery) return reject(res, 409, [`not_delivered:${c.rec.state}`]);
+    const captureTx = req.body?.captureTx;
+    if (captureTx !== undefined && (typeof captureTx !== "string" || !/^[0-9a-f]{64}$/i.test(captureTx))) return reject(res, 400, ["capture_malformed"]);
+    const lock = await cfg.clearing.holds.info(h.lockId).catch(() => undefined);
+    if (!lock) return reject(res, 502, ["hold_unverifiable"]);
+    const captured = BigInt(h.held) - lock.amount;
+    const owed = BigInt(c.order.total) - deliveryShortfall(c.order, c.rec.delivery.note).refund;
+    if (captured < owed) {
+      cfg.ledger.append({ type: "clearing", actor: cfg.badge, orderId: c.rec.orderId, data: { event: "capture_short", captured: captured.toString(), owed: owed.toString(), lockId: h.lockId } });
+      return reject(res, 409, [`capture_short:${captured}/${owed}`]);
+    }
+    h.captured = captured.toString();
+    h.captureTx = captureTx;
+    if (lock.amount > 0n) h.releaseTx = await cfg.clearing.holds.release(h.lockId, cfg.payTo, lock.amount).catch(() => undefined);
+    cfg.ledger.append({ type: "clearing", actor: cfg.badge, orderId: c.rec.orderId, data: { event: "captured", captured: h.captured, captureTx, released: lock.amount.toString(), releaseTx: h.releaseTx, lockId: h.lockId } });
+    store.save();
+    void publishLog();
     res.json({ ...c.rec, finality: finality(c.rec) });
   }));
 
@@ -681,6 +725,10 @@ export function createMerchantApp(cfg: SellerConfig) {
 
     const s = await cfg.rail.settle(payment, p.requirements);
     if (!s.success) return refuse(402, [`settlement_failed:${s.errorReason}`], proof.badge);
+    // Pay on delivery: the settled transaction funded the agent's lock; the receipt names it.
+    const heldIn = p.order.promise?.payOnDelivery ? (s.extensions?.[HOLD_SCHEME] as { lockId?: string } | undefined)?.lockId : undefined;
+    if (p.order.promise?.payOnDelivery && !heldIn) return refuse(502, ["hold_lock_unknown"], proof.badge);
+    const holdInfo = heldIn ? { lockId: heldIn, until: new Date(holdUntil(p.order.promise!)).toISOString() } : undefined;
     const receipt: Receipt = await signReceipt(
       {
         v: 1,
@@ -697,6 +745,7 @@ export function createMerchantApp(cfg: SellerConfig) {
         payTo: p.requirements.payTo,
         mandateHash: mandateCheck.hash,
         settledAt: new Date().toISOString(),
+        ...(holdInfo ? { hold: holdInfo } : {}),
       },
       cfg.prover,
     );
@@ -704,14 +753,14 @@ export function createMerchantApp(cfg: SellerConfig) {
     p.paid = receipt;
     store.addReceived(proof.badge, receipt.asset, BigInt(receipt.paid));
     store.save();
-    cfg.ledger.append({ type: "payment_settled", actor: cfg.badge, orderId, data: { amount: receipt.paid, asset: receipt.asset, txHash: s.transaction, buyer: proof.badge, direction: "in" } });
+    cfg.ledger.append({ type: "payment_settled", actor: cfg.badge, orderId, data: { amount: receipt.paid, asset: receipt.asset, txHash: s.transaction, buyer: proof.badge, direction: "in", ...(holdInfo ? { held: true, lockId: holdInfo.lockId } : {}) } });
     let digital: DigitalDelivery | undefined;
     if (cfg.digital) {
       const content = await cfg.digital(p.order);
       digital = { v: 1, orderId, orderHash: p.orderHash, content, signature: await signAs(cfg.prover, "signet-content", { orderId, orderHash: p.orderHash, contentHash: hashOf(content) }) };
     }
     cfg.ledger.append({ type: "delivery", actor: cfg.badge, orderId, data: { receiptHash: hashOf(receipt), ...(digital ? { contentHash: hashOf(digital.content) } : {}) }, privateRecord: receipt });
-    if (cfg.clearing && mandateOwner) await openClearing(p.order, p.orderHash, { owner: mandateOwner, buyer: proof.badge, payer: receipt.payer, paid: BigInt(receipt.paid), asset: receipt.asset });
+    if (cfg.clearing && mandateOwner) await openClearing(p.order, p.orderHash, { owner: mandateOwner, buyer: proof.badge, payer: receipt.payer, paid: BigInt(receipt.paid), asset: receipt.asset }, holdInfo && { ...holdInfo, tx: s.transaction });
     void publishLog();
     if (cfg.offerKey)
       s.extensions = { ...(s.extensions ?? {}), [OFFER_RECEIPT]: { info: { receipt: signReceiptArtifact({ version: 1, network: s.network, resourceUrl: resourceUrlOf(orderId), payer: receipt.payer, issuedAt: Math.floor(Date.now() / 1000) }, cfg.offerKey.privateKey, cfg.offerKey.publicKey) } } };

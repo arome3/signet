@@ -112,7 +112,7 @@ export interface PaymentRail {
    * Seller side: requirements for a price, with the facilitator as fee payer. `memo` (see core/memo.ts)
    * goes in `extra.memo`; the payment must then carry exactly that memo or `verify` refuses it.
    */
-  requirements(input: { payTo: string; asset: string; amount: bigint; memo?: string; maxTimeoutSeconds?: number }): Promise<PaymentRequirements>;
+  requirements(input: { payTo: string; asset: string; amount: bigint; memo?: string; maxTimeoutSeconds?: number; /** Pay on delivery: ask for a lock (scheme signet-hold) instead of a transfer. */ hold?: { arbiter: string; until: number; orderHash: string } }): Promise<PaymentRequirements>;
   /** Buyer side: build and sender-sign the payment, with `extra.memo` on the transfer when present. */
   createPayment(req: PaymentRequirements): Promise<PaymentPayload>;
   /** Seller/facilitator side. */
@@ -129,7 +129,9 @@ export interface ChainReader {
   readonly network: string;
   registeredData(txHash: string): Promise<{ sender: string; data: Uint8Array } | undefined>;
   /** Token transfers in a transaction; amounts in atomic units; `memo` is the decoded memo text, if any. */
-  transfers(txHash: string): Promise<{ from: string; to: string; asset: string; amount: string; memo?: string }[] | undefined>;
+  transfers(txHash: string): Promise<{ from: string; to: string; asset: string; amount: string; memo?: string; viaLock?: string }[] | undefined>;
+  /** The lock a transaction created and funded (pay on delivery), as created. Optional: readers without it cannot verify holds. */
+  lockFunding?(txHash: string): Promise<{ lockId: string; owner: string; token: string; recipients: string[]; amount: string; order?: string } | undefined>;
 }
 
 /**

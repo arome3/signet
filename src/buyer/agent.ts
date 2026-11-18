@@ -10,6 +10,7 @@ import { checkDelegationChain, delegationHash, effectiveMandate, evaluateChain, 
 import { checkTrackRecord } from "../core/trackrecord.js";
 import { ap2Currency, closePayment, toMinor } from "../core/ap2.js";
 import { checkBond, type LockBook } from "../core/bond.js";
+import { captureAmount, checkHold, HOLD_SCHEME } from "../core/hold.js";
 import type { AuditLedger } from "../core/ledger.js";
 import { H, type DigitalDelivery, type MandateHeader, type Order, type Receipt, type ReceiptProof, type SignetOffer } from "../core/protocol.js";
 import { receiptBody } from "../core/receipt.js";
@@ -106,7 +107,7 @@ export interface BuyerConfig {
    */
   ap2?: { openPayment: () => string | undefined; decimals?: number };
   /** Reads locks from chain, to check a bonded merchant's refund bond for each order (core/bond.ts). */
-  locks?: Pick<LockBook, "info">;
+  locks?: Pick<LockBook, "info"> & Partial<Pick<LockBook, "send">>;
   /** This agent's own log: C2SP checkpoints of its ledger, cosigned by a witness after each payment. */
   log?: { publisher: LogPublisher; witness?: (body: string) => Promise<WitnessResponse>; anchor?: AnchorSink };
   /** Refuse merchants whose 402 has no x402 offer signed by a key their domain authorises. */
@@ -119,7 +120,9 @@ export interface BuyerConfig {
 }
 
 export type DeliveryOutcome = {
-  status: "delivered" | "refunded" | "disputed" | "complaint_not_approved" | "complaint_refused" | "no_delivery_note" | "unknown_order";
+  status: "delivered" | "refunded" | "disputed" | "complaint_not_approved" | "complaint_refused" | "no_delivery_note" | "unknown_order" | "paid_on_delivery" | "capture_failed";
+  /** Pay on delivery: what was captured from the hold for the merchant, and what went back to us. */
+  capture?: { captured: string; released?: string; captureTx?: string; lockId: string };
   failed: string[];
   /** For a bonded promise: whether the merchant's refund bond for this order is really there. */
   bond?: { ok: boolean; issues: string[]; lockId?: string };
@@ -261,9 +264,10 @@ export class SignetBuyer {
     for (const e of this.cfg.ledger.all) {
       // Our payments, our log anchors, and approval-request anchors when our own account paid for them
       // (the chain check below keeps only transactions this account actually sent).
-      const h = e.type === "consent_result" ? e.data.requestAnchorTx : e.data.txHash;
+      const h = e.type === "consent_result" ? e.data.requestAnchorTx : e.type === "clearing" ? e.data.captureTx : e.data.txHash;
       const ours =
         (e.type === "payment_settled" && e.actor === this.cfg.badge && e.data.direction !== "in") ||
+        (e.type === "clearing" && e.data.event === "captured" && e.actor === this.cfg.badge) ||
         (e.type === "anchor" && e.actor === this.cfg.badge) ||
         (e.type === "consent_result" && e.actor === this.cfg.badge);
       if (!ours || typeof h !== "string" || seen.has(h)) continue;
@@ -344,6 +348,8 @@ export class SignetBuyer {
       return { ...(bond ? { bond } : {}), status: "no_delivery_note", failed: [], record: rec };
     }
     const { failed, refund } = deliveryShortfall(o.order, d.note);
+    // Pay on delivery: no refund to ask for. Capture exactly the price of what the signed note says arrived.
+    if (o.order.promise?.payOnDelivery) return this.capture(o, rec, failed, refund);
     if (failed.length === 0) {
       ledger.append({ type: "clearing", actor: badge, orderId, data: { state: "delivered_as_promised", note: hashOf(d.note) } });
       return { ...(bond ? { bond } : {}), status: "delivered", failed, record: rec };
@@ -373,6 +379,46 @@ export class SignetBuyer {
     ledger.append({ type: "clearing", actor: badge, orderId, data: { state: after.state ?? "complaint_refused", refundTx: after.resolution?.resolution.refundTx, reasons: after.reasons }, privateRecord: { complaint, approval: answer } });
     if (!r.ok) return { ...(bond ? { bond } : {}), status: "complaint_refused", failed, reasons: after.reasons };
     return { ...(bond ? { bond } : {}), status: after.state === "refunded" ? "refunded" : "disputed", failed, refund: refund.toString(), record: after };
+  }
+
+  /**
+   * Pay on delivery: checks the lock is our hold for this order, sends the merchant the price of what was
+   * delivered from it, and tells the merchant, which releases the rest back to us. Fail closed: a lock
+   * that is not exactly our hold is not paid from.
+   */
+  private async capture(o: NonNullable<ReturnType<SignetBuyer["recoverPaidOrder"]>>, rec: ClearingRecord, failed: string[], shortfall: bigint): Promise<DeliveryOutcome> {
+    const { ledger, badge } = this.cfg;
+    const orderId = rec.orderId;
+    const h = rec.hold;
+    const p = o.order.promise!;
+    if (h?.captured !== undefined) return { status: "paid_on_delivery", failed, capture: { captured: h.captured, captureTx: h.captureTx, lockId: h.lockId }, record: rec };
+    const account = this.cfg.prover.account;
+    const issues =
+      !this.cfg.locks || !h || !p.arbiter
+        ? [!h ? "hold_missing" : "hold_unverifiable"]
+        : checkHold(await this.cfg.locks.info(h.lockId).catch(() => undefined), { payer: account, merchant: o.payTo, arbiter: p.arbiter, token: o.order.asset, amount: BigInt(o.order.total), until: Date.parse(p.deliverBy) + p.appealSeconds * 1000, orderHash: o.orderHash });
+    if (issues.length) {
+      ledger.append({ type: "clearing", actor: badge, orderId, data: { event: "capture_refused", issues } });
+      return { status: "capture_failed", failed, reasons: issues, record: rec };
+    }
+    const amount = captureAmount(BigInt(o.order.total), shortfall);
+    let captureTx: string | undefined;
+    if (amount > 0n) {
+      try {
+        if (!this.cfg.locks?.send) throw new Error("no_lock_sender");
+        captureTx = await this.cfg.locks.send(h!.lockId, account, o.payTo, amount, orderMemo(o.orderHash));
+      } catch (e) {
+        ledger.append({ type: "clearing", actor: badge, orderId, data: { event: "capture_failed", error: String((e as Error).message).slice(0, 120) } });
+        return { status: "capture_failed", failed, reasons: ["capture_not_sent"], record: rec };
+      }
+    }
+    // Logged before telling the merchant: the capture is our transaction, so our spend proof must list it.
+    ledger.append({ type: "clearing", actor: badge, orderId, data: { event: "captured", captured: amount.toString(), captureTx, failed, lockId: h!.lockId } });
+    const r = await this.f(new URL(`/orders/${orderId}/capture`, o.merchantUrl), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(captureTx ? { captureTx } : {}) }).catch(() => undefined);
+    const after = (await r?.json().catch(() => undefined)) as (ClearingRecord & { reasons?: string[] }) | undefined;
+    const released = after?.hold?.captured !== undefined ? (BigInt(o.order.total) - amount).toString() : undefined;
+    ledger.append({ type: "clearing", actor: badge, orderId, data: { event: "capture_acknowledged", ok: !!r?.ok, released, reasons: after?.reasons } });
+    return { status: "paid_on_delivery", failed, capture: { captured: amount.toString(), ...(released ? { released } : {}), ...(captureTx ? { captureTx } : {}), lockId: h!.lockId }, ...(r?.ok ? {} : { reasons: after?.reasons ?? ["merchant_unreachable"] }), record: after ?? rec };
   }
 
   private async trackRecordOf(merchantUrl: string, merchant: { badge: string; owner?: string; agentWallet?: string }) {
@@ -470,6 +516,14 @@ export class SignetBuyer {
     if (req.amount !== offer.order.total || req.asset !== offer.order.asset) merchantIssues.push("payment_terms_mismatch");
     // The transfer will carry this memo on chain; it must name this order and nothing else.
     if (req.extra?.memo !== orderMemo(offer.orderHash)) merchantIssues.push("payment_memo_not_order");
+    // Pay on delivery: the hold asked for must be the one the signed offer promised (same arbiter, long enough, this order).
+    const pod = offer.order.promise?.payOnDelivery;
+    if (!!pod !== (req.scheme === HOLD_SCHEME)) merchantIssues.push("payment_scheme_not_promised");
+    else if (pod) {
+      const ht = req.extra?.hold as { arbiter?: string; until?: number; orderHash?: string } | undefined;
+      const pr = offer.order.promise!;
+      if (!pr.arbiter || ht?.arbiter !== pr.arbiter || ht.orderHash !== offer.orderHash || typeof ht.until !== "number" || ht.until < Date.parse(pr.deliverBy) + pr.appealSeconds * 1000) merchantIssues.push("hold_terms_not_promised");
+    }
     if (offer.merchantProof.badge !== offer.merchant.badge) merchantIssues.push("merchant_proof_badge_mismatch");
     // The challenge we are asked to sign must be for this merchant, this session and this order;
     // otherwise we could be made to produce a proof that works somewhere else.
@@ -698,7 +752,7 @@ export class SignetBuyer {
         const settle = decodePaymentResponseHeader(payRes.headers.get(H.paymentResponse) ?? "");
         const receipt = (await payRes.json()) as Receipt;
         // Convert the hold: the settled entry and the removal happen together (no await in between).
-        ledger.append({ type: "payment_settled", actor: badge, orderId, data: { amount: req.amount, asset: req.asset, txHash: settle.transaction, network: settle.network, merchant: merchant.badge } });
+        ledger.append({ type: "payment_settled", actor: badge, orderId, data: { amount: req.amount, asset: req.asset, txHash: settle.transaction, network: settle.network, merchant: merchant.badge, ...(req.scheme === HOLD_SCHEME ? { held: true, lockId: (settle.extensions?.[HOLD_SCHEME] as { lockId?: string } | undefined)?.lockId } : {}) } });
         this.reservations.delete(orderId);
         hold.id = undefined;
         // Money has moved, so this cannot undo the purchase; it records whether the receipt is usable evidence.

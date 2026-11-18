@@ -26,6 +26,8 @@ export interface OwnerOrder {
   delegated?: number;
   /** The merchant promised a refund bond; `ok` is set once the agent has checked the lock on chain. */
   bond?: { ok?: boolean; issues: string[]; lockId?: string };
+  /** Pay on delivery: held in a lock, then captured for what arrived; the rest came back. */
+  hold?: { held: string; lockId?: string; captured?: string; released?: string; captureTx?: string; failed?: string[]; refused?: string[] };
   reasons: string[];
   paymentTx?: string;
   refund?: { amount?: string; tx?: string; failed?: string[] };
@@ -115,9 +117,16 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
       case "payment_settled":
         o.status = "paid";
         o.paymentTx = String(d.txHash ?? "");
+        if (d.held === true) o.hold = { held: String(d.amount ?? ""), lockId: d.lockId as string | undefined };
         if (utcDay(new Date(e.ts)) === day && d.asset === m.asset) spent += big(d.amount);
         break;
       case "clearing": {
+        if (o.hold && d.event === "captured") Object.assign(o.hold, { captured: String(d.captured ?? ""), captureTx: d.captureTx as string | undefined, failed: strs(d.failed) });
+        if (o.hold && d.event === "capture_acknowledged" && typeof d.released === "string") {
+          o.hold.released = d.released;
+          if (utcDay(new Date(e.ts)) === day) refunded += big(d.released);
+        }
+        if (o.hold && d.event === "capture_refused") o.hold.refused = strs(d.issues);
         if (d.event === "bond_checked") o.bond = { ok: d.ok === true, issues: strs(d.issues), lockId: d.lockId as string | undefined };
         if (d.state === "shortfall") o.refund = { amount: String(d.refund ?? ""), failed: strs(d.failed) };
         if (d.state === "refunded") {

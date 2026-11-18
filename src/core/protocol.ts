@@ -136,6 +136,8 @@ export interface ReceiptBody {
   /** Hash of the owner-signed mandate the merchant checked. */
   mandateHash?: string;
   settledAt: string;
+  /** Pay on delivery (core/hold.ts): `txHash` funded this lock; `paid` is held until the agent captures. */
+  hold?: { lockId: string; until: string };
 }
 
 export interface Receipt extends ReceiptBody {

@@ -23,7 +23,8 @@ import type {
   ProofRequester,
 } from "../core/types.js";
 import { atomicStatements, issuerIndex, readRequest } from "../core/proofs.js";
-import type { LockBook, LockView } from "../core/bond.js";
+import type { BondSpec, LockBook, LockView } from "../core/bond.js";
+import { checkHold, holdSpec, HOLD_SCHEME } from "../core/hold.js";
 import type { SpendChainReader } from "../core/spendproof.js";
 import { CIS4_TEMPLATE_MODULE, type CredentialEntryView, type CredentialRegistryReader, type CredentialState } from "../core/credential.js";
 
@@ -67,7 +68,7 @@ export class MockWorld {
   agents = new Map<string, AgentRecord>();
   dataRegistrations: { txHash: string; sender: string; data: string; ts: string }[] = [];
   /** Settled transfers by tx hash (stands in for the chain; a tx can only be included once). */
-  transfers = new Map<string, { from: string; to: string; asset: string; amount: string; sponsor: string; memo?: string }>();
+  transfers = new Map<string, { from: string; to: string; asset: string; amount: string; sponsor: string; memo?: string; viaLock?: string }>();
   facilitator: string;
   /** Mock DNS: TXT records at _signet.<domain>. */
   dnsTxt = new Map<string, string[]>();
@@ -140,7 +141,20 @@ export class MockWorld {
   // ---- Protocol-Level Locks (devnet semantics, modelled offline) -----------------------------------
   /** Locked funds stay the owner's but cannot be spent by it; here they sit in the lock until moved. */
   locks = new Map<string, { view: LockView }>();
+  /** Lock-create transactions: which lock each one funded, as created (for spend proofs and receipts). */
+  lockFundings = new Map<string, { lockId: string; owner: string; token: string; recipients: string[]; amount: string; order?: string }>();
   private nextLock = 1;
+
+  /** Creates and funds a lock from `owner`'s balance in one owner-sent transaction. */
+  createLock(owner: string, spec: BondSpec, txHash = randomHex(32)): { lockId: string; tx: string } {
+    if (this.balance(owner, spec.token) < spec.amount) throw new Error("insufficient_funds");
+    this.mustAccount(owner).balances.set(spec.token, this.balance(owner, spec.token) - spec.amount);
+    const id = `${this.nextLock++},0,0`;
+    this.locks.set(id, { view: { id, owner, token: spec.token, recipients: [...spec.recipients], amount: spec.amount, expiry: spec.expiry, grants: spec.grants.map((g) => ({ ...g, roles: [...g.roles] })), metadata: spec.metadata } });
+    this.lockFundings.set(txHash, { lockId: id, owner, token: spec.token, recipients: [...spec.recipients], amount: spec.amount.toString(), order: spec.metadata.signet.order });
+    this.recordTx(txHash, owner);
+    return { lockId: id, tx: txHash };
+  }
 
   lockBook(): LockBook {
     const world = this;
@@ -152,13 +166,7 @@ export class MockWorld {
     };
     return {
       async create(owner, spec) {
-        if (world.balance(owner, spec.token) < spec.amount) throw new Error("insufficient_funds");
-        world.mustAccount(owner).balances.set(spec.token, world.balance(owner, spec.token) - spec.amount);
-        const id = `${world.nextLock++},0,0`;
-        world.locks.set(id, { view: { id, owner, token: spec.token, recipients: [...spec.recipients], amount: spec.amount, expiry: spec.expiry, grants: spec.grants.map((g) => ({ ...g, roles: [...g.roles] })), metadata: spec.metadata } });
-        const tx = randomHex(32);
-        world.recordTx(tx, owner);
-        return { lockId: id, tx };
+        return world.createLock(owner, spec);
       },
       async send(id, sender, to, amount, memo) {
         const l = must(id);
@@ -169,7 +177,7 @@ export class MockWorld {
         l.amount -= amount;
         world.mint(to, l.token, amount);
         const tx = randomHex(32);
-        world.transfers.set(tx, { from: l.owner, to, asset: l.token, amount: amount.toString(), sponsor: sender, ...(memo ? { memo } : {}) });
+        world.transfers.set(tx, { from: l.owner, to, asset: l.token, amount: amount.toString(), sponsor: sender, viaLock: id, ...(memo ? { memo } : {}) });
         world.recordTx(tx, sender);
         return tx;
       },
@@ -210,7 +218,12 @@ export class MockWorld {
         const i = this.txIndex.get(txHash);
         if (!i) return undefined;
         const t = this.transfers.get(txHash);
-        return { ...i, transfers: t ? [{ from: t.from, to: t.to, asset: t.asset, amount: t.amount }] : [] };
+        const f = this.lockFundings.get(txHash);
+        return {
+          ...i,
+          transfers: t ? [{ from: t.from, to: t.to, asset: t.asset, amount: t.amount, ...(t.viaLock ? { viaLock: t.viaLock } : {}) }] : [],
+          ...(f && f.owner === i.sender ? { lockFunded: [{ asset: f.token, amount: f.amount }] } : {}),
+        };
       },
     };
   }
@@ -565,7 +578,11 @@ export class MockWorld {
       },
       transfers: async (txHash) => {
         const t = this.transfers.get(txHash);
-        return t ? [{ from: t.from, to: t.to, asset: t.asset, amount: t.amount, memo: t.memo }] : undefined;
+        return t ? [{ from: t.from, to: t.to, asset: t.asset, amount: t.amount, memo: t.memo, ...(t.viaLock ? { viaLock: t.viaLock } : {}) }] : undefined;
+      },
+      lockFunding: async (txHash) => {
+        const f = this.lockFundings.get(txHash);
+        return f && { ...f, recipients: [...f.recipients] };
       },
     };
   }
@@ -575,12 +592,20 @@ export class MockWorld {
     const world = this;
     return {
       network: MOCK_NETWORK,
-      async requirements({ payTo, asset, amount, memo, maxTimeoutSeconds = 120 }) {
-        const extra = memo === undefined ? { feePayer: world.facilitator } : { feePayer: world.facilitator, memo };
-        return { scheme: "exact", network: MOCK_NETWORK, asset, amount: amount.toString(), payTo, maxTimeoutSeconds, extra } as PaymentRequirements;
+      async requirements({ payTo, asset, amount, memo, maxTimeoutSeconds = 120, hold }) {
+        const extra = { feePayer: world.facilitator, ...(memo === undefined ? {} : { memo }), ...(hold ? { hold } : {}) };
+        return { scheme: hold ? HOLD_SCHEME : "exact", network: MOCK_NETWORK, asset, amount: amount.toString(), payTo, maxTimeoutSeconds, extra } as PaymentRequirements;
       },
       async createPayment(req) {
         if (!sender) throw new Error("rail has no sender");
+        if (req.scheme === HOLD_SCHEME) {
+          // Pay on delivery: a signed lock-create for the merchant to submit (core/hold.ts).
+          const h = req.extra.hold as { arbiter: string; until: number; orderHash: string };
+          const spec = holdSpec({ payer: sender, merchant: req.payTo, arbiter: h.arbiter, token: req.asset, amount: BigInt(req.amount), until: h.until, orderHash: h.orderHash });
+          const tx = { version: 1, kind: "lock_create", sender, sponsor: String(req.extra.feePayer), spec: { ...spec, amount: spec.amount.toString() }, nonce: randomHex(8), expiry: Math.floor(Date.now() / 1000) + 300 };
+          const sig = edSign(null, Buffer.from(canonicalJson(tx)), world.mustAccount(sender).priv).toString("hex");
+          return { x402Version: 2, accepted: req, payload: { signedTransaction: tx, signature: sig } } as PaymentPayload;
+        }
         const memo = req.extra?.memo === undefined ? {} : { memo: String(req.extra.memo) };
         const tx = { version: 1, sender, sponsor: String(req.extra.feePayer), to: req.payTo, asset: req.asset, amount: req.amount, ...memo, nonce: randomHex(8), expiry: Math.floor(Date.now() / 1000) + 300 };
         const sig = edSign(null, Buffer.from(canonicalJson(tx)), world.mustAccount(sender).priv).toString("hex");
@@ -592,6 +617,18 @@ export class MockWorld {
         const a = world.accounts.get(tx?.sender);
         if (!a) return { isValid: false, invalidReason: "unknown_sender" };
         if (!edVerify(null, Buffer.from(canonicalJson(tx)), a.pub, Buffer.from(sig, "hex"))) return { isValid: false, invalidReason: "bad_sender_signature", payer: tx.sender };
+        if ((req.scheme === HOLD_SCHEME) !== (tx.kind === "lock_create")) return { isValid: false, invalidReason: "wrong_scheme", payer: tx.sender };
+        if (tx.kind === "lock_create") {
+          const h = req.extra?.hold as { arbiter: string; until: number; orderHash: string } | undefined;
+          if (!h) return { isValid: false, invalidReason: "hold_terms_missing", payer: tx.sender };
+          const spec = tx.spec ?? {};
+          const issues = checkHold({ ...spec, owner: tx.sender, amount: /^\d+$/.test(String(spec.amount)) ? BigInt(spec.amount) : -1n, recipients: spec.recipients ?? [], grants: spec.grants ?? [] }, { payer: tx.sender, merchant: req.payTo, arbiter: h.arbiter, token: req.asset, amount: BigInt(req.amount), until: h.until, orderHash: h.orderHash });
+          if (issues.length) return { isValid: false, invalidReason: issues.join(","), payer: tx.sender };
+          if (tx.sponsor !== world.facilitator) return { isValid: false, invalidReason: "wrong_sponsor", payer: tx.sender };
+          if (tx.expiry < Date.now() / 1000) return { isValid: false, invalidReason: "expired", payer: tx.sender };
+          if (world.balance(tx.sender, req.asset) < BigInt(req.amount)) return { isValid: false, invalidReason: "insufficient_funds", payer: tx.sender };
+          return { isValid: true, payer: tx.sender };
+        }
         if (tx.to !== req.payTo) return { isValid: false, invalidReason: "wrong_recipient", payer: tx.sender };
         if (tx.amount !== req.amount) return { isValid: false, invalidReason: "wrong_amount", payer: tx.sender };
         if (tx.asset !== req.asset) return { isValid: false, invalidReason: "wrong_asset", payer: tx.sender };
@@ -607,6 +644,11 @@ export class MockWorld {
         const tx = p.payload.signedTransaction as Record<string, any>;
         if (!v.isValid) return { success: false, errorReason: v.invalidReason, transaction: "", network: MOCK_NETWORK, payer: v.payer };
         const txHash = hashOf({ tx, sig: p.payload.signature });
+        if (tx.kind === "lock_create") {
+          if (world.lockFundings.has(txHash)) return { success: false, errorReason: "duplicate_transaction", transaction: "", network: MOCK_NETWORK, payer: v.payer };
+          const { lockId } = world.createLock(tx.sender, { ...tx.spec, amount: BigInt(tx.spec.amount) }, txHash);
+          return { success: true, transaction: txHash, network: MOCK_NETWORK, payer: tx.sender, amount: tx.spec.amount, extensions: { [HOLD_SCHEME]: { lockId } } } as SettleResponse;
+        }
         if (world.transfers.has(txHash)) return { success: false, errorReason: "duplicate_transaction", transaction: "", network: MOCK_NETWORK, payer: v.payer };
         world.transfers.set(txHash, { from: tx.sender, to: tx.to, asset: tx.asset, amount: tx.amount, sponsor: tx.sponsor, memo: tx.memo });
         world.recordTx(txHash, tx.sender);

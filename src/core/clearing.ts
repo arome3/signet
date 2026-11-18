@@ -30,6 +30,8 @@ export interface OrderPromise {
   arbiter?: string;
   /** The merchant locks the refundable amount for the buyer right after payment (core/bond.ts). */
   bonded?: boolean;
+  /** Pay on delivery: the agent pays with a lock it captures from after delivery (core/hold.ts). Needs `arbiter`. */
+  payOnDelivery?: boolean;
 }
 
 export interface DeliveryNote {
@@ -100,6 +102,8 @@ export interface ClearingRecord {
   finality?: "provisional" | "final";
   /** The refund bond (a lock the arbiter can pay the buyer from), when the promise is bonded. */
   bond?: { lockId: string; tx: string; until: string };
+  /** Pay on delivery: the agent's lock, and what it captured from it. */
+  hold?: { lockId: string; tx: string; until: string; held: string; captured?: string; captureTx?: string; releaseTx?: string };
 }
 
 export function finality(r: ClearingRecord, now = new Date()): "provisional" | "final" {
