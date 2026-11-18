@@ -39,6 +39,8 @@ export interface CatalogItem {
   category: string;
   /** Minimum age of the buyer's accountable owner. */
   ageRestricted?: number;
+  /** Sold per use in a session (needs clearing.holds): the ordered quantity is a cap, only what is used is paid. */
+  metered?: boolean;
 }
 
 /** The merchant's directory listing for its catalog (sign it with signListing). */
@@ -69,7 +71,7 @@ export interface SellerConfig {
    * Digital goods: called once an order is paid; what it returns is handed to the buyer with the payment
    * response, signed (agent-to-agent commerce: data, API results, work products).
    */
-  digital?: (order: Order) => unknown | Promise<unknown>;
+  digital?: (order: Order, call?: number) => unknown | Promise<unknown>;
   name: string;
   domain?: string;
   badge: string;
@@ -278,6 +280,9 @@ export function createMerchantApp(cfg: SellerConfig) {
       if (c.ageRestricted) ageOver = Math.max(ageOver ?? 0, c.ageRestricted);
     }
     if (!lines.length) return reject(res, 400, ["empty_order"]);
+    // A metered item is sold in a session of its own: one line, its quantity the cap, paid on delivery.
+    const metered = lines.some((l) => cfg.catalog.find((x) => x.sku === l.sku)?.metered);
+    if (metered && (lines.length !== 1 || !cfg.clearing?.holds || !cfg.clearing.arbiter)) return reject(res, 400, ["metered_needs_own_order_and_holds"]);
 
     const order: Order = {
       id: "ord_" + randomHex(6),
@@ -295,7 +300,7 @@ export function createMerchantApp(cfg: SellerConfig) {
               appealSeconds: cfg.clearing.appealSeconds ?? 7 * 86400,
               acceptance: "lines_and_quantities" as const,
               ...(cfg.clearing.arbiter ? { arbiter: cfg.clearing.arbiter } : {}),
-              ...(cfg.clearing.holds && cfg.clearing.arbiter ? { payOnDelivery: true } : cfg.clearing.bond && cfg.clearing.arbiter ? { bonded: true } : {}),
+              ...(cfg.clearing.holds && cfg.clearing.arbiter ? { payOnDelivery: true, ...(metered ? { metered: true } : {}) } : cfg.clearing.bond && cfg.clearing.arbiter ? { bonded: true } : {}),
             },
           }
         : {}),
@@ -340,6 +345,8 @@ export function createMerchantApp(cfg: SellerConfig) {
 
   // ---- Clearing --------------------------------------------------------------------------------
   const clearing = store.clearing;
+  /** Metered sessions: hash of each session secret, by order id (persisted with the store). */
+  const sessions = store.sessions;
   const setState = (c: { rec: ClearingRecord }, state: ClearingState, ref?: string, extra: Record<string, unknown> = {}, privateRecord?: unknown) => {
     const at = new Date();
     c.rec.state = state;
@@ -365,6 +372,12 @@ export function createMerchantApp(cfg: SellerConfig) {
       } catch (e) {
         cfg.ledger.append({ type: "clearing", actor: cfg.badge, orderId: order.id, data: { event: "bond_failed", error: String((e as Error).message).slice(0, 120) } });
       }
+    }
+    // Metered: nothing is delivered yet; units are used in the session and the note is signed at close.
+    if (order.promise?.metered) {
+      c.rec.usage = { sku: order.lines[0].sku, cap: order.lines[0].qty, used: 0, closed: false };
+      store.save();
+      return;
     }
     // Groceries are handed over at once; the note says what was actually delivered and is signed.
     const note: DeliveryNote = { v: 1, orderId: order.id, orderHash, lines: cfg.clearing?.deliver?.(order) ?? order.lines.map((l) => ({ sku: l.sku, qty: l.qty })), deliveredAt: new Date().toISOString() };
@@ -445,6 +458,42 @@ export function createMerchantApp(cfg: SellerConfig) {
     cfg.ledger.append({ type: "clearing", actor: cfg.badge, orderId: c.rec.orderId, data: { event: "captured", captured: h.captured, captureTx, released: lock.amount.toString(), releaseTx: h.releaseTx, lockId: h.lockId } });
     store.save();
     void publishLog();
+    res.json({ ...c.rec, finality: finality(c.rec) });
+  }));
+
+  // Metered sessions: each call uses one unit of the cap and returns content signed for that call; close
+  // signs the usage note (what was delivered), after which the agent captures only that from its hold.
+  const session = (req: Request) => {
+    const c = clearing.get(req.params.id);
+    const secret = req.header(H.session);
+    if (!c?.rec.usage || !secret || sessions.get(c.rec.orderId) !== hashOf(secret)) return undefined;
+    return c;
+  };
+  app.post("/orders/:id/use", guarded(async (req: Request, res: Response) => {
+    const c = session(req);
+    if (!c) return reject(res, 403, ["no_session"]);
+    const u = c.rec.usage!;
+    if (u.closed) return reject(res, 409, ["session_closed"]);
+    if (u.used >= u.cap) return reject(res, 409, [`session_cap_reached:${u.cap}`]);
+    if (!cfg.digital) return reject(res, 501, ["nothing_to_deliver"]);
+    const n = u.used + 1;
+    const content = await cfg.digital(c.order, n);
+    u.used = n;
+    store.save();
+    const delivery: DigitalDelivery = { v: 1, orderId: c.rec.orderId, orderHash: c.rec.orderHash, n, content, signature: await signAs(cfg.prover, "signet-content", { orderId: c.rec.orderId, orderHash: c.rec.orderHash, n, contentHash: hashOf(content) }) };
+    cfg.ledger.append({ type: "clearing", actor: cfg.badge, orderId: c.rec.orderId, data: { event: "used", n, contentHash: hashOf(content) } });
+    res.json(delivery);
+  }));
+  app.post("/orders/:id/close", guarded(async (req: Request, res: Response) => {
+    const c = session(req);
+    if (!c) return reject(res, 403, ["no_session"]);
+    const u = c.rec.usage!;
+    if (!u.closed) {
+      u.closed = true;
+      const note: DeliveryNote = { v: 1, orderId: c.rec.orderId, orderHash: c.rec.orderHash, lines: [{ sku: u.sku, qty: u.used }], deliveredAt: new Date().toISOString() };
+      c.rec.delivery = { note, merchantSignature: await signAs(cfg.prover, "signet-delivery", note) };
+      setState(c, "delivered", hashOf(note));
+    }
     res.json({ ...c.rec, finality: finality(c.rec) });
   }));
 
@@ -789,7 +838,7 @@ export function createMerchantApp(cfg: SellerConfig) {
     store.save();
     cfg.ledger.append({ type: "payment_settled", actor: cfg.badge, orderId, data: { amount: receipt.paid, asset: receipt.asset, txHash: s.transaction, buyer: proof.badge, direction: "in", ...(holdInfo ? { held: true, lockId: holdInfo.lockId } : {}) } });
     let digital: DigitalDelivery | undefined;
-    if (cfg.digital) {
+    if (cfg.digital && !p.order.promise?.metered) {
       const content = await cfg.digital(p.order);
       digital = { v: 1, orderId, orderHash: p.orderHash, content, signature: await signAs(cfg.prover, "signet-content", { orderId, orderHash: p.orderHash, contentHash: hashOf(content) }) };
     }
@@ -799,6 +848,14 @@ export function createMerchantApp(cfg: SellerConfig) {
     if (cfg.offerKey)
       s.extensions = { ...(s.extensions ?? {}), [OFFER_RECEIPT]: { info: { receipt: signReceiptArtifact({ version: 1, network: s.network, resourceUrl: resourceUrlOf(orderId), payer: receipt.payer, issuedAt: Math.floor(Date.now() / 1000) }, cfg.offerKey.privateKey, cfg.offerKey.publicKey) } } };
     if (digital) res.setHeader(H.content, encodeHeader(digital));
+    // Metered: the session secret goes to the paying agent only (not in the receipt, which is evidence).
+    const c0 = clearing.get(orderId);
+    if (p.order.promise?.metered && c0?.rec.usage) {
+      const secret = randomHex(32);
+      sessions.set(orderId, hashOf(secret));
+      store.save();
+      res.setHeader(H.session, secret);
+    }
     res.status(200).setHeader(H.paymentResponse, encodePaymentResponseHeader(s)).json(receipt);
   }));
 

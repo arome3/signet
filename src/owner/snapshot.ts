@@ -22,12 +22,14 @@ export interface OwnerOrder {
   categories: string[];
   /** Why the owner was asked, and how they answered. */
   approval?: { reasons: string[]; approved?: boolean; method?: string; approvers?: number };
+  /** Sold per use (x402 upto on a lock): the order quantity was a cap. */
+  metered?: boolean;
   /** Bought by a sub-agent this many delegation links below the owner's agent. */
   delegated?: number;
   /** The merchant promised a refund bond; `ok` is set once the agent has checked the lock on chain. */
   bond?: { ok?: boolean; issues: string[]; lockId?: string };
   /** Pay on delivery: held in a lock, then captured for what arrived; the rest came back. */
-  hold?: { held: string; lockId?: string; captured?: string; released?: string; captureTx?: string; failed?: string[]; refused?: string[] };
+  hold?: { held: string; lockId?: string; captured?: string; released?: string; captureTx?: string; failed?: string[]; refused?: string[]; metered?: boolean };
   reasons: string[];
   paymentTx?: string;
   refund?: { amount?: string; tx?: string; failed?: string[] };
@@ -79,6 +81,7 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
         o.categories = strs(d.categories);
         if (typeof d.delegated === "number" && d.delegated > 0) o.delegated = d.delegated;
         if (d.bonded === true) o.bond ??= { issues: [] };
+        if (d.metered === true) o.metered = true;
         break;
       case "counterparty_check": {
         const company = d.company as { ok?: boolean; legalName?: string; legalCountry?: string } | undefined;
@@ -117,7 +120,7 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
       case "payment_settled":
         o.status = "paid";
         o.paymentTx = String(d.txHash ?? "");
-        if (d.held === true) o.hold = { held: String(d.amount ?? ""), lockId: d.lockId as string | undefined };
+        if (d.held === true) o.hold = { held: String(d.amount ?? ""), lockId: d.lockId as string | undefined, ...(o.metered ? { metered: true } : {}) };
         if (utcDay(new Date(e.ts)) === day && d.asset === m.asset) spent += big(d.amount);
         break;
       case "clearing": {

@@ -1,4 +1,4 @@
-import { buildMockScenario, CATALOG, DATA_AGENT, FARM_BOX } from "../../demo/scenario.js";
+import { buildMockScenario, CATALOG, FARM_BOX, METERED_DATA_AGENT } from "../../demo/scenario.js";
 import { fetchReceiptProof } from "../buyer/agent.js";
 import { buildDisputeFile } from "../core/dispute.js";
 import { OwnerConsole, type OwnerBackend } from "../owner/console.js";
@@ -35,7 +35,7 @@ export async function mockApp(port = 4040): Promise<SignetApp> {
     spendProof: true,
     signedOffers: true,
     clearing: { shortDeliver: short, bond: true },
-    extraShops: [DATA_AGENT, { ...FARM_BOX, payOnDelivery: { short: () => short } }],
+    extraShops: [METERED_DATA_AGENT, { ...FARM_BOX, payOnDelivery: { short: () => short } }],
     witness: true,
     trackRecords: true,
     // Ada answers on the owner page; when she approves, her (mock) wallet makes the proof.

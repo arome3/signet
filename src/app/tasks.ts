@@ -8,7 +8,7 @@ export const TASKS = [
   { id: "wine", label: "Buy a bottle of wine", detail: "Age-restricted: asks you to prove you are 18+" },
   { id: "cigarettes", label: "Buy cigarettes", detail: "A category you blocked: refused" },
   { id: "short", label: "Buy 2 boxes of eggs (1 arrives)", detail: "Short delivery: you approve a refund request" },
-  { id: "compare", label: "Compare prices (pays PriceCheck)", detail: "Agent to agent: Kit pays a data agent per call and gets signed data" },
+  { id: "compare", label: "Compare prices (pays PriceCheck per use)", detail: "Agent to agent, metered: Kit holds up to 5 comparisons, uses 2, and pays only for those" },
   { id: "pod", label: "Order 2 veg boxes from FarmBox (1 arrives)", detail: "Pay on delivery: the money is held in a lock, and Kit pays only for what arrives" },
 ] as const;
 
@@ -20,7 +20,7 @@ const ITEMS: Record<TaskId, { sku: string; qty: number }[]> = {
   wine: [{ sku: "wine", qty: 1 }],
   cigarettes: [{ sku: "cigarettes", qty: 1 }],
   short: [{ sku: "eggs", qty: 2 }],
-  compare: [{ sku: "compare", qty: 1 }],
+  compare: [{ sku: "compare", qty: 5 }],
   pod: [{ sku: "vegbox", qty: 2 }],
 };
 
@@ -37,8 +37,17 @@ export async function runTask(buyer: SignetBuyer, merchantUrl: string, id: strin
     if (!demo.dataAgentUrl) throw new Error("no data agent here");
     const o = await buyer.purchase(demo.dataAgentUrl, items);
     if (o.status !== "paid") return `Refused: ${o.reasons.map(reasonWords).join(", ")}.`;
+    const m = (a: string) => money(a, demo.decimals ?? 6, o.receipt.asset);
+    // Metered (upto on a lock): the cap is held; only the calls used are paid.
+    if (o.receipt.hold) {
+      const calls = [await buyer.use(o.receipt.orderId), await buyer.use(o.receipt.orderId)];
+      const ok = calls.filter((c) => c.ok).length;
+      const d = await buyer.closeSession(o.receipt.orderId);
+      if (d.status !== "paid_on_delivery" || !d.capture) return `Held ${m(o.receipt.paid)} for PriceCheck; closing the session: ${d.status.replace(/_/g, " ")}.`;
+      return `Held ${m(o.receipt.paid)} for up to 5 comparisons; used ${ok}, each signed by PriceCheck; paid ${m(d.capture.captured)}, ${m(d.capture.released ?? "0")} back.`;
+    }
     const quotes = (o.content as { quotes?: unknown[] } | undefined)?.quotes;
-    return `Paid PriceCheck ${money(o.receipt.paid, demo.decimals ?? 6, o.receipt.asset)} for a price comparison${quotes ? ` (${quotes.length} prices, signed by PriceCheck)` : ", but its data did not verify"}.`;
+    return `Paid PriceCheck ${m(o.receipt.paid)} for a price comparison${quotes ? ` (${quotes.length} prices, signed by PriceCheck)` : ", but its data did not verify"}.`;
   }
   if (id === "short" || id === "pod") demo.shortNext(true);
   try {

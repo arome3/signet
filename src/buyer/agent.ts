@@ -409,6 +409,46 @@ export class SignetBuyer {
     return { ...(bond ? { bond } : {}), status: after.state === "refunded" ? "refunded" : "disputed", failed, refund: refund.toString(), record: after };
   }
 
+  private readonly sessions = new Map<string, string>();
+
+  private sessionOf(orderId: string): string | undefined {
+    const known = this.sessions.get(orderId);
+    if (known) return known;
+    const e = this.cfg.ledger.all.find((x) => x.orderId === orderId && x.type === "clearing" && x.actor === this.cfg.badge && x.data.event === "session_opened");
+    const secret = e ? (this.cfg.ledger.privateRecord(e.seq)?.record as { sessionSecret?: string } | undefined)?.sessionSecret : undefined;
+    if (secret) this.sessions.set(orderId, secret);
+    return secret;
+  }
+
+  /**
+   * Metered session (x402 `upto` on a lock): uses one unit of the order's cap and returns the content, which
+   * must be signed by the merchant for this order and this call. Nothing is paid per call: the hold covers
+   * the cap, and only the units used are captured when the session is closed.
+   */
+  async use(orderId: string): Promise<{ ok: true; n: number; content: unknown } | { ok: false; reasons: string[] }> {
+    const o = this.paidOrders.get(orderId) ?? this.recoverPaidOrder(orderId);
+    const secret = this.sessionOf(orderId);
+    if (!o || !secret) return { ok: false, reasons: ["no_session"] };
+    const r = await this.f(new URL(`/orders/${orderId}/use`, o.merchantUrl), { method: "POST", headers: { [H.session]: secret } }).catch(() => undefined);
+    const body = (await r?.json().catch(() => undefined)) as (DigitalDelivery & { reasons?: string[] }) | undefined;
+    if (!r?.ok || !body) return { ok: false, reasons: body?.reasons ?? ["merchant_unreachable"] };
+    const n = body.n;
+    const signed =
+      body.orderId === orderId && body.orderHash === o.orderHash && typeof n === "number" &&
+      (await verifySigned(this.cfg.verifier, body.signature, "signet-content", { orderId, orderHash: o.orderHash, n, contentHash: hashOf(body.content) }, o.merchantAccounts));
+    this.cfg.ledger.append({ type: "clearing", actor: this.cfg.badge, orderId, data: { event: "used", n, contentHash: hashOf(body.content), ok: !!signed } });
+    return signed ? { ok: true, n: n!, content: body.content } : { ok: false, reasons: ["content_bad_signature"] };
+  }
+
+  /** Closes a metered session: the merchant signs what was used, then we capture exactly that from the hold. */
+  async closeSession(orderId: string): Promise<DeliveryOutcome> {
+    const o = this.paidOrders.get(orderId) ?? this.recoverPaidOrder(orderId);
+    const secret = this.sessionOf(orderId);
+    if (!o || !secret) return { status: "unknown_order", failed: [] };
+    await this.f(new URL(`/orders/${orderId}/close`, o.merchantUrl), { method: "POST", headers: { [H.session]: secret } }).catch(() => undefined);
+    return this.settleDelivery(orderId);
+  }
+
   /**
    * Pay on delivery: checks the lock is our hold for this order, sends the merchant the price of what was
    * delivered from it, and tells the merchant, which releases the rest back to us. Fail closed: a lock
@@ -535,7 +575,7 @@ export class SignetBuyer {
     const req = pr.accepts[0];
     if (!offer || !req) return { status: "denied", stage: "seller", reasons: ["no_signet_offer"] };
     const orderId = offer.order.id;
-    ledger.append({ type: "request", actor: badge, orderId, data: { merchant: offer.merchant.badge, total: offer.order.total, asset: offer.order.asset, categories: offer.order.categories, ...(this.cfg.delegation ? { delegated: this.cfg.delegation.chain.length } : {}), ...(offer.order.promise?.bonded ? { bonded: true } : {}) }, privateRecord: offer.order });
+    ledger.append({ type: "request", actor: badge, orderId, data: { merchant: offer.merchant.badge, total: offer.order.total, asset: offer.order.asset, categories: offer.order.categories, ...(this.cfg.delegation ? { delegated: this.cfg.delegation.chain.length } : {}), ...(offer.order.promise?.bonded ? { bonded: true } : {}), ...(offer.order.promise?.metered ? { metered: true } : {}) }, privateRecord: offer.order });
 
     // 2. Verify the merchant: registry verdict + proof it controls the badge + offer integrity.
     const merchant = await this.cfg.registry.check(offer.merchant.badge);
@@ -816,6 +856,12 @@ export class SignetBuyer {
         const settleAt = { merchantUrl, merchantBadge: merchant.badge, merchantAccounts: [merchant.owner, merchant.agentWallet], payTo: req.payTo };
         ledger.append({ type: "delivery", actor: badge, orderId, data: { receiptHash: hashOf(receipt), receiptOk: receiptIssues.length === 0, receiptIssues, ...(content !== undefined ? { contentHash: hashOf(content) } : {}), settle: settleAt }, privateRecord: receipt });
         void this.publishLog();
+        // Metered: the session secret for /use and /close (kept privately, so a restarted agent can still close it).
+        const sessionSecret = payRes.headers.get(H.session);
+        if (offer.order.promise?.metered && sessionSecret && /^[0-9a-f]{64}$/.test(sessionSecret)) {
+          this.sessions.set(orderId, sessionSecret);
+          ledger.append({ type: "clearing", actor: badge, orderId, data: { event: "session_opened", cap: offer.order.lines[0]?.qty }, privateRecord: { sessionSecret } });
+        }
         this.paidOrders.set(orderId, { merchantUrl, order: offer.order, orderHash: offer.orderHash, merchantBadge: merchant.badge, merchantAccounts: [merchant.owner, merchant.agentWallet], payTo: req.payTo });
         return { kind: "done", outcome: { status: "paid", receipt, evaluation: now, consent, ...(content !== undefined ? { content } : {}) } };
       });

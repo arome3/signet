@@ -47,6 +47,8 @@ export const H = {
   ap2: "X-AP2-MANDATE",
   /** External agents without a badge: their CIS-8 key (ExternalKey JSON), sent with POST /orders. */
   externalKey: "X-SIGNET-EXTERNAL-KEY",
+  /** Metered session (x402 upto on a lock): the secret for /use and /close, given only in the /pay response. */
+  session: "X-SIGNET-SESSION",
 } as const;
 
 /** What a data or API agent hands over once paid, signed so the buyer can prove what it received. */
@@ -55,8 +57,10 @@ export interface DigitalDelivery {
   orderId: string;
   orderHash: string;
   content: unknown;
-  /** Merchant's signature over { orderId, orderHash, contentHash }. */
+  /** Merchant's signature over { orderId, orderHash, contentHash } (and `n` for a metered call). */
   signature: import("./signing.js").AccountSignature;
+  /** Metered session: which call this is (1-based). */
+  n?: number;
 }
 
 export interface MandateHeader {

@@ -87,7 +87,7 @@ balance, nonce or lock forbids. Then clearing settles what happens if the order 
 
 ```bash
 npm install
-npm test               # 393 tests: unit, property, model-based, chaos, end-to-end
+npm test               # 397 tests: unit, property, model-based, chaos, end-to-end
 npm run demo           # 9 scenarios on a local mock of Concordium
 npm run demo:attacks   # "try to break it": 9 published attacks, a compromised agent, all refused
 npm run app            # owner page http://127.0.0.1:4040, merchant console :4041

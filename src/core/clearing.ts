@@ -32,6 +32,11 @@ export interface OrderPromise {
   bonded?: boolean;
   /** Pay on delivery: the agent pays with a lock it captures from after delivery (core/hold.ts). Needs `arbiter`. */
   payOnDelivery?: boolean;
+  /**
+   * Metered (x402 `upto` on a lock; needs payOnDelivery): the order quantity is a cap; the agent uses units in
+   * a session, the merchant's signed note at close says how many, and the agent captures only those.
+   */
+  metered?: boolean;
 }
 
 export interface DeliveryNote {
@@ -104,6 +109,8 @@ export interface ClearingRecord {
   bond?: { lockId: string; tx: string; until: string };
   /** Pay on delivery: the agent's lock, and what it captured from it. */
   hold?: { lockId: string; tx: string; until: string; held: string; captured?: string; captureTx?: string; releaseTx?: string };
+  /** Metered session: units used of the cap; closed once the merchant signed the usage note. */
+  usage?: { sku: string; cap: number; used: number; closed: boolean };
 }
 
 export function finality(r: ClearingRecord, now = new Date()): "provisional" | "final" {

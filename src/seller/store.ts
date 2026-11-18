@@ -49,6 +49,7 @@ interface StateFile {
   received: Record<string, string>;
   /** Clearing records by order id (paid as a decimal string). Optional: files written before clearing lack it. */
   clearing?: Record<string, Omit<ClearingEntry, "paid"> & { paid: string }>;
+  sessions?: Record<string, string>;
 }
 
 const KEEP_MS = 2 * 86400_000;
@@ -68,6 +69,8 @@ export class MerchantStore {
   private readonly seen = new Map<string, string>();
   private readonly receivedMap = new Map<string, bigint>();
   readonly clearing = new Map<string, ClearingEntry>();
+  /** Metered sessions: hash of the session secret by order id. */
+  readonly sessions = new Map<string, string>();
 
   constructor(private readonly file?: string) {
     if (!file || !existsSync(file)) return;
@@ -84,6 +87,7 @@ export class MerchantStore {
     for (const [h, at] of Object.entries(s.seenPayments)) this.seen.set(h, at);
     for (const [k, v] of Object.entries(s.received)) this.receivedMap.set(k, BigInt(v));
     for (const [id, c] of Object.entries(s.clearing ?? {})) this.clearing.set(id, { ...c, paid: BigInt(c.paid) });
+    for (const [id, h] of Object.entries(s.sessions ?? {})) if (typeof h === "string") this.sessions.set(id, h);
   }
 
   hasSeenPayment(id: string): boolean {
@@ -114,6 +118,7 @@ export class MerchantStore {
       seenPayments: Object.fromEntries(this.seen),
       received: Object.fromEntries([...this.receivedMap].map(([k, v]) => [k, v.toString()])),
       clearing: Object.fromEntries([...this.clearing].map(([id, c]) => [id, { ...c, paid: c.paid.toString() }])),
+      sessions: Object.fromEntries(this.sessions),
     };
     mkdirSync(dirname(this.file), { recursive: true });
     const tmp = `${this.file}.${process.pid}.${randomHex(4)}.tmp`;

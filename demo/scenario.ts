@@ -38,11 +38,19 @@ export const DATA_AGENT = {
   name: "PriceCheck",
   domain: "pricecheck.example",
   catalog: [{ sku: "compare", name: "Price comparison, one basket", unitPrice: USDR(0.05), category: "data" }],
-  digital: (order: Order) => ({
+  digital: (order: Order, call?: number) => ({
     for: order.id,
+    ...(call ? { call } : {}),
     quotes: CATALOG.filter((c) => c.category === "groceries").map((c) => ({ shop: "FreshMart", sku: c.sku, price: c.unitPrice.toString() })),
     cheapest: "FreshMart",
   }),
+};
+
+/** PriceCheck sold per use (x402 `upto` on a lock): Kit holds the cap, uses some, pays only for those. */
+export const METERED_DATA_AGENT = {
+  ...DATA_AGENT,
+  catalog: DATA_AGENT.catalog.map((c) => ({ ...c, metered: true })),
+  payOnDelivery: {},
 };
 
 /** A grocer that takes payment on delivery: Kit's money is held in a lock and captured for what arrives. */
@@ -103,7 +111,7 @@ export async function buildMockScenario(
      * keeps one out of the directory; `listedCatalog` is what its signed listing shows when the server
      * charges something else.
      */
-    extraShops?: { key: string; name: string; domain: string; catalog: CatalogItem[]; listedCatalog?: CatalogItem[]; listed?: boolean; digital?: (order: Order) => unknown; /** Pay on delivery (core/hold.ts); `short()` lists skus it hands over one short right now. */ payOnDelivery?: { short?: () => string[] } }[];
+    extraShops?: { key: string; name: string; domain: string; catalog: CatalogItem[]; listedCatalog?: CatalogItem[]; listed?: boolean; digital?: (order: Order, call?: number) => unknown; /** Pay on delivery (core/hold.ts); `short()` lists skus it hands over one short right now. */ payOnDelivery?: { short?: () => string[] } }[];
     /** Kit's HTTP client (tests and the attack scene wrap it to capture requests). */
     kitFetch?: typeof fetch;
     /**
