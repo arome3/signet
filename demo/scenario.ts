@@ -7,14 +7,17 @@ import { mandateHash, parseMandate, signMandate, type Mandate } from "../src/cor
 import { credentialMetadataHash, generateHolderKey, type HolderKey } from "../src/core/credential.js";
 import { LogPublisher, Witness } from "../src/core/witness.js";
 import { controllerTxt } from "../src/core/offerreceipt.js";
-import type { ConsentProvider, ConsentRequest, PresentationWallet } from "../src/core/types.js";
+import type { ConsentProvider, ConsentRequest, PaymentRail, PresentationWallet } from "../src/core/types.js";
+import type { EvmSpendReader } from "../src/core/evm.js";
+import { USDC_BASE_SEPOLIA } from "../src/core/evm.js";
+import { MockBase } from "../src/mock/base.js";
 import type { Order } from "../src/core/protocol.js";
 import { exportAp2 } from "../src/core/ap2.js";
 import { SignetBuyer, type DeliveryOutcome, type PurchaseOutcome } from "../src/buyer/agent.js";
 import { buildDirectory, signListing } from "../src/core/directory.js";
 import { catalogListing, createMerchantApp, type CatalogItem } from "../src/seller/merchant.js";
 import { MOCK_CIS8, MOCK_IDP, MockWorld } from "../src/mock/world.js";
-import { cis8Proof, externalAgentId, externalPublicKey, META_MANDATE, META_PAYER, type ExternalKey } from "../src/core/external-agent.js";
+import { cis8Proof, externalAddress, externalAgentId, externalPublicKey, META_MANDATE, META_PAYER, type ExternalKey } from "../src/core/external-agent.js";
 import { randomPrivateKey } from "../src/core/secp256k1.js";
 import type { SignedMandate } from "../src/core/mandate.js";
 
@@ -61,6 +64,15 @@ export const MARKET_STALL = {
   catalog: [{ sku: "basket", name: "Seasonal fruit basket", unitPrice: USDR(16), category: "groceries" }],
   negotiation: { floorBps: 9000 },
 };
+
+/** A cafe paid in USDC on Base: a Concordium-verified business whose Base address is in its signed listing. */
+export const baseCafe = (chain: MockBase, payTo = "0x" + "ca".repeat(20)) => ({
+  key: "basecafe",
+  name: "BaseCafe",
+  domain: "basecafe.example",
+  catalog: [{ sku: "coffee", name: "Flat white", unitPrice: USDR(3.5), category: "groceries" }],
+  evm: { rail: chain.rail(), asset: USDC_BASE_SEPOLIA.address, payTo, network: chain.network, spend: chain.spendReader() },
+});
 
 /** A grocer that takes payment on delivery: Kit's money is held in a lock and captured for what arrives. */
 export const FARM_BOX = {
@@ -122,7 +134,7 @@ export async function buildMockScenario(
      * keeps one out of the directory; `listedCatalog` is what its signed listing shows when the server
      * charges something else.
      */
-    extraShops?: { key: string; name: string; domain: string; catalog: CatalogItem[]; listedCatalog?: CatalogItem[]; listed?: boolean; digital?: (order: Order, call?: number) => unknown; /** Pay on delivery (core/hold.ts); `short()` lists skus it hands over one short right now. */ payOnDelivery?: { short?: () => string[] }; /** Takes counter-offers down to floorBps of list (core/negotiation.ts). */ negotiation?: { floorBps: number } }[];
+    extraShops?: { key: string; name: string; domain: string; catalog: CatalogItem[]; listedCatalog?: CatalogItem[]; listed?: boolean; digital?: (order: Order, call?: number) => unknown; /** Pay on delivery (core/hold.ts); `short()` lists skus it hands over one short right now. */ payOnDelivery?: { short?: () => string[] }; /** Takes counter-offers down to floorBps of list (core/negotiation.ts). */ negotiation?: { floorBps: number }; /** Paid on another chain (e.g. Base): its rail, asset, payee address there, and the chain's spend reader. */ evm?: { rail: PaymentRail; asset: string; payTo: string; network: string; spend: EvmSpendReader } }[];
     /** Kit's HTTP client (tests and the attack scene wrap it to capture requests). */
     kitFetch?: typeof fetch;
     /**
@@ -160,7 +172,11 @@ export async function buildMockScenario(
      * has a CIS-8004 badge (otherwise its Signet id is its CAIP-10 address). `merchantAccepts: false` runs
      * FreshMart without external-agent support.
      */
-    externalAgent?: { badge?: boolean; merchantAccepts?: boolean };
+    /**
+     * External (EVM-key) agent. With `onBase`, its mandate is in USDC on Base and it pays there with its own
+     * key; a Base merchant (BaseCafe) joins the directory with its Base address in its signed listing.
+     */
+    externalAgent?: { badge?: boolean; merchantAccepts?: boolean; onBase?: MockBase };
   } = {},
 ) {
   const world = new MockWorld();
@@ -281,11 +297,12 @@ export async function buildMockScenario(
       name: e.name,
       domain: e.domain,
       badge,
-      payTo: acct.address,
-      asset: "USDR",
+      payTo: e.evm?.payTo ?? acct.address,
+      asset: e.evm?.asset ?? "USDR",
       catalog: e.catalog,
       prover: world.prover(acct.address),
-      rail: world.rail(),
+      rail: e.evm?.rail ?? world.rail(),
+      ...(e.evm ? { evmSpend: e.evm.spend, external: { reader: world.externalKeyReader() } } : {}),
       registry: world.registry(),
       verifier: world.verifier(),
       attributes: world.attributeVerifier(),
@@ -322,7 +339,7 @@ export async function buildMockScenario(
     const x = extra[e.key];
     if (!x.listed) continue;
     world.proveDomain(e.domain, x.account);
-    extraListings.push(await signListing(catalogListing({ badge: x.badge, name: e.name, domain: e.domain, asset: "USDR", catalog: e.listedCatalog ?? e.catalog }, x.url), world.prover(x.account)));
+    extraListings.push(await signListing(catalogListing({ badge: x.badge, name: e.name, domain: e.domain, asset: e.evm?.asset ?? "USDR", catalog: e.listedCatalog ?? e.catalog, ...(e.evm ? { payTo: { [e.evm.network]: e.evm.payTo } } : {}) }, x.url), world.prover(x.account)));
   }
   const { directory, refused: refusedListings } = await buildDirectory(
     [
@@ -419,7 +436,10 @@ export async function buildMockScenario(
     const baseAccount = world.createAccount("agent", { dob: "1995-04-12" });
     world.mint(baseAccount.address, "USDR", USDR(150));
     const id = opts.externalAgent.badge ? world.registerAgent(ada.address, { agentWallet: baseAccount.address }) : externalAgentId(key);
-    const baseMandate = parseMandate({ ...adaMandate(id, ada.address), external: { registry: MOCK_CIS8, ...key } });
+    // On Base: the mandate is in USDC there (same limits), and the agent's own key holds the USDC.
+    const onBase = opts.externalAgent.onBase;
+    if (onBase) onBase.mint(externalAddress(key), USDR(150));
+    const baseMandate = parseMandate({ ...adaMandate(id, ada.address), ...(onBase ? { asset: USDC_BASE_SEPOLIA.address } : {}), external: { registry: MOCK_CIS8, ...key } });
     const hash = mandateHash(baseMandate);
     // Ada binds Base's key to her account: the EVM key signs CIS-8's canonical message, Ada's account sends it.
     world.registerExternalKey(ada.address, key, cis8Proof(privateKey, world.cis8Message(ada.address, key)), { [META_MANDATE]: hash, [META_PAYER]: baseAccount.address });
@@ -431,7 +451,7 @@ export async function buildMockScenario(
       mandate: signedBase,
       prover: world.prover(baseAccount.address),
       attributes: world.attributeProver(baseAccount.address),
-      rail: world.rail(baseAccount.address),
+      rail: onBase ? onBase.rail(privateKey, externalAddress(key)) : world.rail(baseAccount.address),
       registry: world.registry(),
       verifier: world.verifier(),
       consent: new AutoConsent(typeof opts.approve === "boolean" ? opts.approve : true, world.prover(ada.address)),

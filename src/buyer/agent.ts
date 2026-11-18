@@ -646,7 +646,12 @@ export class SignetBuyer {
         this.cfg.verifier,
       )),
     );
-    if (req.payTo !== merchant.owner && req.payTo !== merchant.agentWallet) merchantIssues.push("payto_not_bound_to_badge");
+    // On Concordium the payee is the badge's own account; on an EVM chain (Base) it is the address the verified
+    // merchant listed for that network in its signed directory listing.
+    if (req.network.startsWith("eip155:")) {
+      const listedPayTo = this.cfg.directory.listings.directory.listings.find((l) => l.listing.badge === offer!.merchant.badge)?.listing.payTo?.[req.network];
+      if (!listedPayTo || listedPayTo.toLowerCase() !== req.payTo.toLowerCase()) merchantIssues.push("payto_not_listed");
+    } else if (req.payTo !== merchant.owner && req.payTo !== merchant.agentWallet) merchantIssues.push("payto_not_bound_to_badge");
     // Directory: badge, brand, domain and endpoint bound together; then listed price vs asked price.
     const d = this.cfg.directory;
     const listed = await checkMerchantListing(

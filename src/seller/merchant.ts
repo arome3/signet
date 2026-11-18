@@ -16,6 +16,7 @@ import { checkDelegationChain, delegationHash, evaluateChain, reservations } fro
 import { computeTrackRecord, signTrackRecord } from "../core/trackrecord.js";
 import { bondSpec, type LockBook } from "../core/bond.js";
 import { HOLD_SCHEME } from "../core/hold.js";
+import { evmSpend, sameAddress, type EvmSpendReader } from "../core/evm.js";
 import { MAX_ROUNDS, merchantAnswer, type SignedCounter } from "../core/negotiation.js";
 import type { OrderPromise } from "../core/clearing.js";
 
@@ -31,7 +32,7 @@ import { H, type DigitalDelivery, type MandateHeader, type Order, type OrderLine
 import { buildReceiptProof, signReceipt } from "../core/receipt.js";
 import { MerchantStore } from "./store.js";
 import type { AccountProver, AccountVerifier, AgentRegistry, AttributeProof, AttributeVerifier, BadgeVerdict, ConsentResult, PaymentRail, PresentationChecker, ProofRequester } from "../core/types.js";
-import { checkExternalAuthority, externalAgentId, externalVerdict, isExternalAgentId, keyOf, type ExternalKey, type ExternalKeyReader } from "../core/external-agent.js";
+import { checkExternalAuthority, externalAddress, externalAgentId, externalVerdict, isExternalAgentId, keyOf, type ExternalKey, type ExternalKeyReader } from "../core/external-agent.js";
 
 export interface CatalogItem {
   sku: string;
@@ -45,7 +46,7 @@ export interface CatalogItem {
 }
 
 /** The merchant's directory listing for its catalog (sign it with signListing). */
-export function catalogListing(m: { badge: string; name: string; domain: string; asset: string; catalog: CatalogItem[] }, endpoint: string): Listing {
+export function catalogListing(m: { badge: string; name: string; domain: string; asset: string; catalog: CatalogItem[]; payTo?: Record<string, string> }, endpoint: string): Listing {
   return {
     v: 1,
     badge: m.badge,
@@ -53,6 +54,7 @@ export function catalogListing(m: { badge: string; name: string; domain: string;
     domain: m.domain,
     endpoint,
     asset: m.asset,
+    ...(m.payTo ? { payTo: m.payTo } : {}),
     items: m.catalog.map((c) => ({ sku: c.sku, name: c.name, unitPrice: c.unitPrice.toString(), category: c.category })),
     issuedAt: new Date().toISOString(),
   };
@@ -140,6 +142,8 @@ export interface SellerConfig {
    * at or above floorBps of the listed total are accepted; agreed prices are a discount on a new signed offer.
    */
   negotiation?: { floorBps: number; maxRounds?: number };
+  /** Base (EVM rail): the chain's Transfer logs, to count an external agent's spending there (core/evm.ts). */
+  evmSpend?: EvmSpendReader;
   /** Chain reads for spend proofs (mandates with `spendFrom`): spending computed from chain, not trusted. */
   spend?: SpendChainReader;
   ledger: AuditLedger;
@@ -628,6 +632,10 @@ export function createMerchantApp(cfg: SellerConfig) {
       return n === BigInt(from.nonce) + BigInt(txs.length) ? [] : ["payment_nonce_not_next"];
     };
 
+    // Paid on an EVM chain (Base) instead of Concordium: the payer must be the external agent's own key.
+    const evm = cfg.rail.network.startsWith("eip155:");
+    let evmPayer: string | undefined;
+
     // Who is paying, and can they prove it?
     const mandateHeader = decodeHeader<MandateHeader>(req.header(H.mandate));
     const verdict = await buyerVerdict(proof.badge, mandateHeader?.external?.key);
@@ -748,7 +756,16 @@ export function createMerchantApp(cfg: SellerConfig) {
           cfg.verifier,
         );
         let spend: { issues: string[]; spent?: bigint; paymentsLastHour?: number; recent?: { amount: bigint; time: number }[] } = statement;
-        if (m.mandate.spendFrom) {
+        if (evm) {
+          // Paid on an EVM chain (Base): only external agents, from their own key; spending read from the
+          // chain's public Transfer logs for that address (complete: logs cannot be hidden). Fail closed.
+          const key = m.mandate.external;
+          evmPayer = key ? externalAddress(keyOf(key)) : undefined;
+          const base = evmPayer && cfg.evmSpend ? await evmSpend(cfg.evmSpend, evmPayer, m.mandate.asset) : undefined;
+          if (!key) spend = { ...spend, issues: [...spend.issues, "evm_payment_needs_external_agent"] };
+          else if (!base) spend = { ...spend, issues: [...spend.issues, "evm_spend_unverifiable"] };
+          else spend = { issues: statement.issues, spent: statement.spent !== undefined && statement.spent > base.spentToday ? statement.spent : base.spentToday, paymentsLastHour: base.paymentsLastHour, recent: base.recent };
+        } else if (m.mandate.spendFrom) {
           const chain = cfg.spend
             ? await checkSpendProof(mandateHeader.spendProof, { account: proof.account, from: m.mandate.spendFrom, asset: m.mandate.asset }, cfg.spend)
             : { issues: ["spend_proof_unverifiable"] };
@@ -833,7 +850,7 @@ export function createMerchantApp(cfg: SellerConfig) {
     // The payer on the payment must be the account that proved the badge.
     const v = await cfg.rail.verify(payment, p.requirements);
     if (!v.isValid) issues.push(`payment_invalid:${v.invalidReason}`);
-    else if (v.payer !== proof.account) issues.push("payer_not_badge_account");
+    else if (evm ? !sameAddress(v.payer, evmPayer) : v.payer !== proof.account) issues.push(evm ? "payer_not_agent_key" : "payer_not_badge_account");
 
     if (issues.length) return refuse(403, issues, proof.badge);
     cfg.ledger.append({

@@ -26,6 +26,11 @@ export interface Listing {
   asset: string;
   items: ListedItem[];
   issuedAt: string;
+  /**
+   * Where the merchant is paid on other chains (CAIP-2 network -> address), e.g. its USDC address on Base.
+   * Signed with the listing, so an agent pays an EVM address only if the verified merchant listed it.
+   */
+  payTo?: Record<string, string>;
 }
 
 export interface SignedListing {
