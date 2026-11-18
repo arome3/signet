@@ -8,6 +8,9 @@
  *   npm run testnet -- card merchant <public-url>  same for the merchant
  *   npm run testnet -- register agent|merchant     verify the hosted card's hash, then mint the CIS-8004 badge
  *   npm run testnet -- wallet agent                set the agent's account as the badge's agentWallet (agent signs, owner sends)
+ *   npm run testnet -- wallet merchant             set MERCHANT_PAY_WALLET_FILE's account as the merchant badge's agentWallet
+ *                                                  (it signs, the merchant badge owner sends): the merchant is still the
+ *                                                  verified business that owns the badge; payments go to the pay wallet
  *   npm run testnet -- card agent                  after registering: rebuild the card with its tokenAddress (host it at the same URL)
  *   npm run testnet -- pin agent|merchant          verify the re-hosted card, then pin its hash on-chain with setAgentURI
  *   npm run testnet -- publish-mandate             set the agent badge's `signet.mandate` metadata to the signed mandate's hash
@@ -183,14 +186,16 @@ const walletOf = (d: any): string | undefined => (typeof d === "string" ? d : (d
  * transaction. See src/concordium/agent-wallet.ts for the layout the deployed contract checks. Dry-run first;
  * nothing is sent unless the contract would accept it.
  */
-async function setWallet() {
-  const s = state("agent");
-  if (s.tokenId === undefined) throw new Error("register agent first");
-  const owner = controller("agent");
-  const agent = loadWalletExport(KEYS.agent);
+async function setWallet(r: Role = "agent") {
+  const s = state(r);
+  if (s.tokenId === undefined) throw new Error(`register ${r} first`);
+  const owner = controller(r);
+  const walletFile = r === "agent" ? KEYS.agent : process.env.MERCHANT_PAY_WALLET_FILE;
+  if (!walletFile) throw new Error("set MERCHANT_PAY_WALLET_FILE to the export of the account that receives payments");
+  const agent = loadWalletExport(walletFile);
   const token_id = String(s.tokenId);
   if (walletOf(await mcp("get_agent_wallet", { token_id })) === agent.address) {
-    save("agent", { ...s, agentWallet: agent.address });
+    save(r, { ...s, agentWallet: agent.address });
     return console.log(`agentWallet is already ${agent.address}`);
   }
   const contract = cfg.registryContract;
@@ -218,7 +223,7 @@ async function setWallet() {
   const built = await mcp("build_set_agent_wallet", { token_id, new_wallet: agent.address, deadline_unix_ms: Number(deadlineMs), signature_hex, sender: owner.address });
   const tx = await sendUpdate(owner, built);
   const now = walletOf(await mcp("get_agent_wallet", { token_id }));
-  save("agent", { ...s, agentWallet: agent.address, walletTx: tx });
+  save(r, { ...s, agentWallet: agent.address, walletTx: tx });
   if (now !== agent.address) throw new Error(`setAgentWallet sent (tx ${tx}) but the registry reads back ${now ?? "nothing"}`);
   console.log(`agentWallet = ${agent.address} on ${s.badge}, read back OK.`);
 }
@@ -342,7 +347,7 @@ try {
   else if (cmd === "card") await card(role(a), b);
   else if (cmd === "register") await register(role(a));
   else if (cmd === "pin") await pin(role(a));
-  else if (cmd === "wallet") await (role(a) === "agent" ? setWallet() : Promise.reject(new Error("only the agent's badge needs an agentWallet")));
+  else if (cmd === "wallet") await setWallet(role(a));
   else if (cmd === "publish-mandate") await publishMandate();
   else if (cmd === "retire") await retire(role(a), b);
   else console.log("usage: npm run testnet -- check | card <agent|merchant> [url] | register <agent|merchant> | wallet agent | pin <agent|merchant> | publish-mandate | retire <agent|merchant> --permanently");

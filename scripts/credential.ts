@@ -6,6 +6,8 @@
  *   npm run credential -- holder            creates the agent's holder key (keys/agent-holder.json) and prints its public key
  *   (then add CREDENTIAL_REGISTRY to .env and run `npm run mandate:sign` + `npm run testnet -- publish-mandate`)
  *   npm run credential -- register          registers the signed mandate's credential (owner signs)
+ *   npm run credential -- update-metadata   after re-signing the mandate (same holder key): points the credential's
+ *                                           metadata hash at the new mandate (template's updateCredentialMetadata)
  *   npm run credential -- status            Active / Revoked / Expired / NotActivated, read from chain
  *   npm run credential -- revoke [reason]   the Stop button: every merchant refuses the agent from the next block
  *   npm run credential -- restore           undo a Stop (the template's restoreCredential)
@@ -20,7 +22,10 @@ import {
   CIS4Contract,
   ContractName,
   Energy,
+  EntrypointName,
   ModuleReference,
+  ReceiveName,
+  serializeUpdateContractParameters,
   SequenceNumber,
   serializeInitContractParameters,
   Timestamp,
@@ -146,6 +151,39 @@ switch (cmd) {
     const hash = await contract.registerCredential(owner.signer, { senderAddress: owner.accountAddress, energy: Energy.create(10_000) }, info);
     await grpc.waitForTransactionFinalization(hash, 90_000);
     console.log(`  tx ${explorerTx(cfg, TransactionHash.toHexString(hash))}`);
+    break;
+  }
+  case "update-metadata": {
+    // Same holder key, new mandate (e.g. a new asset): the credential must name the new mandate's hash, or
+    // merchants refuse it (credential_mandate_mismatch). Dry-run as the owner; nothing is sent if rejected.
+    const owner = loadWalletExport(need("OWNER_WALLET_FILE"));
+    const { mandate } = loadSignedMandate(process.env.SIGNED_MANDATE_FILE ?? "out/mandate.signed.json", need("AGENT_BADGE"));
+    if (!mandate.credential) throw new Error("the signed mandate names no credential");
+    if (mandate.owner !== owner.address) throw new Error(`OWNER_WALLET_FILE is ${owner.address} but the mandate's owner is ${mandate.owner}`);
+    const address = contractAddress(mandate.credential.registry);
+    const schema = await grpc.getEmbeddedSchema(ModuleReference.fromHexString(CIS4_TEMPLATE_MODULE));
+    if (!schema) throw new Error("template module has no embedded schema");
+    const contract = ContractName.fromString("credential_registry");
+    const entry = EntrypointName.fromString("updateCredentialMetadata");
+    const hashHex = credentialMetadataHash(mandate);
+    const parameters = [{ credential_id: mandate.credential.holderKey, metadata_url: { url: `${BASE}/${mandate.credential.holderKey}.json`, hash: { Some: [hashHex] } } }];
+    const message = serializeUpdateContractParameters(contract, entry, parameters, schema.buffer);
+    const receiveName = ReceiveName.create(contract, entry);
+    const dry = await grpc.invokeContract({ contract: address, invoker: owner.accountAddress, method: receiveName, parameter: message, energy: Energy.create(10_000) });
+    if (dry.tag !== "success") throw new Error(`updateCredentialMetadata would be rejected, nothing sent: ${JSON.stringify(dry, (_k, v) => (typeof v === "bigint" ? v.toString() : v)).slice(0, 300)}`);
+    console.log(`updating credential ${mandate.credential.holderKey.slice(0, 16)}... metadata hash -> ${hashHex.slice(0, 16)}... (dry run accepted)`);
+    const { nonce } = await grpc.getNextAccountNonce(owner.accountAddress);
+    const signed = await Transaction.sign(
+      Transaction.updateContract({ amount: CcdAmount.zero(), address, receiveName, message }, Energy.create(10_000))
+        .addMetadata({ sender: owner.accountAddress, nonce, expiry: TransactionExpiry.futureMinutes(5) })
+        .build(),
+      owner.signer,
+    );
+    const hash = await grpc.sendTransaction(Transaction.finalize(signed));
+    await grpc.waitForTransactionFinalization(hash, 90_000);
+    const entryNow = await (await CIS4Contract.create(grpc, address)).credentialEntry(mandate.credential.holderKey);
+    const now = (entryNow as { credentialInfo?: { metadataUrl?: { hash?: string } } }).credentialInfo?.metadataUrl?.hash;
+    console.log(`  tx ${explorerTx(cfg, TransactionHash.toHexString(hash))}${now ? `; metadata hash now ${now === hashHex ? "matches the mandate" : now}` : ""}`);
     break;
   }
   case "status":

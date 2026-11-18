@@ -134,6 +134,9 @@ export function liveMerchant(catalog: CatalogItem[], opts: { ledgerFile?: string
   const cfg = loadConfig();
   const grpc = grpcClient(cfg);
   const merchant = loadWalletExport(need("MERCHANT_WALLET_FILE"));
+  // Optional pay wallet (the badge's agentWallet): receives payments and sends refunds, e.g. an account on a
+  // stablecoin's allow list, while the verified business (MERCHANT_WALLET_FILE, the badge owner) signs.
+  const pay = process.env.MERCHANT_PAY_WALLET_FILE ? loadWalletExport(process.env.MERCHANT_PAY_WALLET_FILE) : merchant;
   const facilitator = process.env.FACILITATOR_WALLET_FILE ? loadWalletExport(process.env.FACILITATOR_WALLET_FILE) : merchant;
   const badge = need("MERCHANT_BADGE");
   const ledger = new AuditLedger(opts.ledgerFile ?? process.env.MERCHANT_LEDGER_FILE ?? "out/merchant-ledger.jsonl");
@@ -144,7 +147,7 @@ export function liveMerchant(catalog: CatalogItem[], opts: { ledgerFile?: string
     name: process.env.MERCHANT_NAME ?? "FreshMart",
     domain: process.env.MERCHANT_DOMAIN,
     badge,
-    payTo: merchant.address,
+    payTo: pay.address,
     asset: cfg.asset,
     catalog,
     prover: new ConcordiumAccountProver(merchant),
@@ -165,7 +168,7 @@ export function liveMerchant(catalog: CatalogItem[], opts: { ledgerFile?: string
     log: merchantLog(ledger, new ConcordiumAnchorSink(cfg, grpc, merchant)),
     // Clearing: promise in each offer; refunds are transfers from the merchant with memo signet-refund:<orderHash>.
     ap2: process.env.SIGNET_AP2 === "1" ? { require: process.env.SIGNET_AP2_REQUIRE === "1" } : undefined,
-    clearing: process.env.SIGNET_CLEARING === "1" ? { refund: liveRefund(cfg, grpc, merchant), arbiter: process.env.CLEARING_ARBITER || undefined, deliver: opts.deliver ?? demoShortDelivery(process.env.SIGNET_DEMO_SHORT_SKU) } : undefined,
+    clearing: process.env.SIGNET_CLEARING === "1" ? { refund: liveRefund(cfg, grpc, pay), arbiter: process.env.CLEARING_ARBITER || undefined, deliver: opts.deliver ?? demoShortDelivery(process.env.SIGNET_DEMO_SHORT_SKU) } : undefined,
     ledger,
   });
   const name = process.env.MERCHANT_NAME ?? "FreshMart";
