@@ -43,7 +43,8 @@ export interface OwnerSnapshot {
   mandateHash: string;
   limits: { asset: string; perPayment: string; daily: string; hard: string; perHour?: number; splitWindowMinutes?: number; approvals?: { approvers: number; tiers: { above: string; required: number }[] }; validUntil: string; blocked: string[]; askFirst: string[]; allowed: string[]; verifiedBusinessesOnly: boolean };
   credential: { registry?: string; holderKey?: string };
-  today: { day: string; spent: string; refunded: string; remaining: string };
+  /** reserved: daily slices set aside for sub-agents (core/delegation.ts); their spending is inside it. */
+  today: { day: string; spent: string; refunded: string; remaining: string; reserved?: string };
   orders: OwnerOrder[];
   /** Refusals that happened before any order existed (for example the agent's own credential check). */
   standalone: { at: string; reasons: string[] }[];
@@ -60,6 +61,8 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
   const standalone: OwnerSnapshot["standalone"] = [];
   let spent = 0n;
   let refunded = 0n;
+  let reserved = 0n;
+  let subSpent = 0n;
 
   const order = (e: LedgerEntry) => {
     let o = orders.get(e.orderId!);
@@ -71,6 +74,11 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
     const d = e.data;
     // Negotiation rounds belong to quotes that were replaced; the order that came of them says what was saved.
     if (e.type === "negotiation") continue;
+    if (e.type === "delegation") {
+      const until = typeof d.until === "string" ? utcDay(new Date(d.until)) : "";
+      if (utcDay(new Date(e.ts)) <= day && day <= until) reserved += big(d.daily);
+      continue;
+    }
     if (!e.orderId) {
       if (e.type === "mandate_check" && d.decision === "deny") standalone.push({ at: e.ts, reasons: strs(d.reasons) });
       continue;
@@ -126,7 +134,10 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
         o.status = "paid";
         o.paymentTx = String(d.txHash ?? "");
         if (d.held === true) o.hold = { held: String(d.amount ?? ""), lockId: d.lockId as string | undefined, ...(o.metered ? { metered: true } : {}) };
-        if (utcDay(new Date(e.ts)) === day && d.asset === m.asset) spent += big(d.amount);
+        if (utcDay(new Date(e.ts)) === day && d.asset === m.asset) {
+          spent += big(d.amount);
+          if (o.delegated) subSpent += big(d.amount);
+        }
         break;
       case "clearing": {
         if (o.hold && d.event === "captured") Object.assign(o.hold, { captured: String(d.captured ?? ""), captureTx: d.captureTx as string | undefined, failed: strs(d.failed) });
@@ -173,7 +184,11 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
       verifiedBusinessesOnly: m.merchantPolicy.requireBusinessOwner,
     },
     credential: { registry: m.credential?.registry, holderKey: m.credential?.holderKey },
-    today: { day, spent: spent.toString(), refunded: refunded.toString(), remaining: (daily > net ? daily - net : 0n).toString() },
+    // Sub-agents spend inside their reserved slices, so the slice (not their spending) counts against the day.
+    today: (() => {
+      const used = net - (subSpent < net ? subSpent : net) + reserved;
+      return { day, spent: spent.toString(), refunded: refunded.toString(), remaining: (daily > used ? daily - used : 0n).toString(), ...(reserved ? { reserved: reserved.toString() } : {}) };
+    })(),
     orders: [...orders.values()].sort((a, b) => (a.at < b.at ? 1 : -1)),
     standalone: standalone.reverse(),
     ledger: { entries: entries.length, head },

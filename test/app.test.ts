@@ -131,3 +131,41 @@ describe("the app's agent key directory", () => {
     expect((await fetch(app.url + "/agents/SOMEONE-ELSE")).status).toBe(404);
   });
 });
+
+describe("the app shows every feature (offline)", () => {
+  let app: SignetApp | undefined;
+  afterEach(() => app?.close());
+  const run = async (id: string) => {
+    const token = /const TOKEN = "([0-9a-f]+)"/.exec(await (await fetch(app!.url)).text())![1];
+    await fetch(app!.url + "/api/tasks/" + id, { method: "POST", headers: { "x-signet-owner": token, "content-type": "application/json" }, body: "{}" });
+    for (let i = 0; i < 200; i++) {
+      const s = (await (await fetch(app!.url + "/api/state")).json()) as { busy: boolean; activity: { text: string }[] };
+      if (!s.busy && s.activity.length > 1) return s;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    throw new Error("timed out");
+  };
+
+  it("bargains at MarketStall: paid less than asked, never below its floor", async () => {
+    app = await mockApp(0);
+    const s = await run("bargain");
+    const paid = Number(/paid ([\d.]+) USDR/.exec(s.activity[0].text)?.[1]);
+    expect(s.activity[0].text).toMatch(/^MarketStall asked 16.00 USDR; Kit bargained/);
+    expect(paid < 16 && paid >= 14.4).toBe(true);
+  });
+
+  it("hires Scout with a slice reserved on chain; Scout's purchase shows in the owner's one budget", async () => {
+    app = await mockApp(0);
+    const s = (await run("hire")) as unknown as { activity: { text: string }[]; orders: { status: string; delegated?: number }[] };
+    expect(s.activity[0].text).toBe("Kit hired Scout: 15.00 USDR a day, groceries only, set aside from your 50 on chain. Scout paid 5.00 USDR for 2 loaves, inside its slice.");
+    expect(s.orders[0]).toMatchObject({ status: "paid", delegated: 1 });
+    // Ada's day: the 15 set aside for Scout counts (Scout's 5.00 is inside it), so 35.00 is left for Kit.
+    expect((s as unknown as { today: { reserved?: string; remaining: string } }).today).toMatchObject({ reserved: "15000000", remaining: "35000000" });
+  });
+
+  it("the external (EVM-key) agent pays under Ada's mandate", async () => {
+    app = await mockApp(0);
+    const s = await run("external");
+    expect(s.activity[0].text).toMatch(/^Ada's external agent \(an Ethereum key bound to her account in CIS-8\) paid 2.50 USDR for bread/);
+  });
+});

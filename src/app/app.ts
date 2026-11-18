@@ -1,5 +1,7 @@
-import { buildMockScenario, CATALOG, FARM_BOX, METERED_DATA_AGENT } from "../../demo/scenario.js";
-import { fetchReceiptProof } from "../buyer/agent.js";
+import { buildMockScenario, CATALOG, FARM_BOX, MARKET_STALL, METERED_DATA_AGENT, USDR, type Scenario } from "../../demo/scenario.js";
+import { fetchReceiptProof, SignetBuyer } from "../buyer/agent.js";
+import { generateHolderKey } from "../core/credential.js";
+import { money } from "../owner/words.js";
 import { buildDisputeFile } from "../core/dispute.js";
 import { OwnerConsole, type OwnerBackend } from "../owner/console.js";
 import { checkOwnIdentity, MerchantConsole } from "../seller/console.js";
@@ -25,6 +27,43 @@ export interface SignetApp {
   close(): void;
 }
 
+/**
+ * Kit hires Scout, a sub-agent, with a slice of Ada's authority: 15 a day, groceries only, 10 a payment.
+ * Kit signs the link and reserves the slice on chain from its own account (core/delegation.ts). Scout writes
+ * to the same log as Kit, so the owner page shows its purchases in Ada's one budget. Hired once.
+ */
+const scouts = new WeakMap<Scenario, SignetBuyer>();
+async function hireScout(s: Scenario): Promise<string> {
+  let scout = scouts.get(s);
+  let hired = "";
+  if (!scout) {
+    const acct = s.world.createAccount("agent", { dob: "1995-04-12" });
+    const badge = s.world.registerAgent(s.ada.address, { agentWallet: acct.address });
+    s.world.mint(acct.address, "USDR", USDR(40));
+    const key = generateHolderKey();
+    const root = s.signedMandate.mandate;
+    const r = await s.kit.delegate({
+      delegate: badge, holderKey: key.publicKey, perPaymentLimit: USDR(10).toString(), dailyLimit: USDR(15).toString(), hardLimit: USDR(20).toString(),
+      allowedCategories: ["groceries"], blockedCategories: root.blockedCategories, consentCategories: root.consentCategories, merchants: [], maxDepth: 0,
+      spendFrom: { nonce: s.world.nextNonce(acct.address).toString(), height: s.world.height.toString() }, validUntil: root.validUntil,
+    });
+    if (r.issues.length) return `Kit could not hire a sub-agent: ${r.issues.join(", ")}.`;
+    // Scout asks Ada the same way Kit does (her wallet, on the owner page).
+    const kitCfg = (s.kit as unknown as { cfg: { consent: ConstructorParameters<typeof SignetBuyer>[0]["consent"] } }).cfg;
+    scout = new SignetBuyer({
+      badge, mandate: s.signedMandate, prover: s.world.prover(acct.address), attributes: s.world.attributeProver(acct.address),
+      rail: s.world.rail(acct.address), registry: s.world.registry(), verifier: s.world.verifier(),
+      consent: kitCfg.consent, ledger: s.kitLedger, directory: s.directoryCfg,
+      credential: { reader: s.world.credentialReader(), holderPrivateKey: key.privateKey }, spendReader: s.world.spendReader(),
+      delegation: { chain: r.chain, ancestorSpendProofs: async () => [(await s.kit.ownSpendProof())!] },
+    });
+    scouts.set(s, scout);
+    hired = "Kit hired Scout: 15.00 USDR a day, groceries only, set aside from your 50 on chain. ";
+  }
+  const o = await scout.purchase(s.shopUrl, [{ sku: "bread", qty: 2 }]);
+  return hired + (o.status === "paid" ? `Scout paid ${money(o.receipt.paid, 6, o.receipt.asset)} for 2 loaves, inside its slice.` : `Scout was refused: ${o.reasons.join(", ")}.`);
+}
+
 /** Offline: a mock Concordium; every flow works without keys or a network. */
 export async function mockApp(port = 4040): Promise<SignetApp> {
   let page!: OwnerConsole;
@@ -35,7 +74,12 @@ export async function mockApp(port = 4040): Promise<SignetApp> {
     spendProof: true,
     signedOffers: true,
     clearing: { shortDeliver: short, bond: true },
-    extraShops: [METERED_DATA_AGENT, { ...FARM_BOX, payOnDelivery: { short: () => short } }],
+    extraShops: [METERED_DATA_AGENT, { ...FARM_BOX, payOnDelivery: { short: () => short } }, MARKET_STALL],
+    // Kit bargains where a shop takes counter-offers (MarketStall); FreshMart's prices are fixed.
+    negotiation: { openingBps: 8500 },
+    // Ada lets Kit hire one level of sub-agents; and an external (EVM-key) agent works for her too.
+    mandate: { maxDelegationDepth: 1 },
+    externalAgent: {},
     witness: true,
     trackRecords: true,
     // Ada answers on the owner page; when she approves, her (mock) wallet makes the proof.
@@ -54,7 +98,20 @@ export async function mockApp(port = 4040): Promise<SignetApp> {
     stop: async () => (s.stopKit(), undefined),
     resume: async () => (s.restoreKit(), undefined),
     tasks: [...TASKS],
-    runTask: (id) => runTask(s.kit, s.shopUrl, id, { shortNext: (on) => (on ? short.push("eggs", "vegbox") : short.splice(0)), dataAgentUrl: s.extra.pricecheck.url, podShopUrl: s.extra.farmbox.url }),
+    runTask: (id) =>
+      runTask(s.kit, s.shopUrl, id, {
+        shortNext: (on) => (on ? short.push("eggs", "vegbox") : short.splice(0)),
+        dataAgentUrl: s.extra.pricecheck.url,
+        podShopUrl: s.extra.farmbox.url,
+        stallUrl: s.extra.stall.url,
+        hire: () => hireScout(s),
+        external: async () => {
+          const o = await s.base!.buyer.purchase(s.shopUrl, [{ sku: "bread", qty: 1 }]);
+          return o.status === "paid"
+            ? `Ada's external agent (an Ethereum key bound to her account in CIS-8) paid ${money(o.receipt.paid, 6, o.receipt.asset)} for bread; FreshMart checked the binding on chain.`
+            : `Ada's external agent was refused: ${o.reasons.join(", ")}.`;
+        },
+      }),
     // Signed by Kit's account, with FreshMart's receipt proof (once anchored) and clearing record.
     disputeFile: async (id) => {
       const clearing = await fetch(new URL(`/orders/${encodeURIComponent(id)}/clearing`, s.shopUrl)).then((r) => (r.ok ? r.json() : undefined)).catch(() => undefined);
@@ -96,7 +153,7 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
   const merchantUrl = process.env.MERCHANT_URL ?? `http://127.0.0.1:${shopPort}`;
 
   // Live: no data agent runs on testnet yet, so the agent-to-agent task is offered offline only.
-  const backend = { agentName: process.env.AGENT_NAME ?? "Kit", network: "Concordium testnet", decimals: 6, tasks: TASKS.filter((t) => t.id !== "compare" && t.id !== "pod") } as OwnerBackend;
+  const backend = { agentName: process.env.AGENT_NAME ?? "Kit", network: "Concordium testnet", decimals: 6, tasks: TASKS.filter((t) => !["compare", "pod", "bargain", "hire", "external"].includes(t.id)) } as OwnerBackend;
   const page = new OwnerConsole(backend);
   const kit = liveBuyer({ wallet: page });
   const ref = kit.mandate.mandate.credential;

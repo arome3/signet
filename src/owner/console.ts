@@ -432,7 +432,7 @@ function render() {
   $("fill").style.width = Math.max(0, pct) + "%";
   $("bar").setAttribute("aria-valuenow", String(pct));
   const over = BigInt(S.today.spent) - BigInt(S.today.refunded) > BigInt(L.daily);
-  $("remaining").textContent = over ? "Over the daily limit, with your approval. Nothing more without asking you today." : amt(S.today.remaining) + " left today";
+  $("remaining").textContent = over ? "Over the daily limit, with your approval. Nothing more without asking you today." : amt(S.today.remaining) + " left today" + (S.today.reserved ? " (" + amt(S.today.reserved) + " set aside for sub-agents)" : "");
   const dl = [
     ["Per payment", amt(L.perPayment)], ["Per day", amt(L.daily)], ["Never more than", amt(L.hard)], ...(L.perHour ? [["Payments per hour", "up to " + L.perHour + " without asking you"]] : []),
     ...(L.splitWindowMinutes ? [["Split purchases", "added up over " + L.splitWindowMinutes + " minutes"]] : []),

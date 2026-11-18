@@ -53,6 +53,15 @@ export const METERED_DATA_AGENT = {
   payOnDelivery: {},
 };
 
+/** A market stall that haggles: it takes counter-offers down to 90% of its listed prices. */
+export const MARKET_STALL = {
+  key: "stall",
+  name: "MarketStall",
+  domain: "marketstall.example",
+  catalog: [{ sku: "basket", name: "Seasonal fruit basket", unitPrice: USDR(16), category: "groceries" }],
+  negotiation: { floorBps: 9000 },
+};
+
 /** A grocer that takes payment on delivery: Kit's money is held in a lock and captured for what arrives. */
 export const FARM_BOX = {
   key: "farmbox",
@@ -102,7 +111,7 @@ export async function buildMockScenario(
     /** Persist FreshMart's order state here (enables restartShop to keep it). */
     shopStateFile?: string;
     /** Negotiation: FreshMart takes counter-offers down to floorBps of list; Kit opens at openingBps. */
-    negotiation?: { floorBps: number; openingBps?: number };
+    negotiation?: { floorBps?: number; openingBps?: number };
     /**
      * The live design: Ada approves and proves her age in her own wallet (verifiable presentations
      * checked against the chain), FreshMart proves its legal name, and Kit requires that company proof.
@@ -113,7 +122,7 @@ export async function buildMockScenario(
      * keeps one out of the directory; `listedCatalog` is what its signed listing shows when the server
      * charges something else.
      */
-    extraShops?: { key: string; name: string; domain: string; catalog: CatalogItem[]; listedCatalog?: CatalogItem[]; listed?: boolean; digital?: (order: Order, call?: number) => unknown; /** Pay on delivery (core/hold.ts); `short()` lists skus it hands over one short right now. */ payOnDelivery?: { short?: () => string[] } }[];
+    extraShops?: { key: string; name: string; domain: string; catalog: CatalogItem[]; listedCatalog?: CatalogItem[]; listed?: boolean; digital?: (order: Order, call?: number) => unknown; /** Pay on delivery (core/hold.ts); `short()` lists skus it hands over one short right now. */ payOnDelivery?: { short?: () => string[] }; /** Takes counter-offers down to floorBps of list (core/negotiation.ts). */ negotiation?: { floorBps: number } }[];
     /** Kit's HTTP client (tests and the attack scene wrap it to capture requests). */
     kitFetch?: typeof fetch;
     /**
@@ -222,7 +231,7 @@ export async function buildMockScenario(
       external: opts.externalAgent && opts.externalAgent.merchantAccepts !== false ? { reader: world.externalKeyReader() } : undefined,
       spend: world.spendReader(),
       offerKey,
-      ...(opts.negotiation ? { negotiation: { floorBps: opts.negotiation.floorBps } } : {}),
+      ...(opts.negotiation?.floorBps ? { negotiation: { floorBps: opts.negotiation.floorBps } } : {}),
       log: shopLog && witness ? { publisher: shopLog, witness: (b) => witness.addCheckpoint(b), anchor: world.anchorSink(shop.address) } : undefined,
       clearing: opts.clearing
         ? {
@@ -287,6 +296,7 @@ export async function buildMockScenario(
       log: extraLog && witness ? { publisher: extraLog, witness: (b) => witness.addCheckpoint(b), anchor: world.anchorSink(acct.address) } : undefined,
       companyProof: extraCompanyProof,
       offerKey: extraOfferKey,
+      ...(e.negotiation ? { negotiation: e.negotiation } : {}),
       clearing: e.payOnDelivery
         ? {
             refund: async (to, amount, asset, memo) => world.transfer(acct.address, to, asset, amount, memo),
