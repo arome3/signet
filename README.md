@@ -1,23 +1,57 @@
 # Signet
 
-**Proof of authorization, and clearing, for AI agents that pay. Built on Concordium.**
+**One budget, enforced everywhere, by shops that never talk. Built on Concordium.**
 
-A Verified-by-Concordium badge proves a verified human or business stands behind an agent. It does *not*
-prove the agent may spend, that the shop it pays is real, or what happens when the order goes wrong.
-Signet adds those pieces, and fills gaps the big agent-payment standards leave open:
+An owner gives an AI agent a spending limit. The agent then pays many merchants, and hires other agents
+that pay more. Today no one can enforce that limit: each merchant sees only its own sales, AP2 leaves the
+running total to each verifier, and x402 has no limits at all. Signet makes the chain the counter. Every
+payment carries a proof of everything the agent has spent, which each merchant checks alone against
+Concordium, and must be the agent's next transaction, so shops that never talk to each other enforce one
+limit across the agent and all its sub-agents. The design is model-checked (TLA+, 412,352 states), the
+payment protocol is proved against a network attacker (Tamarin), and model-based tests of the real code
+found two real budget flaws in an earlier design, now fixed. A Verified-by-Concordium badge says a real person stands behind the agent; Signet says how much
+it may spend, at which verified shops, and what happens when the order goes wrong.
 
 | Gap | Left open by | Signet |
 |---|---|---|
-| Shared budget across verifiers | AP2 leaves the running total to each verifier | The chain is the counter: a nonce-complete spend proof any merchant checks alone, and every payment bound to the payer's next nonce |
-| Budgets for agents that hire agents | IETF delegation drafts narrow scopes, not money | Delegation by reservation: a sub-agent's slice is set aside on chain; model-checked with TLA+ |
+| **One budget across merchants that never talk** | AP2 leaves the running total to each verifier; card spending rules apply per card program | The chain is the counter: a nonce-complete spend proof any merchant checks alone, and every payment bound to the payer's next nonce; model-checked |
+| **Budgets for agents that hire agents** | IETF delegation drafts narrow scopes, not money | Delegation by reservation: a sub-agent's slice is set aside on chain; model-checked |
 | Spending limits | x402 has none in its core protocol | Owner-signed mandate, checked by agent and merchant; Protocol-Level Locks on devnet |
 | The merchant proving itself to the agent | Web Bot Auth, Visa TAP, Agent Pay prove only the agent | Badge proof, signed directory with DNS binding, ZK company proof |
-| What happens after payment | x402 and AP2 stop at settlement | Clearing: signed delivery notes, refunds, a named arbiter, refund bonds, pay on delivery |
+| What happens after payment | x402 `exact` and AP2 stop at settlement | Clearing: signed delivery notes, refunds, a named arbiter, refund bonds, and pay on delivery as x402 `auth-capture` bound to Concordium locks |
 | Witnessed payment logs | none found | C2SP checkpoints cosigned by a witness, anchored on chain |
 
 **An LLM can be fooled; the rails cannot.** Every payment passes three independent lines of defence: the
 agent refuses outside its mandate, the merchant refuses without proof, and the chain refuses what the
 balance, nonce or lock forbids. Then clearing settles what happens if the order still goes wrong.
+
+## Adopt in one step, speak the standards
+
+- **Merchants**: put any existing route behind Signet with one line,
+  `app.get("/forecast", signet.paywall("forecast"), handler)`. Unpaid calls get an x402 402; paid ones run
+  your handler unchanged, after every Signet check.
+- **Agents**: any MCP client (Claude, other frameworks) uses Signet through `npm run mcp`: buy, check a
+  merchant, check a delivery, metered sessions, evidence, disputes.
+- **Standards in, standards out**: mandates export as **AP2** open mandates and as **Verifiable Intent**
+  credentials (Mastercard/Google, draft v0.1, ES256), with both verifiers' rules implemented; pay on delivery
+  is **x402 `auth-capture`** with a written Concordium binding (`docs/x402-auth-capture-concordium.md`);
+  external agents pay in USDC by **x402 `exact` on Base or XDC** while their mandate and Stop stay on Concordium.
+
+## Business model
+
+Signet is paid by the side that gains from agent traffic, and only for what it does:
+- **Clearing fee** on payments that use holds, refunds or arbitration, charged to the merchant (a merchant
+  that offers pay on delivery wins orders that agents' owners would otherwise block).
+- **Verified merchant listing**: a yearly fee for the signed directory entry (brand, domain, endpoint, listed
+  prices, company proof, track record) that agents check before paying.
+- **Arbitration**: a fee per contested complaint, paid by the side the ruling goes against.
+- **Company mode**: approval matrices, sub-agent budgets and the EU AI Act evidence pack, priced per agent.
+- **Marketplaces embed it**: agent marketplaces whose agents are already verified by Concordium (XDC AI
+  verifies its agents with Concordium badges and settles x402 in USDC on XDC; its docs show no refund or
+  dispute process, and per-transaction caps are on its roadmap) can add Signet's limits and clearing, with a revenue share.
+
+Prices are not set yet; the fees are designed to be smaller than what they replace (card disputes and
+chargebacks, manual refunds, and agents blocked from paying at all).
 
 ## What it does
 
@@ -101,7 +135,7 @@ balance, nonce or lock forbids. Then clearing settles what happens if the order 
 
 ```bash
 npm install
-npm test               # 421 tests: unit, property, model-based, chaos, end-to-end
+npm test               # 432 tests: unit, property, model-based, chaos, end-to-end
 npm run demo           # 9 scenarios on a local mock of Concordium
 npm run demo:attacks   # "try to break it": 9 published attacks, a compromised agent, all refused
 npm run app            # owner page http://127.0.0.1:4040, merchant console :4041
