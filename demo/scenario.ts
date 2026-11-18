@@ -134,7 +134,7 @@ export async function buildMockScenario(
      * keeps one out of the directory; `listedCatalog` is what its signed listing shows when the server
      * charges something else.
      */
-    extraShops?: { key: string; name: string; domain: string; catalog: CatalogItem[]; listedCatalog?: CatalogItem[]; listed?: boolean; digital?: (order: Order, call?: number) => unknown; /** Pay on delivery (core/hold.ts); `short()` lists skus it hands over one short right now. */ payOnDelivery?: { short?: () => string[] }; /** Takes counter-offers down to floorBps of list (core/negotiation.ts). */ negotiation?: { floorBps: number }; /** Paid on another chain (e.g. Base): its rail, asset, payee address there, and the chain's spend reader. */ evm?: { rail: PaymentRail; asset: string; payTo: string; network: string; spend: EvmSpendReader } }[];
+    extraShops?: { key: string; name: string; domain: string; catalog: CatalogItem[]; listedCatalog?: CatalogItem[]; listed?: boolean; digital?: (order: Order, call?: number) => unknown; /** Pay on delivery (core/hold.ts); `short()` lists skus it hands over one short right now. */ payOnDelivery?: { short?: () => string[] }; /** Takes counter-offers down to floorBps of list (core/negotiation.ts). */ negotiation?: { floorBps: number }; /** Paid on another chain (e.g. Base): its rail, asset, payee address there, and the chain's spend reader. */ evm?: { rail: PaymentRail; asset: string; payTo: string; network: string; spend: EvmSpendReader }; /** Mount the shop's own routes (e.g. behind paywall(sku)) before it starts. */ routes?: (app: ReturnType<typeof createMerchantApp>) => void }[];
     /** Kit's HTTP client (tests and the attack scene wrap it to capture requests). */
     kitFetch?: typeof fetch;
     /**
@@ -324,6 +324,7 @@ export async function buildMockScenario(
           }
         : undefined,
     });
+    e.routes?.(app);
     const srv = await listen(app);
     extra[e.key] = { name: e.name, domain: e.domain, url: srv.url, badge, account: acct.address, listed: e.listed !== false, server: srv.server, ledger: extraLedger };
   }

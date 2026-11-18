@@ -43,6 +43,11 @@ export interface CatalogItem {
   ageRestricted?: number;
   /** Sold per use in a session (needs clearing.holds): the ordered quantity is a cap, only what is used is paid. */
   metered?: boolean;
+  /**
+   * Paid access to the merchant's own routes (`paywall(sku)`): each unit bought is one request through a
+   * route protected with this sku. The paying agent gets a secret in the /pay response (never in the receipt).
+   */
+  access?: boolean;
 }
 
 /** The merchant's directory listing for its catalog (sign it with signListing). */
@@ -916,9 +921,10 @@ export function createMerchantApp(cfg: SellerConfig) {
     if (cfg.offerKey)
       s.extensions = { ...(s.extensions ?? {}), [OFFER_RECEIPT]: { info: { receipt: signReceiptArtifact({ version: 1, network: s.network, resourceUrl: resourceUrlOf(orderId), payer: receipt.payer, issuedAt: Math.floor(Date.now() / 1000) }, cfg.offerKey.privateKey, cfg.offerKey.publicKey) } } };
     if (digital) res.setHeader(H.content, encodeHeader(digital));
-    // Metered: the session secret goes to the paying agent only (not in the receipt, which is evidence).
+    // Metered and paid access: the session secret goes to the paying agent only (not in the receipt, which is evidence).
     const c0 = clearing.get(orderId);
-    if (p.order.promise?.metered && c0?.rec.usage) {
+    const access = !p.order.promise?.metered && p.order.lines.some((l) => cfg.catalog.find((c) => c.sku === l.sku)?.access);
+    if ((p.order.promise?.metered && c0?.rec.usage) || access) {
       const secret = randomHex(32);
       sessions.set(orderId, hashOf(secret));
       store.save();
@@ -947,5 +953,52 @@ export function createMerchantApp(cfg: SellerConfig) {
       return { origin: l.origin, size: l.latest.checkpoint.size, witnessed: l.latest.witnessed, anchorTx: l.latest.anchorTx };
     },
   };
-  return Object.assign(app, { view });
+  /**
+   * Drop-in x402 paywall for any route of an existing Express app: `app.get("/forecast", signet.paywall("forecast"), handler)`.
+   * Without a paid order the route answers 402 with an x402 v2-shaped body whose `signet` extension says how to
+   * buy (the Signet order flow, where every check runs: mandate, spend proof, Stop, badge, approvals). With
+   * X-SIGNET-ORDER and the order's X-SIGNET-SESSION secret, each request uses one unit of that order's quantity
+   * of the sku, and the handler runs. Fails closed: unknown order, wrong secret, other sku, used up.
+   */
+  const paywall = (sku: string) => {
+    const item = cfg.catalog.find((c) => c.sku === sku);
+    if (!item?.access) throw new Error(`paywall: catalog item ${sku} must be marked access: true`);
+    return (req: Request, res: Response, next: () => void) => {
+      const orderId = req.header(H.order);
+      const secret = req.header(H.session);
+      if (!orderId || !secret) {
+        return res.status(402).json({
+          x402Version: 2,
+          error: "payment_required",
+          resource: { url: req.originalUrl, description: item.name },
+          accepts: [],
+          extensions: {
+            signet: {
+              merchant: cfg.badge,
+              discovery: "/.well-known/signet",
+              order: { lines: [{ sku, qty: 1 }], asset: cfg.asset, unitPrice: item.unitPrice.toString() },
+              flow: ["POST /orders", "POST /orders/:id/pay", `retry with ${H.order} and ${H.session}`],
+            },
+          },
+        });
+      }
+      const p = pending.get(orderId);
+      const qty = p?.paid ? p.order.lines.filter((l) => l.sku === sku).reduce((a, l) => a + l.qty, 0) : 0;
+      const issues: string[] = [];
+      if (!p?.paid) issues.push("order_not_paid");
+      else if (sessions.get(orderId) !== hashOf(secret)) issues.push("access_secret_wrong");
+      else if (qty === 0) issues.push("order_not_for_route");
+      else if ((store.accessUsed.get(orderId) ?? 0) >= qty) issues.push(`access_used_up:${qty}`);
+      if (issues.length) {
+        cfg.ledger.append({ type: "payment_rejected", actor: cfg.badge, orderId, data: { reasons: issues, by: cfg.badge, route: req.path } });
+        return res.status(403).json({ error: "signet_rejected", reasons: issues });
+      }
+      const n = (store.accessUsed.get(orderId) ?? 0) + 1;
+      store.accessUsed.set(orderId, n);
+      store.save();
+      cfg.ledger.append({ type: "clearing", actor: cfg.badge, orderId, data: { event: "access_used", sku, n, of: qty, route: req.path } });
+      next();
+    };
+  };
+  return Object.assign(app, { view, paywall });
 }

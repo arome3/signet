@@ -414,6 +414,18 @@ export class SignetBuyer {
 
   private readonly sessions = new Map<string, string>();
 
+  /**
+   * Paid access: call a merchant route protected by `paywall(sku)` with an order this agent paid (one unit per
+   * call). The URL must be on the merchant the order was paid to, so the secret never goes anywhere else.
+   */
+  async paidFetch(orderId: string, url: string, init: RequestInit = {}): Promise<Response | { ok: false; reasons: string[] }> {
+    const o = this.paidOrders.get(orderId) ?? this.recoverPaidOrder(orderId);
+    const secret = this.sessionOf(orderId);
+    if (!o || !secret) return { ok: false, reasons: ["no_session"] };
+    if (new URL(url).origin !== new URL(o.merchantUrl).origin) return { ok: false, reasons: ["url_not_merchant"] };
+    return this.f(url, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), [H.order]: orderId, [H.session]: secret } });
+  }
+
   private sessionOf(orderId: string): string | undefined {
     const known = this.sessions.get(orderId);
     if (known) return known;
@@ -902,7 +914,7 @@ export class SignetBuyer {
         void this.publishLog();
         // Metered: the session secret for /use and /close (kept privately, so a restarted agent can still close it).
         const sessionSecret = payRes.headers.get(H.session);
-        if (offer.order.promise?.metered && sessionSecret && /^[0-9a-f]{64}$/.test(sessionSecret)) {
+        if (sessionSecret && /^[0-9a-f]{64}$/.test(sessionSecret)) {
           this.sessions.set(orderId, sessionSecret);
           ledger.append({ type: "clearing", actor: badge, orderId, data: { event: "session_opened", cap: offer.order.lines[0]?.qty }, privateRecord: { sessionSecret } });
         }

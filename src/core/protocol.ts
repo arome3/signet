@@ -49,6 +49,8 @@ export const H = {
   externalKey: "X-SIGNET-EXTERNAL-KEY",
   /** Metered session (x402 upto on a lock): the secret for /use and /close, given only in the /pay response. */
   session: "X-SIGNET-SESSION",
+  /** Paid access (seller paywall): the order whose session secret unlocks a protected route. */
+  order: "X-SIGNET-ORDER",
 } as const;
 
 /** What a data or API agent hands over once paid, signed so the buyer can prove what it received. */
