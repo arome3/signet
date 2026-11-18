@@ -1,5 +1,6 @@
 import { AuditLedger } from "./core/ledger.js";
 import { loadSignedMandate } from "./core/mandate-file.js";
+import { externalAgentId, externalPublicKey, type ExternalKey } from "./core/external-agent.js";
 import { TerminalConsent, WalletConsent } from "./core/consent.js";
 import { WalletAttributeProver, type CompanyProof } from "./core/proofs.js";
 import { BrowserWalletPage } from "./owner/wallet-page.js";
@@ -61,14 +62,32 @@ export const GLOBAL_FINREG_IDP = { mainnet: 3, testnet: 4 } as const;
 export const businessIssuers = (network: keyof typeof GLOBAL_FINREG_IDP, env: Record<string, string | undefined> = process.env) =>
   indices(env.BUSINESS_IDP_INDICES, [GLOBAL_FINREG_IDP[network]]);
 
+/**
+ * External (EVM) agent (SIGNET_EXTERNAL_AGENT=1): the agent is its Ethereum key, not a badge. Its id is the
+ * key's CAIP-10 account, its mandate is the one `npm run external-agent -- mandate` had the owner sign, and
+ * it signs every order with the key; merchants check the key's CIS-8 binding to the owner on chain.
+ * The key file is checked (private matches public) and never printed.
+ */
+function externalAgent(): { id: string; key: ExternalKey; privateKey: string } | undefined {
+  if (process.env.SIGNET_EXTERNAL_AGENT !== "1") return undefined;
+  const path = process.env.EXTERNAL_AGENT_KEY_FILE ?? "keys/external-agent.json";
+  const k = JSON.parse(readFileSync(path, "utf8")) as ExternalKey & { privateKey: string };
+  if (externalPublicKey(k.privateKey, k.keyType) !== k.publicKey) throw new Error(`${path}: private key does not match its public key`);
+  const key: ExternalKey = { namespace: k.namespace, keyType: k.keyType, publicKey: k.publicKey };
+  return { id: externalAgentId(key), key, privateKey: k.privateKey };
+}
+
 export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string; wallet?: PresentationWallet } = {}) {
   const cfg = loadConfig();
   const grpc = grpcClient(cfg);
   const agent = loadWalletExport(need("AGENT_WALLET_FILE"));
   const sponsor = process.env.ANCHOR_SPONSOR_WALLET_FILE ? loadWalletExport(process.env.ANCHOR_SPONSOR_WALLET_FILE) : undefined;
-  const badge = need("AGENT_BADGE");
+  const ext = externalAgent();
+  const badge = ext ? ext.id : need("AGENT_BADGE");
   // Signed by the owner with `npm run mandate:sign`; its hash must be the badge's `signet.mandate` metadata.
-  const mandate = loadSignedMandate(process.env.SIGNED_MANDATE_FILE ?? "out/mandate.signed.json", badge);
+  // External agent: signed with `npm run external-agent -- mandate`; its hash is in the key's CIS-8 registration.
+  const mandate = loadSignedMandate(ext ? (process.env.EXTERNAL_MANDATE_FILE ?? "out/external-mandate.signed.json") : (process.env.SIGNED_MANDATE_FILE ?? "out/mandate.signed.json"), badge);
+  if (ext && mandate.mandate.external?.publicKey !== ext.key.publicKey) throw new Error("the external mandate names another key than EXTERNAL_AGENT_KEY_FILE");
   // Optional: the owner's key, so a "y" at the terminal is a signed approval merchants can verify.
   // Without it, orders that need approval are refused by merchants (fail closed) until ID App approval lands.
   const owner = process.env.OWNER_WALLET_FILE ? loadWalletExport(process.env.OWNER_WALLET_FILE) : undefined;
@@ -103,6 +122,7 @@ export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string
     // The mandate's CIS-4 credential: check our own status before shopping; sign each order with the holder key.
     credential: mandate.mandate.credential ? { reader: new ConcordiumCredentialReader(grpc), holderPrivateKey: loadHolderKey()?.privateKey } : undefined,
     spendReader: new ConcordiumSpendReader(cfg, grpc),
+    ...(ext ? { external: { privateKey: ext.privateKey, reader: new GrpcExternalKeyReader(grpc, cfg.externalKeyRegistry, cfg.caip2) } } : {}),
     logs: process.env.WITNESS_VKEYS ? { witnessVkeys: process.env.WITNESS_VKEYS.split(",").map((v) => v.trim()), requireWitness: process.env.SIGNET_REQUIRE_WITNESS === "1" } : undefined,
   });
   return { cfg, grpc, buyer, ledger, badge, mandate, prover: agentProver, ownerPage, anchorSink: new ConcordiumAnchorSink(cfg, grpc, agent, sponsor), chain: new ConcordiumChainReader(cfg, grpc), registry: new ConcordiumRegistry(cfg, grpc), verifier: new ConcordiumAccountVerifier(grpc) };

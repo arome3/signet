@@ -8,6 +8,10 @@
  *        builds registerExternalKey for the OWNER account: the EVM key signs CIS-8's canonical message
  *        (personal_sign), the owner would send the transaction. Dry-runs it with invokeInstance as the owner
  *        and prints exactly what the owner would sign. Writes out/testnet/external-agent-plan.json.
+ *   npm run external-agent -- mandate
+ *        the owner signs the external agent's mandate (MANDATE_FILE limits, agent = the key's CAIP-10 id,
+ *        external = this key in the CIS-8 registry), offline, with OWNER_WALLET_FILE. Writes
+ *        out/external-mandate.signed.json and prints the hash for plan-register --mandate. No transaction.
  *
  * Env: EXTERNAL_AGENT_KEY_FILE (default keys/external-agent.json), EXTERNAL_AGENT_NAMESPACE (default
  * eip155:84532, Base Sepolia), EXTERNAL_KEY_REGISTRY_CONTRACT (default 12801,0), OWNER_WALLET_FILE and
@@ -32,6 +36,8 @@ import {
   type ExternalKey,
 } from "../src/core/external-agent.js";
 import { personalDigest, randomPrivateKey, verifyPersonal } from "../src/core/secp256k1.js";
+import { ConcordiumAccountProver } from "../src/concordium/account.js";
+import { mandateHash, parseMandate, signMandate } from "../src/core/mandate.js";
 
 if (existsSync(".env")) process.loadEnvFile(".env");
 const cfg = loadConfig();
@@ -77,6 +83,46 @@ function owner(): string {
 }
 
 async function main() {
+  if (cmd === "mandate") {
+    const k = loadKey();
+    const key = keyOfFile(k);
+    const ownerWallet = loadWalletExport(process.env.OWNER_WALLET_FILE ?? "keys/owner.export");
+    const draft = JSON.parse(readFileSync(process.env.MANDATE_FILE ?? "mandate.example.json", "utf8")) as Record<string, unknown>;
+    let spendFrom: { nonce: string; height: string } | undefined;
+    const payer = exportAddress(process.env.AGENT_WALLET_FILE ?? "keys/agent.export");
+    // Shared budget counter for the payer account, as for badge agents (SIGNET_SPEND_PROOF=1).
+    if (process.env.SIGNET_SPEND_PROOF === "1" && payer) {
+      const g = grpcClient(cfg);
+      const n = await g.getNextAccountNonce(AccountAddress.fromBase58(payer));
+      if (!n.allFinal) throw new Error("the payer account has transactions not yet final; try again in a few seconds");
+      spendFrom = { nonce: n.nonce.value.toString(), height: (await g.getConsensusStatus()).lastFinalizedBlockHeight.toString() };
+    }
+    const { credential: _c, spendFrom: _s, ...rest } = draft;
+    void _c;
+    void _s;
+    const mandate = parseMandate({
+      ...rest,
+      owner: ownerWallet.address,
+      asset: process.env.SIGNET_ASSET || draft.asset,
+      agent: externalAgentId(key),
+      external: { registry: cfg.externalKeyRegistry, ...key },
+      ...(spendFrom ? { spendFrom } : {}),
+    });
+    const signed = await signMandate(mandate, new ConcordiumAccountProver(ownerWallet));
+    const out = process.env.EXTERNAL_MANDATE_FILE ?? "out/external-mandate.signed.json";
+    mkdirSync("out", { recursive: true });
+    writeFileSync(out, json(signed) + "\n");
+    const hash = mandateHash(mandate);
+    console.log(`external agent ${mandate.agent}`);
+    console.log(`  owner        ${mandate.owner}`);
+    console.log(`  key          ${key.namespace} ${key.keyType} ${key.publicKey}`);
+    console.log(`  registry     CIS-8 <${cfg.externalKeyRegistry}>`);
+    console.log(`  limits       ${mandate.perPaymentLimit} / ${mandate.dailyLimit} / ${mandate.hardLimit} ${mandate.asset}${spendFrom ? `, spend counted from nonce ${spendFrom.nonce}` : ""}`);
+    console.log(`  mandate hash ${hash} -> ${out}`);
+    console.log(`next: npm run external-agent -- plan-register --mandate ${hash}${payer ? ` --payer ${payer}` : ""}`);
+    return;
+  }
+
   if (cmd === "keygen") {
     if (existsSync(KEY_FILE)) throw new Error(`${KEY_FILE} exists; refusing to overwrite an agent key (move it away first)`);
     mkdirSync(KEY_FILE.replace(/\/[^/]*$/, "") || ".", { recursive: true });
@@ -235,7 +281,7 @@ async function main() {
     return;
   }
 
-  console.error("usage: npm run external-agent -- keygen | status [--owner <acct>] | plan-register [--owner <acct>] [--mandate <hash>] [--payer <acct>]");
+  console.error("usage: npm run external-agent -- keygen | status [--owner <acct>] | mandate | plan-register [--owner <acct>] [--mandate <hash>] [--payer <acct>]");
   process.exit(2);
 }
 
