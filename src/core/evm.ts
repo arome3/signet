@@ -173,11 +173,25 @@ export function createEvmPayment(d: Eip712Domain, req: PaymentRequirements, sign
 }
 
 /** Signet's own checks on an EVM payment before any facilitator sees it (signer, payee, amount, order, window). */
-export function checkEvmPayment(d: Eip712Domain, p: PaymentPayload, req: PaymentRequirements): { ok: true; payer: string } | { ok: false; reason: string; payer?: string } {
+export function checkEvmPayment(
+  d: Eip712Domain,
+  p: PaymentPayload,
+  req: PaymentRequirements,
+  /** Set only after the payer contract itself accepted the signature (ERC-1271, src/evm/live.ts). */
+  o: { contractSignatureVerified?: boolean } = {},
+): { ok: true; payer: string } | { ok: false; reason: string; payer?: string } {
   const a = p.payload?.authorization as TransferAuthorization | undefined;
   const sig = p.payload?.signature as string | undefined;
   if (!a || !sig) return { ok: false, reason: "malformed_payload" };
-  if (!sameAddress(authorizationSigner(a, d, sig), a.from)) return { ok: false, reason: "bad_authorization_signature", payer: a.from };
+  if (!o.contractSignatureVerified) {
+    let signer: string | undefined;
+    try {
+      signer = authorizationSigner(a, d, sig);
+    } catch {
+      signer = undefined;
+    }
+    if (!signer || !sameAddress(signer, a.from)) return { ok: false, reason: "bad_authorization_signature", payer: a.from };
+  }
   if (!sameAddress(a.to, req.payTo)) return { ok: false, reason: "wrong_recipient", payer: a.from };
   if (a.value !== req.amount) return { ok: false, reason: "wrong_amount", payer: a.from };
   if (typeof req.extra?.memo === "string" && req.extra.memo.startsWith("signet:") && a.nonce.toLowerCase() !== evmOrderNonce(req.extra.memo.slice(7)).toLowerCase())

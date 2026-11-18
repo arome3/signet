@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { addressTopic, AUTHORIZATION_USED_TOPIC, evmOrderNonce, TRANSFER_TOPIC, USDC_BASE_SEPOLIA } from "../src/core/evm.js";
-import { BaseChainReader, BaseLogsSpendReader, BaseRpc, FacilitatorRail } from "../src/evm/live.js";
+import { BASE_SEPOLIA_DOMAIN, BaseChainReader, BaseLogsSpendReader, BaseRpc, FacilitatorRail } from "../src/evm/live.js";
 
 /** The live Base adapters against a fake JSON-RPC node and a fake facilitator: parsing, and failing closed. */
 const AGENT = "0x" + "ab".repeat(20);
@@ -101,5 +101,31 @@ describe("XDC (the network XDC AI settles on): same adapters, token domain read 
     await expect(readTokenDomain(new BaseRpc("http://node", node("0x32", "USD Coin", "2")), XDC_MAINNET)).rejects.toThrow(/differs/);
     await expect(readTokenDomain(new BaseRpc("http://node", node("0x33", "USDC", "2")), XDC_APOTHEM)).rejects.toThrow(/no USDC published/);
     expect(() => new FacilitatorRail({ facilitatorUrl: "https://f.example", network: XDC_MAINNET })).toThrow(/token domain/);
+  });
+});
+
+describe("smart-wallet payers (a Safe, as XDC AI wallets are): ERC-1271 checked on chain", () => {
+  it("accepts an authorization the wallet contract approves, and refuses when it does not or has no code", async () => {
+    const { ethAddress, getPublicKey, randomPrivateKey } = await import("../src/core/secp256k1.js");
+    const { isValidContractSignature } = await import("../src/evm/live.js");
+    const { authorizationDigest } = await import("../src/core/evm.js");
+    const SAFE = "0x" + "5a".repeat(20);
+    const pk = Buffer.from(randomPrivateKey()).toString("hex");
+    const ownerKey = { privateKeyHex: pk, address: ethAddress(getPublicKey(Buffer.from(pk, "hex"), false)) };
+    // The session key signs, but the payment is from the Safe: an EOA check alone must refuse it.
+    const signing = new FacilitatorRail({ facilitatorUrl: "https://f.example", signer: ownerKey });
+    const req = await signing.requirements({ payTo: SHOP, asset: USDC_BASE_SEPOLIA.address, amount: 1_000_000n });
+    const p = await signing.createPayment(req);
+    (p.payload.authorization as { from: string }).from = SAFE;
+    const digestHex = Buffer.from(authorizationDigest(p.payload.authorization as any, BASE_SEPOLIA_DOMAIN)).toString("hex");
+    const fac = (async (url: URL | string) => new Response(JSON.stringify(String(url).endsWith("verify") ? { isValid: true, payer: SAFE } : { success: true }))) as typeof fetch;
+    const node = (approve: boolean, code = "0x6080") =>
+      new BaseRpc("http://node", fakeNode({ eth_getCode: () => code, eth_call: ([q]) => (approve && q.to === SAFE && q.data.startsWith("0x1626ba7e" + digestHex) ? "0x1626ba7e" + "0".repeat(56) : "0x" + "0".repeat(64)) }));
+    const rail = (rpc?: BaseRpc) => new FacilitatorRail({ facilitatorUrl: "https://f.example", fetch: fac, ...(rpc ? { rpc } : {}) });
+    expect((await rail().verify(p, req)).invalidReason).toBe("bad_authorization_signature");
+    expect(await rail(node(true)).verify(p, req)).toMatchObject({ isValid: true, payer: SAFE });
+    expect((await rail(node(false)).verify(p, req)).isValid).toBe(false);
+    expect((await rail(node(true, "0x")).verify(p, req)).isValid).toBe(false);
+    expect(await isValidContractSignature(node(true), "not-an-address", new Uint8Array(32), "0x00")).toBe(false);
   });
 });

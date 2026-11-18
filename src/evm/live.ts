@@ -13,6 +13,7 @@ import type { PaymentPayload, PaymentRequirements, SettleResponse, VerifyRespons
 import { randomHex } from "../core/canonical.js";
 import {
   addressTopic,
+  authorizationDigest,
   AUTHORIZATION_USED_TOPIC,
   BASE_SEPOLIA,
   checkEvmPayment,
@@ -24,6 +25,7 @@ import {
   USDC_BASE_SEPOLIA,
   type Eip712Domain,
   type EvmSpendReader,
+  type TransferAuthorization,
 } from "../core/evm.js";
 import type { PaymentRail } from "../core/types.js";
 
@@ -117,7 +119,15 @@ export class BaseChainReader {
 export class FacilitatorRail implements PaymentRail {
   readonly network: string;
   constructor(
-    private readonly o: { facilitatorUrl: string; domain?: Eip712Domain; network?: string; signer?: { privateKeyHex: string; address: string }; fetch?: typeof fetch },
+    private readonly o: {
+      facilitatorUrl: string;
+      domain?: Eip712Domain;
+      network?: string;
+      signer?: { privateKeyHex: string; address: string };
+      fetch?: typeof fetch;
+      /** Smart-wallet payers (e.g. Safe, as XDC AI uses): with a node, ERC-1271 signatures are checked on chain. */
+      rpc?: BaseRpc;
+    },
   ) {
     this.network = o.network ?? BASE_SEPOLIA;
     if (o.network && o.network !== BASE_SEPOLIA && !o.domain) throw new Error("a non-Base network needs its token domain (readTokenDomain)");
@@ -143,7 +153,11 @@ export class FacilitatorRail implements PaymentRail {
     return (await r.json()) as T;
   }
   async verify(p: PaymentPayload, req: PaymentRequirements): Promise<VerifyResponse> {
-    const c = checkEvmPayment(this.d, p, req);
+    let c = checkEvmPayment(this.d, p, req);
+    if (!c.ok && c.reason === "bad_authorization_signature" && this.o.rpc) {
+      const a = p.payload?.authorization as TransferAuthorization;
+      if (await isValidContractSignature(this.o.rpc, a.from, authorizationDigest(a, this.d), String(p.payload?.signature))) c = checkEvmPayment(this.d, p, req, { contractSignatureVerified: true });
+    }
     if (!c.ok) return { isValid: false, invalidReason: c.reason, payer: c.payer };
     try {
       const v = await this.post<VerifyResponse>("verify", p, req);
@@ -198,4 +212,25 @@ export async function readTokenDomain(rpc: BaseRpc, network: string, token?: str
   const listed = token === undefined || sameAddress(token, n.usdc?.address ?? "") ? n.usdc : undefined;
   if (listed && (listed.name !== name || (listed.version !== undefined && listed.version !== version))) throw new Error(`token domain ${name}/${version} differs from the published ${listed.name}/${listed.version ?? "?"}`);
   return { name, version, chainId: n.chainId, verifyingContract: address };
+}
+
+/**
+ * ERC-1271: does the contract at `account` accept `signature` over `digest`? A smart wallet (a Safe) has no
+ * private key, so its EIP-3009 authorization is checked by asking the wallet itself, as USDC does on chain.
+ * Any failure (no code, revert, other return) is "no".
+ */
+export async function isValidContractSignature(rpc: BaseRpc, account: string, digest: Uint8Array, signature: string): Promise<boolean> {
+  try {
+    if (!/^0x[0-9a-fA-F]{40}$/.test(account) || !/^0x([0-9a-fA-F]{2})+$/.test(signature) || signature.length > 2 + 2 * 4096) return false;
+    const code = await rpc.call<string>("eth_getCode", [account, "latest"]);
+    if (!code || code === "0x") return false;
+    const sig = Buffer.from(signature.slice(2), "hex");
+    const padded = Buffer.concat([sig, Buffer.alloc((32 - (sig.length % 32)) % 32)]);
+    const word = (n: number) => n.toString(16).padStart(64, "0");
+    const data = "0x1626ba7e" + Buffer.from(digest).toString("hex") + word(64) + word(sig.length) + padded.toString("hex");
+    const r = await rpc.call<string>("eth_call", [{ to: account, data }, "latest"]);
+    return typeof r === "string" && r.toLowerCase().startsWith("0x1626ba7e");
+  } catch {
+    return false;
+  }
 }
