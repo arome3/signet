@@ -4,110 +4,151 @@
 
 A Verified-by-Concordium badge proves a verified human or business stands behind an agent. It does *not*
 prove the agent may spend, that the shop it pays is real, or what happens when the order goes wrong.
-Signet adds those pieces, and fills four gaps the big agent-payment standards leave open:
+Signet adds those pieces, and fills gaps the big agent-payment standards leave open:
 
 | Gap | Left open by | Signet |
 |---|---|---|
-| Shared budget across verifiers | AP2 leaves the running total to each verifier | The chain is the counter: a nonce-complete spend proof any merchant checks alone |
-| Spending limits | x402 has none in its core protocol | Owner-signed mandate, checked by agent and merchant; agent balance as hard cap; lock on devnet |
+| Shared budget across verifiers | AP2 leaves the running total to each verifier | The chain is the counter: a nonce-complete spend proof any merchant checks alone, and every payment bound to the payer's next nonce |
+| Budgets for agents that hire agents | IETF delegation drafts narrow scopes, not money | Delegation by reservation: a sub-agent's slice is set aside on chain; model-checked with TLA+ |
+| Spending limits | x402 has none in its core protocol | Owner-signed mandate, checked by agent and merchant; Protocol-Level Locks on devnet |
 | The merchant proving itself to the agent | Web Bot Auth, Visa TAP, Agent Pay prove only the agent | Badge proof, signed directory with DNS binding, ZK company proof |
+| What happens after payment | x402 and AP2 stop at settlement | Clearing: signed delivery notes, refunds, a named arbiter, refund bonds, pay on delivery |
 | Witnessed payment logs | none found | C2SP checkpoints cosigned by a witness, anchored on chain |
 
-**An LLM can be fooled; the rails cannot.** Every payment passes three independent lines of defence:
-the agent refuses outside its mandate, the merchant refuses without proof, and the chain refuses what the
-balance (or lock) forbids. Then clearing settles what happens if the order still goes wrong.
+**An LLM can be fooled; the rails cannot.** Every payment passes three independent lines of defence: the
+agent refuses outside its mandate, the merchant refuses without proof, and the chain refuses what the
+balance, nonce or lock forbids. Then clearing settles what happens if the order still goes wrong.
 
 ## What it does
 
+**Authorization**
 - **Mandate as a revocable credential (CIS-4).** The owner signs limits (per payment, per day, hard cap,
-  categories, verified businesses only) and registers the mandate as a CIS-4 credential in their own
-  registry (Concordium's template module, no Rust). Merchants read its status on chain before every
-  settlement and require a holder-key signature on each order. **Stop** = one revocation; the agent is
-  refused everywhere from the next block (`npm run credential -- revoke`, reversible; `npm run testnet --
-  retire agent --permanently` revokes the badge itself).
+  payments per hour, categories, verified businesses only) and registers the mandate as a credential in
+  their own CIS-4 registry. Merchants check it on chain before every settlement. **Stop** is one revocation:
+  the agent is refused everywhere from the next block. **Resume** restores it.
 - **Owner approval in their own wallet.** Anything outside the mandate goes to the owner's Concordium
-  Browser Wallet; the request is anchored (CCDVRA) and bound to the exact approval text; the merchant
-  checks the ZK proof on chain and anchors the check (CCDVAA).
-- **Verify & Pay.** Age proofs bound to one order and to the owner; the agent refuses requests that ask
-  for more than the age range.
-- **Proven merchants.** Badge proof per session and order, signed directory (brand, domain via DNS TXT,
-  endpoint, listed prices), and a ZK company proof (legal name, country) from Global FinReg.
-- **Shared budget counter.** With `spendFrom` in the mandate, each payment carries the hashes of every
-  transaction the agent's account sent; the merchant recounts them against the account nonce, so two shops
-  that never talk enforce one daily limit.
-- **Signed requests (RFC 9421, Web Bot Auth profile).** `/pay` requests, x402 payment included, are signed
-  with the credential's holder key (plus a Visa TAP `agent-payer-auth` signature); the merchant resolves the
-  key from chain, not from a URL. Offers and receipts are signed too (x402 `offer-receipt`), with the signing
-  key authorised by the merchant's DNS.
-- **Payments.** x402 `exact` on Concordium (`@x402/concordium`): sponsored by the merchant, so the agent
-  holds no CCD for fees; a `signet:<orderHash>` memo on every transfer; stablecoin PLTs with allow-list
-  checks; `npm run allowance` keeps the agent's balance at its daily limit (the testnet hard cap).
-- **Clearing.** Each offer carries a promise; after capture the merchant signs a delivery note; a shortfall
-  becomes an owner-approved complaint; the merchant refunds (memo `signet-refund:<orderHash>`) or a named
-  human arbiter rules. Outcomes are provisional until the appeal window passes.
-- **Witnessed log.** C2SP checkpoints of the merchant's ledger, cosigned by a witness only if they extend
-  the last one (`npm run witness`), anchored on chain; agents refuse a merchant that shows a forked history.
-  The agent's own log is witnessed the same way.
-- **Evidence pack per order.** Who authorised what, every decision with its reason, what moved, and how to
-  check it, mapped to EU AI Act Art. 12, 14 and 26 (voluntary) with six-month retention. No personal data.
-- **Interop.** AP2 v0.2 open-mandate export (SD-JWT; issuer = the owner's CIS-4 registry, cnf = the
-  holder key) and verifier; A2A Agent Card extension `signet-mandate/v1` beside Concordium's badge extension.
-- **A real agent.** A Claude agent (Claude Agent SDK) whose only tools take offer handles and quantities:
-  it never writes a payee, an amount or a URL.
+  Browser Wallet as an approval card (payment, refund or age), bound to the exact text; the merchant checks
+  the zero-knowledge proof on chain. **Company mode**: approval tiers needing 1 or 2 of N directors, and
+  split-purchase detection.
+- **Verify & Pay.** Age proofs bound to one order and to the owner; the agent refuses requests asking for
+  more than the age range.
+- **Shared budget.** Each payment carries the hashes of every transaction the agent's account sent; the
+  merchant recounts them against the account nonce, and requires the payment itself to be the account's
+  very next transaction. Two shops that never talk enforce one daily limit, even under concurrent payments.
+- **Sub-agents with a slice.** An agent may delegate part of its authority (if the owner allows): limits
+  only narrow, the slice is reserved on chain by the delegating account, Stop cuts off the whole tree.
+- **External agents (CIS-8).** An agent identified by an Ethereum key, with no Concordium badge, pays under
+  the owner's mandate once its key is bound to the owner's verified account in the External Key Registry.
+
+**Proven merchants**
+- Badge proof per session and order, a signed directory (brand, domain via DNS TXT, endpoint, listed
+  prices), a ZK company proof (legal name, country) from Global FinReg, and a signed **track record** pinned
+  to the merchant's witnessed log.
+
+**Payments**
+- x402 `exact` on Concordium, sponsored by the merchant so the agent holds no CCD for fees, with a
+  `signet:<orderHash>` memo on every transfer; requests signed with RFC 9421 (Web Bot Auth profile, key
+  directory served at the Signature-Agent URL) and a Visa TAP signature; signed offers and receipts.
+- **Pay on delivery** (scheme `signet-hold`, devnet locks): the agent pays with a lock only the merchant can
+  be paid from, then captures exactly the price of what the signed delivery note says arrived.
+- **Agent to agent**: Kit pays a badge-verified data agent per call and gets signed data back.
+
+**Clearing**
+- Each offer carries a promise; the merchant signs a delivery note; a shortfall becomes an owner-approved
+  complaint; the merchant refunds or a named human arbiter rules. **Refund bonds**: the merchant locks what
+  the buyer paid, payable only by the arbiter. Outcomes are provisional until the appeal window passes.
+- **Evidence pack** per order (EU AI Act Art. 12, 14, 26) and a signed, portable **dispute file**,
+  verifiable in the public verifier. No personal data.
+
+**For agent builders**
+- An MCP server (stdio or hosted HTTP with a token) gives any agent framework Signet's tools: limits,
+  merchant check, buy, delivery check, evidence, dispute file, delegation.
+- A Claude agent (Claude Agent SDK) whose tools take offer handles and quantities only: it never writes a
+  payee, an amount or a URL.
+
+**For people**
+- **The app**: the owner's page (allowance, approval cards, tasks, orders with trust pills, Stop, evidence)
+  and the merchant's console. `npm run app` runs both, offline or (`-- --live`) on testnet.
+
+## How we know it holds
+
+- **Formal model** (`formal/Signet.tla`, TLC): compromised agents, any number of merchants checking
+  concurrently, a chain that orders each account's transactions by nonce. `npm run formal` checks four
+  designs; only reservation plus nonce-bound payments keeps the whole tree within the owner's limit
+  (412,352 states). The obvious alternative, counting actual spending across the tree, is shown unsafe.
+- **Model-based tests of the real code** (`test/model.test.ts`): random sequences of concurrent purchases by
+  an agent and its sub-agent, Stop, Resume, merchant restarts and replays, with agents that lie about their
+  own spending; after every step five safety properties are checked against the chain's actual transfers.
+  This is how two budget gaps were found and fixed (18 Nov 2026), each kept as a regression test.
+- **Property tests** (fast-check) for every parser of untrusted input, **chaos tests** for the mock and for
+  the live adapters (a failing node never turns into a pass), restart tests, and 9 published attacks.
 
 ## Quick start (offline, about a minute)
 
 ```bash
 npm install
-npm test               # 321 tests, including property (fast-check) and chaos tests
+npm test               # 392 tests: unit, property, model-based, chaos, end-to-end
 npm run demo           # 9 scenarios on a local mock of Concordium
 npm run demo:attacks   # "try to break it": 9 published attacks, a compromised agent, all refused
-npm run app            # the app at http://127.0.0.1:4040: give Kit tasks, approve on the page, Stop, evidence
+npm run app            # owner page http://127.0.0.1:4040, merchant console :4041
+npm run formal         # TLA+ model check (needs Java; TLA_JAR or ~/.local/tla/tla2tools.jar)
 ```
 
-`npm run demo`: groceries (paid); wine with an age proof (paid); champagne over limits, owner approves in
-her wallet (paid); cigarettes (blocked); impostor FreshMart (refused); teen-owned agent buying wine
-(refused); anonymous script (403); short delivery, owner complains, merchant refunds; owner presses Stop
-(refused). Ledgers are anchored, the merchant's log is witnessed, receipts are verified, and an evidence
-pack is written per order to `out/evidence/`.
+In the app, give Kit tasks and watch each part of Signet: paid inside the limits, an approval card in your
+wallet, an age proof, a blocked category, a short delivery refunded, a price comparison bought from another
+agent, and a pay-on-delivery order where only what arrived is paid.
 
-`npm run demo:attacks` replays ranking and cart injections (Whispers of Wealth, arXiv 2601.22569),
-"system override" and fake sellers (Magentic Marketplace, arXiv 2510.25779), a payee swap, price
-inflation, a clone shop, a phishing invoice, a replay and a runaway loop, with an agent that obeys every
-injection. Each is refused by the defence it targets. `--claude` runs the same world with the real model
-(needs `ANTHROPIC_API_KEY`); `npm run agent -- "<task>"` runs any task.
+`npm run demo:attacks` replays ranking and cart injections (Whispers of Wealth, arXiv 2601.22569), "system
+override" and fake sellers (Magentic Marketplace, arXiv 2510.25779), a payee swap, price inflation, a clone
+shop, a phishing invoice, a replay and a runaway loop, with an agent that obeys every injection. Each is
+refused by the defence it targets. `--claude` runs the same world with the real model (`ANTHROPIC_API_KEY`).
 
-## Run on Concordium testnet
+## Run on Concordium
 
-1. Create identities and accounts in the Concordium Wallet (testnet): owner and agent (Concordium testnet IP),
-   merchant (Global FinReg). Export keys to `keys/` and fill `.env` from `.env.example`.
+**Testnet** (setup once):
+1. Identities and accounts in the Concordium Wallet: owner and agent (Concordium testnet IP), merchant
+   (Global FinReg). Export keys to `keys/`, fill `.env` from `.env.example`.
 2. `npm run testnet -- card|register|wallet|pin` for both badges (the owner owns the agent's badge).
-3. Kill switch: `npm run credential -- init`, `npm run credential -- holder`, set `CREDENTIAL_REGISTRY`.
+3. Stop switch: `npm run credential -- init` and `-- holder`, set `CREDENTIAL_REGISTRY`.
 4. `SIGNET_SPEND_PROOF=1 npm run mandate:sign`, `npm run testnet -- publish-mandate`, `npm run credential -- register`.
 5. DNS TXT `_signet.<domain>` = `signet-account=<merchant account>`, then `npm run directory:build`.
-6. Optional: `npm run witness`, `npm run allowance -- top-up`, `npm run ap2 -- export`, `npm run company:prove`.
-7. `npm run testnet -- check`, then `OWNER_APPROVAL=wallet npm run demo:live`; `npm run evidence -- all`.
+6. `npm run web:owner`, then `npm run app -- --live` (or `npm run e2e:testnet` for the scripted run).
+
+**External agent**: `npm run external-agent -- keygen`, `-- mandate`, `-- plan-register` (dry run), then
+the owner sends it with `--send`; run the buyer with `SIGNET_EXTERNAL_AGENT=1`.
+
+**Devnet** (Protocol-Level Locks, protocol 11): `npm run devnet:mandate`, then in `devnet/`:
+`npx tsx lock.ts status | create | send | hold-create | hold-capture | hold-release` (dry run without `--send`).
 
 Signet trusts badges only from the official registry instance (testnet `<12802,0>`, mainnet `<10082,0>`).
+
+## Status (18 Nov 2026)
+
+- **Live on testnet**: badges for the agent and the merchant (Arnen Technologies, verified by Global
+  FinReg), the mandate as a CIS-4 credential, sponsored payments with order memos and spend proofs, an
+  approval signed in the owner's Browser Wallet, a short delivery refunded, Stop and Resume, ledger anchors
+  and verified receipts. Transactions are listed in `docs/production.md`.
+- **Dry-run accepted on chain, not yet sent**: the CIS-8 registration of the external agent (testnet), the
+  mandate lock and a pay-on-delivery hold (devnet).
+- **Offline only so far**: pay on delivery and refund bonds (locks reach testnet in January 2027),
+  company mode, delegation, the witness, the hosted MCP server.
 
 ## Layout
 
 ```
-src/core        mandate, credential (CIS-4), spend proof, consent, proofs, clearing, ledger, receipts,
-                directory, RFC 9421 signatures, C2SP log + witness, AP2/SD-JWT, A2A extension, evidence
+src/core        mandate, credential (CIS-4), spend proof, delegation, consent, proofs, clearing, holds,
+                bonds, ledger, receipts, directory, RFC 9421, C2SP log + witness, AP2, CIS-8, evidence
 src/buyer       SignetBuyer: check merchant + log -> mandate + credential -> approval -> prove -> sign -> pay
-src/seller      merchant: quote with promise, check everything, settle, deliver, complaints, rulings, log
+src/seller      merchant: quote with promise, check everything, settle, deliver, clearing, console
+src/owner       owner page: allowance, approvals, tasks, orders, Stop, evidence, key directory
+src/app         the app (offline or live): owner page + merchant console + tasks
 src/agent       Claude agent (Agent SDK) and its toolbox (handles only)
-src/concordium  live adapters: registry, x402 rail, anchors, Verify & Access, CIS-4 reader, spend reader
+src/mcp         MCP server (stdio or hosted HTTP)
 src/witness     C2SP witness server
-src/owner       owner approval page for the Browser Wallet
-src/mock        offline Concordium stand-in (registry, CIS-4, PLT, sponsored tx, nonces, RegisterData)
-scripts         testnet setup, credential, allowance, ap2, evidence, company proof, agent
-demo            offline scenarios, attack scene, testnet runner
+src/concordium  live adapters: registry, x402 rail, anchors, Verify & Access, CIS-4, CIS-8, spend reader
+src/mock        offline Concordium (registry, CIS-4, CIS-8, PLT, locks, sponsored tx, nonces, RegisterData)
+formal          TLA+ model of the shared budget, checked with TLC
+devnet          Protocol-Level Lock tool (alpha SDK)
+scripts, demo   testnet setup and tools, offline scenarios, attack scene, end-to-end runners
 docs            threat model, standards mapping (interop.md), path to production (production.md)
 ```
-
-Status (16 Nov 2026): everything above is built and tested offline against the mock chain. On testnet so
-far: badges, mandate publication, and a sponsored payment with an order memo. The wallet approval, CIS-4
-registry, spend proof, witness and refunds are wired for testnet but have not been run there yet.
-Protocol-level locks exist only on devnet (simple locks reach testnet in January 2027).
