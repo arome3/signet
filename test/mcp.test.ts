@@ -32,7 +32,7 @@ describe("Signet MCP server, hosted", () => {
   it("lists the tools and runs a purchase, a delivery check, limits and a dispute file", async () => {
     const c = await connect();
     const names = (await c.listTools()).tools.map((t) => t.name);
-    expect(names).toEqual(expect.arrayContaining(["signet_buy", "signet_limits", "signet_check_merchant", "signet_check_delivery", "signet_evidence", "signet_dispute_file", "signet_delegate"]));
+    expect(names).toEqual(expect.arrayContaining(["signet_buy", "signet_limits", "signet_check_merchant", "signet_check_delivery", "signet_use", "signet_close_session", "signet_evidence", "signet_dispute_file", "signet_delegate"]));
     expect(textOf(await c.callTool({ name: "signet_limits", arguments: {} }))).toMatch(/^Per payment 20\.00 USDR/);
     expect(textOf(await c.callTool({ name: "signet_check_merchant", arguments: {} }))).toMatch(/^FreshMart/);
     const bought = textOf(await c.callTool({ name: "signet_buy", arguments: { items: [{ sku: "bread", qty: 1 }] } }));

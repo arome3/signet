@@ -151,6 +151,26 @@ server.registerTool(
 );
 
 server.registerTool(
+  "signet_use",
+  { description: "Metered order (paid per use, x402 upto on a lock): use one unit of its cap and get the merchant's answer, signed for this call. Nothing is paid per call; close the session to pay for what was used.", inputSchema: { order_id: z.string() } },
+  async ({ order_id }) => {
+    const u = await buyer.use(order_id);
+    return text(u.ok ? JSON.stringify({ call: u.n, content: u.content }, null, 2) : `Not served: ${u.reasons.map(reasonWords).join(", ")}.`);
+  },
+);
+
+server.registerTool(
+  "signet_close_session",
+  { description: "Close a metered session: the merchant signs how many units were used, and this agent pays exactly that from its hold; the rest comes back.", inputSchema: { order_id: z.string() } },
+  async ({ order_id }) => {
+    const d = await buyer.closeSession(order_id);
+    if (d.status === "paid_on_delivery" && d.capture)
+      return text(`Paid ${money(d.capture.captured, 6, mandate.mandate.asset)} for what was used${d.capture.released && d.capture.released !== "0" ? `; ${money(d.capture.released, 6, mandate.mandate.asset)} back` : ""}.`);
+    return text(`${d.status.replace(/_/g, " ")}${d.reasons ? ` (${d.reasons.map(reasonWords).join(", ")})` : ""}.`);
+  },
+);
+
+server.registerTool(
   "signet_evidence",
   { description: "The evidence pack for one order: who authorised it, every decision with its reason, what moved, how to verify it (EU AI Act Art. 12, 14, 26).", inputSchema: { order_id: z.string() } },
   async ({ order_id }) => text(evidenceMarkdown(buildEvidencePack(ledger, order_id, { mandate }))),
