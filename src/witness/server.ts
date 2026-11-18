@@ -48,7 +48,8 @@ app.post("/add-checkpoint", express.text({ type: "*/*", limit: "64kb" }), async 
   const r = await witness.addCheckpoint(String(req.body ?? ""));
   res.status(r.status).type(r.contentType ?? "text/plain").send(r.body);
 });
-const port = Number(process.env.WITNESS_PORT ?? 4041);
+// Not 4040/4041 (the app) and not 4045 (on the WHATWG fetch "bad ports" list: Node's fetch refuses it).
+const port = Number(process.env.WITNESS_PORT ?? 4046);
 app.listen(port, "127.0.0.1", () => {
   console.log(`witness ${name} on http://127.0.0.1:${port}/add-checkpoint for ${logs.size} log(s)`);
   console.log(`pin this vkey in buyers (WITNESS_VKEYS): ${witness.vkey}`);

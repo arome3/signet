@@ -168,3 +168,7 @@ FreshMart receives through its badge's agentWallet, an allow-listed account, whi
     refund of 3.20 EUDemo after the owner approved the request: https://ccdexplorer.io/testnet/transaction/6e56ecba31a793bd1cdb467b06723889df5aa5a58922c55125e75959d9431b17
   - 12.00 EUDemo for wine after an 18+ proof: https://ccdexplorer.io/testnet/transaction/7c83df7768c9daa1b96edbde17959e0861dc44e62fed5028b975866f873b8888
   - Stop and Resume signed in the wallet; cigarettes and groceries-while-stopped refused; 11 receipts verified against the chain
+  - AP2 + witnessed log, live (18 Nov): a 4.30 EUDemo payment where the merchant required a closed AP2 payment
+    mandate (issued by the owner's CIS-4 registry key, verified per payment) and the agent required FreshMart's
+    log checkpoint to be cosigned by a pinned C2SP witness (cosigned at size 103):
+    https://ccdexplorer.io/testnet/transaction/e6f0490199272a19d1db3bd4bc4b8abba789210dcd80e630f6bc56eb69462ed1
