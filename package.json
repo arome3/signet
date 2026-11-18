@@ -31,7 +31,8 @@
     "web:owner": "vite build --config web/vite.owner.config.ts",
     "e2e:testnet": "tsx scripts/e2e-testnet.ts",
     "devnet:mandate": "tsx scripts/devnet-mandate.ts",
-    "external-agent": "tsx scripts/external-agent.ts"
+    "external-agent": "tsx scripts/external-agent.ts",
+    "formal": "sh formal/check.sh"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.325",
