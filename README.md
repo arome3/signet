@@ -37,8 +37,11 @@ balance, nonce or lock forbids. Then clearing settles what happens if the order 
   very next transaction. Two shops that never talk enforce one daily limit, even under concurrent payments.
 - **Sub-agents with a slice.** An agent may delegate part of its authority (if the owner allows): limits
   only narrow, the slice is reserved on chain by the delegating account, Stop cuts off the whole tree.
-- **External agents (CIS-8).** An agent identified by an Ethereum key, with no Concordium badge, pays under
-  the owner's mandate once its key is bound to the owner's verified account in the External Key Registry.
+- **External agents (CIS-8), also on Base.** An agent identified by an Ethereum key, with no Concordium badge,
+  pays under the owner's mandate once its key is bound to the owner's verified account in the External Key
+  Registry: on Concordium, or in **USDC on Base** (x402 `exact`, EIP-3009) from that same key, while its
+  mandate and Stop stay on Concordium. The EIP-3009 nonce names the order on chain, the merchant's Base address
+  comes from its signed listing, and Base spending is counted from the chain's public logs.
 
 **Proven merchants**
 - Badge proof per session and order, a signed directory (brand, domain via DNS TXT, endpoint, listed
@@ -51,7 +54,11 @@ balance, nonce or lock forbids. Then clearing settles what happens if the order 
   directory served at the Signature-Agent URL) and a Visa TAP signature; signed offers and receipts.
 - **Pay on delivery** (scheme `signet-hold`, devnet locks): the agent pays with a lock only the merchant can
   be paid from, then captures exactly the price of what the signed delivery note says arrived.
-- **Agent to agent**: Kit pays a badge-verified data agent per call and gets signed data back.
+- **Metered** (x402 `upto` on a lock): the agent holds a cap, uses units in a session (each answer signed
+  for that call), and pays only for what it used; the rest comes back at once.
+- **Negotiation in code**: up to three counter-offers signed by the agent, never above the first price; an
+  agreed price is a merchant-signed discount on a new offer that passes every check.
+- **Agent to agent**: Kit pays a badge-verified data agent per use and gets signed data back.
 
 **Clearing**
 - Each offer carries a promise; the merchant signs a delivery note; a shortfall becomes an owner-approved
@@ -76,6 +83,8 @@ balance, nonce or lock forbids. Then clearing settles what happens if the order 
   concurrently, a chain that orders each account's transactions by nonce. `npm run formal` checks four
   designs; only reservation plus nonce-bound payments keeps the whole tree within the owner's limit
   (412,352 states). The obvious alternative, counting actual spending across the tree, is shown unsafe.
+  `formal/SignetHold.tla` checks pay on delivery and metered sessions on a lock: no lock pays out more than
+  it was funded with, the merchant never gets more than was held, money is conserved.
 - **Protocol model** (`formal/SignetPayment.spthy`, Tamarin): a Dolev-Yao attacker that controls the
   network and can steal keys. `npm run formal:protocol` proves that the agent pays only orders the
   merchant really offered, every settlement is one the agent committed to and settles once, a stolen agent
@@ -92,7 +101,7 @@ balance, nonce or lock forbids. Then clearing settles what happens if the order 
 
 ```bash
 npm install
-npm test               # 403 tests: unit, property, model-based, chaos, end-to-end
+npm test               # 421 tests: unit, property, model-based, chaos, end-to-end
 npm run demo           # 9 scenarios on a local mock of Concordium
 npm run demo:attacks   # "try to break it": 9 published attacks, a compromised agent, all refused
 npm run app            # owner page http://127.0.0.1:4040, merchant console :4041
@@ -101,8 +110,9 @@ npm run formal:protocol # Tamarin proofs of the payment protocol (needs tamarin-
 ```
 
 In the app, give Kit tasks and watch each part of Signet: paid inside the limits, an approval card in your
-wallet, an age proof, a blocked category, a short delivery refunded, a price comparison bought from another
-agent, and a pay-on-delivery order where only what arrived is paid.
+wallet, an age proof, a blocked category, a short delivery refunded, price comparisons bought per use from
+another agent, a pay-on-delivery order where only what arrived is paid, a basket bargained for at a market
+stall, a sub-agent hired with a slice of your budget set aside on chain, and your external agent paying.
 
 `npm run demo:attacks` replays ranking and cart injections (Whispers of Wealth, arXiv 2601.22569), "system
 override" and fake sellers (Magentic Marketplace, arXiv 2510.25779), a payee swap, price inflation, a clone
@@ -130,14 +140,16 @@ Signet trusts badges only from the official registry instance (testnet `<12802,0
 
 ## Status (18 Nov 2026)
 
-- **Live on testnet**: badges for the agent and the merchant (Arnen Technologies, verified by Global
-  FinReg), the mandate as a CIS-4 credential, sponsored payments with order memos and spend proofs, an
-  approval signed in the owner's Browser Wallet, a short delivery refunded, Stop and Resume, ledger anchors
-  and verified receipts. Transactions are listed in `docs/production.md`.
+- **Live on testnet, in EUDemo** (an EU stablecoin with an allow list): payments inside the limits, an
+  over-limit payment approved in the owner's Browser Wallet, an 18+ proof, a short delivery refunded after the
+  owner approved the request, a blocked category refused, Stop and Resume signed in the wallet, a payment with
+  an AP2 mandate the merchant required and a log checkpoint the agent required to be witnessed, and 11 receipts
+  verified against the chain. Earlier rounds in CCD. The merchant is Arnen Technologies (verified by Global
+  FinReg); it receives through its badge's allow-listed pay wallet. Transactions: `docs/production.md`.
 - **Dry-run accepted on chain, not yet sent**: the CIS-8 registration of the external agent (testnet), the
   mandate lock and a pay-on-delivery hold (devnet).
-- **Offline only so far**: pay on delivery and refund bonds (locks reach testnet in January 2027),
-  company mode, delegation, the witness, the hosted MCP server.
+- **Offline only so far**: pay on delivery, metered sessions and refund bonds (locks reach testnet in January
+  2027), company mode, delegation, negotiation, Base payments (needs Base Sepolia USDC), the hosted MCP server.
 
 ## Layout
 
@@ -153,7 +165,8 @@ src/mcp         MCP server (stdio or hosted HTTP)
 src/witness     C2SP witness server
 src/concordium  live adapters: registry, x402 rail, anchors, Verify & Access, CIS-4, CIS-8, spend reader
 src/mock        offline Concordium (registry, CIS-4, CIS-8, PLT, locks, sponsored tx, nonces, RegisterData)
-formal          TLA+ model of the shared budget (TLC); Tamarin model of the payment protocol
+formal          TLA+ models of the shared budget and of holds (TLC); Tamarin model of the payment protocol
+src/evm         live Base adapters (JSON-RPC, x402 facilitator); core/evm.ts holds EIP-712/EIP-3009
 devnet          Protocol-Level Lock tool (alpha SDK)
 scripts, demo   testnet setup and tools, offline scenarios, attack scene, end-to-end runners
 docs            threat model, standards mapping (interop.md), path to production (production.md)
