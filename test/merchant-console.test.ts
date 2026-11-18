@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { buildMockScenario, SHORT_DELIVERY_STEP, type Scenario } from "../demo/scenario.js";
+import { buildMockScenario, SHORT_DELIVERY_STEP, USDR, type Scenario } from "../demo/scenario.js";
 import { mockApp, type SignetApp } from "../src/app/app.js";
 import { complaintHash, type ClearingRecord, type Complaint, type Resolution } from "../src/core/clearing.js";
 import { AutoConsent } from "../src/core/consent.js";
@@ -181,5 +181,31 @@ describe("merchant console over HTTP (the one app, offline)", () => {
     } finally {
       c.close();
     }
+  });
+});
+
+describe("merchant console: holds and negotiation", () => {
+  let s: Awaited<ReturnType<typeof buildMockScenario>> | undefined;
+  afterEach(() => s?.close());
+  const snap = () => merchantSnapshot({ entries: s!.merchantLedger.all, privateRecord: (seq) => s!.merchantLedger.privateRecord(seq), clearing: s!.shopView().clearing(), asset: "USDR" });
+
+  it("a hold is not a sale until captured; then only what was captured counts", async () => {
+    s = await buildMockScenario({ clearing: { payOnDelivery: true, shortDeliver: ["eggs"] } });
+    const o = (await s.kit.purchase(s.shopUrl, [{ sku: "eggs", qty: 2 }])) as { receipt: { orderId: string } };
+    expect(snap().today.sales).toBe("0");
+    expect(snap().orders.find((x) => x.orderId === o.receipt.orderId)?.hold).toEqual({ held: USDR(6.4).toString() });
+    await s.kit.settleDelivery(o.receipt.orderId);
+    expect(snap().today.sales).toBe(USDR(3.2).toString());
+    expect(snap().orders.find((x) => x.orderId === o.receipt.orderId)?.hold).toMatchObject({ captured: USDR(3.2).toString(), released: USDR(3.2).toString() });
+  });
+
+  it("a negotiated quote shows as negotiated (not abandoned); the new order carries its discount", async () => {
+    s = await buildMockScenario({ negotiation: { floorBps: 9000, openingBps: 8500 } });
+    const o = (await s.kit.purchase(s.shopUrl, [{ sku: "eggs", qty: 5 }])) as { receipt: { orderId: string; paid: string } };
+    const orders = snap().orders;
+    const replaced = orders.filter((x) => x.status === "negotiated");
+    expect(replaced).toHaveLength(1);
+    expect(replaced[0].negotiation?.price).toBe(o.receipt.paid);
+    expect(orders.find((x) => x.orderId === o.receipt.orderId)).toMatchObject({ status: "paid", discount: (USDR(16) - BigInt(o.receipt.paid)).toString() });
   });
 });

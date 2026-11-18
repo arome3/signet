@@ -282,6 +282,7 @@ const STATUS = {
   ruled: () => pill("neutral", "scale", "Ruled"),
   awaiting_payment: () => pill("hold", "clock", "Awaiting payment"),
   not_completed: () => pill("hold", "clock", "Not completed"),
+  negotiated: () => pill("neutral", "check", "Negotiated"),
 };
 let filter = "today";
 const isToday = (iso) => new Date(iso).toDateString() === new Date().toDateString();
@@ -309,7 +310,10 @@ function orderCard(o) {
   const items = o.items.length ? '<ul class="items">' + o.items.map((l) => '<li><span>' + esc(l.qty + " × " + l.name) + '</span><span class="mono">' + amt(String(BigInt(l.unitPrice) * BigInt(l.qty)), o.asset) + '</span></li>').join("") + '</ul>' : "";
   const facts = [];
   if (o.status === "refused") facts.push("Refused: " + (o.reasons.map(say).join(", ") || "no reason recorded") + ".");
-  if (o.status === "awaiting_payment") facts.push("Quoted. The buyer has not paid yet.");
+  if (o.status === "awaiting_payment") facts.push("Quoted. The buyer has not paid yet." + (o.negotiation ? " " + o.negotiation.rounds + " counter-offer(s) so far." : ""));
+  if (o.status === "negotiated" && o.negotiation) facts.push("Agreed at " + amt(o.negotiation.price, o.asset) + " after " + o.negotiation.rounds + " signed round(s); this quote was replaced by a new offer at that price.");
+  if (o.discount) facts.push("Negotiated: " + amt(o.discount, o.asset) + " off your listed prices.");
+  if (o.hold) facts.push(o.hold.captured === undefined ? "Held in the buyer's lock: " + amt(o.hold.held, o.asset) + ", payable only to you, captured on delivery." + (o.hold.used ? " " + o.hold.used + " unit(s) used so far." : "") : amt(o.hold.captured, o.asset) + " captured" + (o.hold.used !== undefined ? " for " + o.hold.used + " unit(s) used" : " for what you delivered") + (o.hold.released && o.hold.released !== "0" ? "; you released " + amt(o.hold.released, o.asset) + " back to the buyer." : "."));
   if (o.status === "not_completed") facts.push("Quoted, never paid. The buyer's own checks may have stopped it.");
   if (o.ownerApproval) facts.push("Outside the buyer's mandate: its owner approved it" + (o.ownerApproval.method && /wallet/.test(o.ownerApproval.method) ? " in their Concordium wallet." : "."));
   if (o.ageOver && o.paymentTx) facts.push("Age " + o.ageOver + "+ proven with zero knowledge.");

@@ -9,7 +9,7 @@ import type { ClearingView, MerchantView } from "./merchant.js";
  * it keeps next to them: the full order and the receipt) and, when the merchant runs in this process, its
  * in-memory clearing records (signed delivery notes, complaints, rulings). Pure, so it is testable.
  */
-export type MerchantOrderStatus = "awaiting_payment" | "not_completed" | "paid" | "refused" | "disputed" | "refunded" | "ruled";
+export type MerchantOrderStatus = "awaiting_payment" | "not_completed" | "paid" | "refused" | "disputed" | "refunded" | "ruled" | "negotiated";
 
 /** A quote still unpaid after this long was abandoned by the buyer. */
 export const QUOTE_ABANDONED_AFTER_MS = 10 * 60_000;
@@ -37,6 +37,12 @@ export interface MerchantOrder {
   laterRefusals: string[];
   paymentTx?: string;
   receiptHash?: string;
+  /** Pay on delivery / metered: held in the buyer's lock, then captured (and the rest released). */
+  hold?: { held: string; captured?: string; released?: string; used?: number };
+  /** Negotiation on this quote: the rounds and, when agreed, the price of the offer that replaced it. */
+  negotiation?: { rounds: number; price?: string };
+  /** Discount on this order agreed in negotiation (listed prices unchanged). */
+  discount?: string;
   /** The merchant's own signed delivery note: what it says was handed over, and what that leaves short. */
   delivery?: { noteHash: string; lines?: { sku: string; qty: number }[]; shortfall?: string[]; deliveredAt?: string };
   complaint?: { hash: string; failed?: string[]; refund?: string; filedAt?: string; noteConfirms?: boolean };
@@ -112,6 +118,7 @@ export function merchantSnapshot(input: MerchantSnapshotInput, now = new Date())
         o.asset = String(d.asset ?? "");
         o.categories = strs(d.categories);
         if (typeof d.ageOver === "number") o.ageOver = d.ageOver;
+        if (typeof d.discount === "string") o.discount = d.discount;
         const rec = input.privateRecord?.(e.seq)?.record as Order | undefined;
         if (rec?.lines) fromOrder(o, rec);
         break;
@@ -132,13 +139,25 @@ export function merchantSnapshot(input: MerchantSnapshotInput, now = new Date())
       case "payment_settled":
         o.status = "paid";
         o.paymentTx = String(d.txHash ?? "");
-        if (utcDay(new Date(e.ts)) === day && d.asset === input.asset) sales += big(d.amount);
+        // A hold is not a sale yet: only what the buyer captures is (see "captured" below).
+        if (d.held === true) o.hold = { held: String(d.amount ?? "") };
+        else if (utcDay(new Date(e.ts)) === day && d.asset === input.asset) sales += big(d.amount);
+        break;
+      case "negotiation":
+        o.negotiation = { rounds: (o.negotiation?.rounds ?? 0) + 1, ...(d.answer === "accept" || d.answer === "final" ? { price: String(d.price ?? "") } : {}) };
+        if (d.answer === "accept" || d.answer === "final") o.status = "negotiated";
         break;
       case "delivery":
         o.receiptHash = d.receiptHash as string | undefined;
         break;
       case "clearing": {
         if (typeof d.provisionalUntil === "string") o.provisionalUntil = d.provisionalUntil;
+        if (o.hold && d.event === "used") o.hold.used = (o.hold.used ?? 0) + 1;
+        if (o.hold && d.event === "captured") {
+          o.hold.captured = String(d.captured ?? "");
+          o.hold.released = String(d.released ?? "");
+          if (utcDay(new Date(e.ts)) === day && o.asset === input.asset) sales += big(d.captured);
+        }
         if (d.state === "delivered") o.delivery = { noteHash: String(d.ref ?? "") };
         if (d.state === "disputed") {
           o.status = "disputed";
