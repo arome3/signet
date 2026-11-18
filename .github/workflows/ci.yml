@@ -20,3 +20,18 @@ jobs:
       - run: npm run web:build
       - run: npm run web:owner
       - run: npm run e2e:testnet -- --offline
+  formal:
+    # TLA+ model of the shared budget (formal/Signet.tla), checked with TLC in four configurations.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: TLC v1.7.4 (pinned, checksum verified)
+        run: |
+          mkdir -p "$HOME/.local/tla"
+          curl -sSL -o "$HOME/.local/tla/tla2tools.jar" https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $HOME/.local/tla/tla2tools.jar" | sha256sum -c -
+      - run: sh formal/check.sh
