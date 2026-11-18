@@ -11,6 +11,15 @@
  *                                               owner: lockRelease funds back to the owner's free balance
  *   npx tsx lock.ts cancel --lock ID [--send]   owner: lockCancel (anyone with cancel; always works after expiry)
  *
+ * Pay on delivery (src/core/hold.ts; the agent's own hold, payable only to the merchant):
+ *   npx tsx lock.ts hold-create --amount N [--hours 48] [--order HASH] [--arbiter ACCOUNT] [--send]
+ *                                               agent: lockCreate + lockFund (agent fund+send, merchant release,
+ *                                               arbiter send+release; the devnet owner stands in as arbiter)
+ *   npx tsx lock.ts hold-capture --lock ID --amount N [--send]
+ *                                               agent: pay the merchant what was delivered, from the hold
+ *   npx tsx lock.ts hold-release --lock ID --amount N [--send]
+ *                                               merchant: hand the rest back to the agent
+ *
  * Without --send nothing is signed or submitted: the tool builds the transaction, prints a summary (never key
  * material) and dry-runs it on the node (CCD for fees is minted inside the dry run only; tokens cannot be).
  * Amounts are atomic units of the token (tDKK has 2 decimals: 150 = 1.50 tDKK).
@@ -53,6 +62,7 @@ import {
 } from "@concordium/web-sdk";
 import { ConcordiumGRPCNodeClient, credentials } from "@concordium/web-sdk/nodejs";
 import { compileLock, type LockSpec } from "../src/core/plock.js";
+import { checkHold, holdSpec } from "../src/core/hold.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const EXPLORER = "https://devnet-p11-3.ccdscan.io";
@@ -575,12 +585,102 @@ async function cancel() {
   );
 }
 
-const commands: Record<string, () => Promise<void>> = { status, plan, create, send, release, cancel };
+// ---- pay on delivery (src/core/hold.ts): the agent's hold, payable only to the merchant ----------------
+
+/** The arbiter: --arbiter ACCOUNT, else DEVNET_ARBITER, else the devnet owner standing in (devnet has no arbiter). */
+const arbiterOf = () => flag("arbiter") ?? env.DEVNET_ARBITER ?? addressOf("owner");
+
+/**
+ * Agent: lockCreate + lockFund of a hold for one order. Same spec and same checks as the offline merchant
+ * (holdSpec, checkHold), so devnet and the mock cannot drift: agent {fund, send}, merchant {release},
+ * arbiter {send, release}, expiry = now + --hours (default 48), metadata = the order hash (--order).
+ */
+async function holdCreate() {
+  const client = grpc();
+  const agent = addressOf("agent");
+  const merchant = addressOf("merchant");
+  const arbiter = arbiterOf();
+  const tokenId = flag("token") ?? env.DEVNET_TOKEN ?? "tDKK";
+  const amountAtomic = amountArg();
+  const hours = Number(flag("hours") ?? 48);
+  if (!(hours > 0 && hours <= 24 * 365)) return refuse("--hours must be between 0 and 8760");
+  const order = flag("order") ?? "devnet-demo-" + Date.now().toString(36);
+  const until = Math.ceil((Date.now() + hours * 3_600_000) / 1000) * 1000;
+  const spec = holdSpec({ payer: agent, merchant, arbiter, token: tokenId, amount: amountAtomic, until, orderHash: order });
+  const issues = checkHold({ ...spec, owner: agent }, { payer: agent, merchant, arbiter, token: tokenId, amount: amountAtomic, until, orderHash: order });
+  if (issues.length) return refuse(`hold spec refused: ${issues.join(", ")}`);
+  const decimals = await tokenDecimals(client, tokenId);
+  const token = TokenId.fromString(tokenId);
+  const amount = TokenAmount.create(amountAtomic, decimals);
+  const info = await accountInfo(client, agent);
+  if (!info) return refuse(`agent ${agent} is not on chain`);
+  const config = LockConfig.simpleV0(
+    spec.recipients.map((a) => CborAccountAddress.fromBase58(a)),
+    CborEpoch.fromEpochSeconds(BigInt(spec.expiry / 1000)),
+    spec.grants.map((g) => ({ account: CborAccountAddress.fromBase58(g.account), roles: g.roles.map((r) => r as LockConfig.SimpleV0Capability) })),
+    [token],
+    true,
+    undefined,
+    LockMetadata.encode(spec.metadata),
+  );
+  const proposal = Lock.create(client, AccountAddress.fromBase58(agent), config).fund({ token, amount });
+  const payload = await proposal.payload();
+  const lockId = LockId.create(info.accountIndex, info.accountNonce.value, 0n);
+  const ops = [
+    `lockCreate simpleV0 (hold) token ${tokenId}, recipient merchant ${merchant}, expiry ${new Date(spec.expiry).toISOString()}`,
+    ...spec.grants.map((g) => `  grant ${g.account}: ${g.roles.join(", ")}`),
+    `  metadata ${JSON.stringify(spec.metadata)}`,
+    `lockFund ${fmtToken(amount)} ${tokenId} from agent (predicted lock id ${lockId.toString()})`,
+  ];
+  await finish(client, agent, "agent", "hold: create + fund (pay on delivery)", payload, ops, { token: tokenId, amount }, async (signer) => {
+    const tx = await proposal.submit(signer);
+    console.log(`waiting for finalization of ${tx.toString()} ...`);
+    const lock = await tx.waitUntilFinalized(120);
+    console.log(`hold created: ${lock.info.lock.toString()}`);
+    return tx.toString();
+  });
+}
+
+/** Agent: capture --amount from its hold to the merchant (the price of what was delivered). */
+async function holdCapture() {
+  const client = grpc();
+  const lock = await loadLock(client);
+  const agent = addressOf("agent");
+  const merchant = addressOf("merchant");
+  const token = lockToken(lock);
+  const amount = TokenAmount.create(amountArg(), await tokenDecimals(client, token));
+  const details: Lock.SendDetails = { token: TokenId.fromString(token), amount, source: AccountAddress.fromBase58(agent), recipient: AccountAddress.fromBase58(merchant) };
+  await validated("capture", () => Lock.validateSend(lock, AccountAddress.fromBase58(agent), details));
+  const op = { [OperationType.LockSend]: { token: details.token, amount, lock: lock.info.lock, source: CborAccountAddress.fromBase58(agent), recipient: CborAccountAddress.fromBase58(merchant) } } as Operation;
+  const payload = Payload.tokenUpdate(createTokenUpdatePayload({ operations: [op] }));
+  await finish(client, agent, "agent", `capture from hold ${lock.info.lock.toString()}`, payload, [`lockSend ${fmtToken(amount)} ${token}: agent's hold -> merchant ${merchant}`], {}, async (signer) =>
+    (await Lock.send(lock, AccountAddress.fromBase58(agent), details, signer, undefined, { validate: true })).toString(),
+  );
+}
+
+/** Merchant: release --amount of the agent's hold back to the agent (what it will not be paid for). */
+async function holdRelease() {
+  const client = grpc();
+  const lock = await loadLock(client);
+  const agent = addressOf("agent");
+  const merchant = addressOf("merchant");
+  const token = lockToken(lock);
+  const amount = TokenAmount.create(amountArg(), await tokenDecimals(client, token));
+  const details: Lock.ReleaseDetails = { token: TokenId.fromString(token), amount, source: AccountAddress.fromBase58(agent) };
+  await validated("release", () => Lock.validateRelease(lock, AccountAddress.fromBase58(merchant), details));
+  const op = { [OperationType.LockRelease]: { token: details.token, amount, lock: lock.info.lock, source: CborAccountAddress.fromBase58(agent) } } as Operation;
+  const payload = Payload.tokenUpdate(createTokenUpdatePayload({ operations: [op] }));
+  await finish(client, merchant, "merchant", `release from hold ${lock.info.lock.toString()}`, payload, [`lockRelease ${fmtToken(amount)} ${token} back to agent ${agent}`], {}, async (signer) =>
+    (await Lock.releaseFunds(lock, AccountAddress.fromBase58(merchant), details, signer, undefined, { validate: true })).toString(),
+  );
+}
+
+const commands: Record<string, () => Promise<void>> = { status, plan, create, send, release, cancel, "hold-create": holdCreate, "hold-capture": holdCapture, "hold-release": holdRelease };
 
 async function main() {
   const run = commands[command];
   if (!run) {
-    console.log("usage: npx tsx lock.ts <status|plan|create|send|release|cancel> [--lock ID] [--amount N] [--to ACCOUNT] [--expiry ISO] [--send]");
+    console.log("usage: npx tsx lock.ts <status|plan|create|send|release|cancel|hold-create|hold-capture|hold-release> [--lock ID] [--amount N] [--to ACCOUNT] [--expiry ISO] [--hours H] [--order HASH] [--send]");
     process.exitCode = command === "help" ? 0 : 1;
     return;
   }
