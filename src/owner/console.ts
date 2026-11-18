@@ -1,3 +1,4 @@
+import { directoryResponse } from "../core/httpsig.js";
 import express from "express";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -35,6 +36,8 @@ export interface OwnerBackend {
   runTask?(id: string): Promise<string>;
   /** The order's signed dispute file (with the merchant's receipt proof and clearing record). Default: unsigned, from the ledger alone. */
   disputeFile?(orderId: string): Promise<DisputeFile>;
+  /** The agent's request-signing seed (its credential holder key), to sign the key directory response. */
+  agentKeySeed?(): string | undefined;
 }
 
 /** Something waiting for the owner: a proof in their own wallet, or (offline) a plain confirmation. */
@@ -141,6 +144,16 @@ export class OwnerConsole implements PresentationWallet {
         .finally(() => (this.running = undefined));
       res.json({ started: true });
     });
+    // The agent's Web Bot Auth key directory: the URL its Signature-Agent header names (a public host serves
+    // the same response in production; this one is for the local run and tests).
+    const directory = (req: express.Request, res: express.Response) => {
+      const pub = this.b.mandate.mandate.credential?.holderKey;
+      if (!pub) return res.status(404).type("text/plain").send("No agent key.");
+      const d = directoryResponse(String(req.headers.host ?? ""), pub, this.b.agentKeySeed?.());
+      res.set(d.headers).send(d.body);
+    };
+    app.get("/.well-known/http-message-signatures-directory", directory);
+    app.get("/agents/:badge", (req, res) => (req.params.badge === this.b.mandate.mandate.agent ? directory(req, res) : res.status(404).type("text/plain").send("No such agent.")));
     app.get("/evidence/:orderId", (req, res) => {
       const ledger = this.b.ledger();
       if (!ledger.all.some((e) => e.orderId === req.params.orderId)) return res.status(404).type("text/plain").send("No such order.");

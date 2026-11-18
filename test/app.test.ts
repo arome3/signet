@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { mockApp, type SignetApp } from "../src/app/app.js";
 import { money, reasonWords } from "../src/owner/words.js";
+import { jwkThumbprint } from "../src/core/httpsig.js";
 
 /** The one app, driven the way an owner drives it: tasks, approval cards, Stop, all over the page's API. */
 describe("the one app (offline)", () => {
@@ -102,5 +103,21 @@ describe("owner wording", () => {
     expect(money("5", 6, "CCD")).toBe("0.000005 CCD");
     expect(reasonWords("category_blocked:tobacco")).toBe("a blocked category (tobacco)");
     expect(reasonWords("some_new_code")).toBe("some new code");
+  });
+});
+
+describe("the app's agent key directory", () => {
+  let app: SignetApp | undefined;
+  afterEach(() => app?.close());
+
+  it("serves Kit's Web Bot Auth key directory, signed for this host", async () => {
+    app = await mockApp(0);
+    const kit = app.backend.mandate.mandate;
+    const r = await fetch(app.url + "/agents/" + encodeURIComponent(kit.agent));
+    expect(r.headers.get("content-type")).toMatch(/^application\/http-message-signatures-directory\+json/);
+    expect(r.headers.get("signature-input")).toMatch(/tag="http-message-signatures-directory"/);
+    expect(((await r.json()) as { keys: { kid: string }[] }).keys[0].kid).toBe(jwkThumbprint(kit.credential!.holderKey));
+    expect((await fetch(app.url + "/.well-known/http-message-signatures-directory")).status).toBe(200);
+    expect((await fetch(app.url + "/agents/SOMEONE-ELSE")).status).toBe(404);
   });
 });

@@ -1,7 +1,7 @@
 import { sign as edSign } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { edPrivateKey, generateHolderKey } from "../src/core/credential.js";
-import { contentDigest, jwkThumbprint, keyDirectory, parseDictionary, signatureBase, signRequest, verifyRequest, type HttpRequestView } from "../src/core/httpsig.js";
+import { contentDigest, directoryResponse, jwkThumbprint, keyDirectory, verifyViaDirectory, parseDictionary, signatureBase, signRequest, verifyRequest, type HttpRequestView } from "../src/core/httpsig.js";
 
 // RFC 9421 appendix B.1.4 test-key-ed25519.
 const RFC_SEED = "9f8362f87a484a954e6e740c5b4c0e84229139a20aa8ab56ff66586f6a7d29c5";
@@ -123,5 +123,39 @@ describe("Web Bot Auth and Visa TAP signatures side by side", () => {
     expect(verifyRequest(signed, { pubHex: k.publicKey, now })).toEqual([]);
     expect(verifyRequest(signed, { pubHex: k.publicKey, now, label: "sig2", tag: TAP_PAYER_TAG })).toEqual([]);
     expect(verifyRequest(signed, { pubHex: k.publicKey, now, label: "sig2" })).toEqual(["request_signature_tag"]);
+  });
+});
+
+describe("Web Bot Auth key directory: a verifier outside Signet", () => {
+  const seed = RFC_SEED;
+  const pub = RFC_PUB;
+  const now = Math.floor(Date.now() / 1000);
+  const agentUrl = "https://signet.example/agents/KIT";
+  const signed = (): HttpRequestView => {
+    const req: HttpRequestView = { method: "POST", authority: "shop.example", path: "/pay/o1", headers: { "content-type": "application/json" }, body: '{"a":1}' };
+    return { ...req, headers: { ...req.headers, ...signRequest(req, seed, pub, { agentUrl, nonce: "n1" }) } };
+  };
+  /** A fetch that serves one directory response at the agent URL. */
+  const serve = (d: { headers: Record<string, string>; body: string }, at = agentUrl) =>
+    (async (u: URL | string) => (String(u) === at ? new Response(d.body, { status: 200, headers: d.headers }) : new Response("no", { status: 404 }))) as typeof fetch;
+
+  it("fetches the Signature-Agent URL, finds the key by its thumbprint, checks the directory's binding, verifies", async () => {
+    const d = directoryResponse("signet.example", pub, seed, now);
+    expect(d.headers["content-type"]).toBe("application/http-message-signatures-directory+json");
+    expect(d.headers["signature-input"]).toMatch(/^binding=\("@authority";req "content-digest"\);created=\d+;expires=\d+;keyid="[\w-]+";alg="ed25519";tag="http-message-signatures-directory"$/);
+    expect(JSON.parse(d.body).keys[0]).toMatchObject({ kty: "OKP", crv: "Ed25519", kid: jwkThumbprint(pub), use: "sig" });
+    expect(await verifyViaDirectory(signed(), serve(d), { now })).toEqual([]);
+    // Without the binding signature (a static host) the request still verifies against the published key.
+    expect(await verifyViaDirectory(signed(), serve(directoryResponse("signet.example", pub, undefined, now)), { now })).toEqual([]);
+  });
+
+  it("refuses: a directory without the key, a swapped directory body, a binding for another host, no directory", async () => {
+    const other = generateHolderKey();
+    expect(await verifyViaDirectory(signed(), serve(directoryResponse("signet.example", other.publicKey, other.privateKey, now)), { now })).toEqual(["request_key_unknown"]);
+    const d = directoryResponse("signet.example", pub, seed, now);
+    const swapped = { ...d, body: JSON.stringify({ keys: [...JSON.parse(d.body).keys, keyDirectory(other.publicKey).keys[0]] }) };
+    expect(await verifyViaDirectory(signed(), serve(swapped), { now })).toContain("directory_request_body_digest");
+    expect(await verifyViaDirectory(signed(), serve(directoryResponse("evil.example", pub, seed, now)), { now })).toContain("directory_request_signature_invalid");
+    expect(await verifyViaDirectory(signed(), serve(d, "https://elsewhere.example/"), { now })).toEqual(["directory_unavailable"]);
   });
 });

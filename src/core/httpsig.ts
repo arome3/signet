@@ -28,9 +28,11 @@ export interface HttpRequestView {
 export interface ComponentId {
   name: string;
   key?: string;
+  /** RFC 9421 `req`: in a response signature, the component comes from the request (the view's request fields). */
+  req?: boolean;
 }
 
-const serializeId = (c: ComponentId) => `"${c.name}"${c.key !== undefined ? `;key="${c.key}"` : ""}`;
+const serializeId = (c: ComponentId) => `"${c.name}"${c.key !== undefined ? `;key="${c.key}"` : ""}${c.req ? ";req" : ""}`;
 
 type Param = [string, string | number];
 const serializeParams = (ps: Param[]) => ps.map(([k, v]) => `;${k}=${typeof v === "number" ? v : `"${v}"`}`).join("");
@@ -146,9 +148,12 @@ export function parseSignatureInput(header: string, label: string): ParsedInput 
   if (close < 0) return undefined;
   const inner = header.slice(at + label.length + 2, close);
   const components: ComponentId[] = [];
-  const idRe = /"([^"]+)"(?:;key="([^"]*)")?/g;
   let m: RegExpExecArray | null;
-  while ((m = idRe.exec(inner))) components.push({ name: m[1], ...(m[2] !== undefined ? { key: m[2] } : {}) });
+  const idRe = /"([^"]+)"((?:;[a-z]+(?:="[^"]*")?)*)/g;
+  while ((m = idRe.exec(inner))) {
+    const key = /;key="([^"]*)"/.exec(m[2])?.[1];
+    components.push({ name: m[1], ...(key !== undefined ? { key } : {}), ...(/;req(?![a-z=])/.test(m[2]) ? { req: true } : {}) });
+  }
   const rest = header.slice(close + 1).split(",")[0];
   const params: Param[] = [];
   const pRe = /;([a-z]+)=("([^"]*)"|-?\d+)/g;
@@ -168,6 +173,8 @@ export interface VerifyOptions {
   label?: string;
   /** Required tag (default web-bot-auth). */
   tag?: string;
+  /** Directory binding signatures carry no nonce (the draft requires none there). */
+  nonceOptional?: boolean;
 }
 
 /** Combines signature header sets (one per label) into single dictionary headers. */
@@ -205,6 +212,7 @@ export function verifyRequest(req: HttpRequestView, o: VerifyOptions): string[] 
   } catch {
     return ["request_signature_invalid"];
   }
+  if (o.nonceOptional && nonce === undefined) return [];
   if (typeof nonce !== "string" || !nonce) return ["request_nonce_missing"];
   if (o.nonceSeen?.(nonce, expires as number)) return ["request_replayed"];
   return [];
@@ -212,5 +220,66 @@ export function verifyRequest(req: HttpRequestView, o: VerifyOptions): string[] 
 
 /** The agent's key directory (application/http-message-signatures-directory+json). */
 export function keyDirectory(pubHex: string) {
-  return { keys: [{ kty: "OKP", crv: "Ed25519", x: Buffer.from(pubHex, "hex").toString("base64url"), kid: jwkThumbprint(pubHex) }] };
+  return { keys: [{ kty: "OKP", crv: "Ed25519", x: Buffer.from(pubHex, "hex").toString("base64url"), kid: jwkThumbprint(pubHex), use: "sig", alg: "Ed25519" }] };
+}
+
+export const DIRECTORY_MEDIA_TYPE = "application/http-message-signatures-directory+json";
+export const DIRECTORY_TAG = "http-message-signatures-directory";
+
+/**
+ * The directory response an agent's Signature-Agent URL serves (draft-ietf-webbotauth-httpsig-protocol-01,
+ * 5.5 and Appendix B.1): the JWK Set, and, when the signing seed is at hand, one signature per key over
+ * ("@authority";req "content-digest") tagged http-message-signatures-directory, which proves the host
+ * serving the directory holds the key. Signet merchants do not need it (they resolve the key from the
+ * mandate credential on chain); third-party Web Bot Auth verifiers do.
+ */
+export function directoryResponse(authority: string, pubHex: string, seedHex?: string, now = Math.floor(Date.now() / 1000)): { headers: Record<string, string>; body: string } {
+  const body = JSON.stringify(keyDirectory(pubHex));
+  const headers: Record<string, string> = { "content-type": DIRECTORY_MEDIA_TYPE, "cache-control": "max-age=300", "content-digest": contentDigest(body) };
+  if (!seedHex) return { headers, body };
+  const view: HttpRequestView = { method: "GET", authority, path: "/", headers: { "content-digest": headers["content-digest"] } };
+  const params: Param[] = [["created", now], ["expires", now + MAX_WINDOW_S], ["keyid", jwkThumbprint(pubHex)], ["alg", "ed25519"], ["tag", DIRECTORY_TAG]];
+  const { base, input } = signatureBase(view, [{ name: "@authority", req: true }, { name: "content-digest" }], params);
+  const sig = edSign(null, Buffer.from(base, "ascii"), edPrivateKey(seedHex)).toString("base64");
+  return { headers: { ...headers, "signature-input": `binding=${input}`, signature: `binding=:${sig}:` }, body };
+}
+
+/**
+ * What a third-party Web Bot Auth verifier does with only the draft and the request: fetch the
+ * Signature-Agent URL as a JWK Set, take the key whose thumbprint is the keyid, verify. Used in tests to
+ * show Signet agents verify outside Signet. Checks the directory's own binding signature when present.
+ */
+export async function verifyViaDirectory(req: HttpRequestView, fetchFn: typeof fetch, o: { label?: string; now?: number } = {}): Promise<string[]> {
+  const label = o.label ?? DEFAULT_LABEL;
+  const raw = parseDictionary(req.headers["signature-agent"] ?? "")[label];
+  if (!raw || !/^"https?:\/\/[^"\s]+"$/.test(raw)) return ["signature_agent_missing"];
+  const url = new URL(raw.slice(1, -1));
+  let res: Response;
+  try {
+    res = await fetchFn(url, { headers: { accept: DIRECTORY_MEDIA_TYPE }, redirect: "manual" });
+  } catch {
+    return ["directory_unreachable"];
+  }
+  if (res.status !== 200 || !(res.headers.get("content-type") ?? "").startsWith(DIRECTORY_MEDIA_TYPE)) return ["directory_unavailable"];
+  const body = await res.text();
+  let keys: { kty?: string; crv?: string; x?: string }[];
+  try {
+    keys = (JSON.parse(body) as { keys?: typeof keys }).keys ?? [];
+  } catch {
+    return ["directory_malformed"];
+  }
+  const keyid = parseSignatureInput(req.headers["signature-input"] ?? "", label)?.get("keyid");
+  const jwk = keys.find((k) => k.kty === "OKP" && k.crv === "Ed25519" && typeof k.x === "string" && jwkThumbprint(Buffer.from(k.x, "base64url").toString("hex")) === keyid);
+  if (!jwk) return ["request_key_unknown"];
+  const pubHex = Buffer.from(jwk.x!, "base64url").toString("hex");
+  // The directory's binding signature, when present, must be valid for this host and this exact body.
+  const bInput = res.headers.get("signature-input");
+  if (bInput) {
+    const issues = verifyRequest(
+      { method: "GET", authority: url.host, path: "/", headers: { "signature-input": bInput, signature: res.headers.get("signature") ?? "", "content-digest": res.headers.get("content-digest") ?? undefined }, body },
+      { pubHex, label: "binding", tag: DIRECTORY_TAG, require: ["content-digest"], now: o.now, nonceOptional: true },
+    );
+    if (issues.length) return issues.map((i) => `directory_${i}`);
+  }
+  return verifyRequest(req, { pubHex, label, now: o.now });
 }

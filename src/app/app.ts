@@ -50,6 +50,7 @@ export async function mockApp(port = 4040): Promise<SignetApp> {
     mandate: s.signedMandate,
     ledger: () => s.kitLedger,
     credentialStatus: async () => (await reader.status(ref.registry, ref.holderKey)) ?? "unverifiable",
+    agentKeySeed: () => s.credential?.holder.privateKey,
     stop: async () => (s.stopKit(), undefined),
     resume: async () => (s.restoreKit(), undefined),
     tasks: [...TASKS],
