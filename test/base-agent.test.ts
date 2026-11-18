@@ -68,3 +68,33 @@ describe("EIP-712 / EIP-3009 (core/evm.ts)", () => {
     expect(authorizationSigner(a, { ...d, chainId: 8453n }, sig)?.toLowerCase()).not.toBe(from.toLowerCase());
   });
 });
+
+describe("a Base receipt verifies like any other", () => {
+  it("anchored on Concordium, paid on Base: the payee is the listed address, the order is the EIP-3009 nonce", async () => {
+    const { anchorPending } = await import("../src/core/anchor.js");
+    const { fetchReceiptProof } = await import("../src/buyer/agent.js");
+    const { verifyReceipt } = await import("../src/core/receipt.js");
+    const chain = new MockBase();
+    const s = await buildMockScenario({ externalAgent: { onBase: chain }, extraShops: [baseCafe(chain)] });
+    try {
+      const o = await s.base!.buyer.purchase(s.extra.basecafe.url, [{ sku: "coffee", qty: 1 }]);
+      if (o.status !== "paid") throw new Error(o.reasons.join());
+      // BaseCafe anchors its ledger on Concordium, as any merchant does; then the receipt has its proof.
+      const cafe = s.extra.basecafe;
+      await anchorPending(cafe.ledger, s.world.anchorSink(cafe.account), cafe.badge);
+      const proof = await fetchReceiptProof(cafe.url, o.receipt.orderId);
+      if (!proof) throw new Error("no receipt proof after anchoring");
+      const concordium = s.world.chainReader();
+      const deps = {
+        registry: s.world.registry(),
+        verifier: s.world.verifier(),
+        chain: { network: chain.network, registeredData: concordium.registeredData, transfers: async (h: string) => chain.transfers(h) },
+        listedPayTo: (_badge: string, network: string) => (network === chain.network ? "0x" + "ca".repeat(20) : undefined),
+      };
+      expect((await verifyReceipt(proof, deps)).checks.payment_on_chain).toMatchObject({ ok: true });
+      expect((await verifyReceipt(proof, { ...deps, listedPayTo: () => undefined })).checks.payment_on_chain).toMatchObject({ ok: false });
+    } finally {
+      s.close();
+    }
+  });
+});

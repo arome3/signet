@@ -1,4 +1,5 @@
 import { decodeAnchor } from "./anchor.js";
+import { evmOrderNonce } from "./evm.js";
 import { hashOf, verifyMerkleProof } from "./canonical.js";
 import { orderMemo } from "./memo.js";
 import { type AuditLedger, entryHashValid } from "./ledger.js";
@@ -56,7 +57,13 @@ export interface ReceiptVerification {
  */
 export async function verifyReceipt(
   proof: ReceiptProof,
-  deps: { registry: AgentRegistry; verifier: AccountVerifier; chain: ChainReader },
+  deps: {
+    registry: AgentRegistry;
+    verifier: AccountVerifier;
+    chain: ChainReader;
+    /** EVM receipts: the address the merchant listed for that network in its signed directory listing. */
+    listedPayTo?: (merchantBadge: string, network: string) => string | undefined;
+  },
 ): Promise<ReceiptVerification> {
   const checks = {} as ReceiptVerification["checks"];
   const run = async (name: ReceiptCheck, fn: () => Promise<string | undefined> | string | undefined) => {
@@ -113,7 +120,10 @@ export async function verifyReceipt(
 
   await run("payment_on_chain", async () => {
     if (r.network !== deps.chain.network) return "network_mismatch";
-    if (!merchantAccounts.includes(r.payTo)) return "payto_not_merchant_account";
+    if (r.network.startsWith("eip155:")) {
+      const listed = deps.listedPayTo?.(r.merchant, r.network);
+      if (!listed || listed.toLowerCase() !== r.payTo.toLowerCase()) return "payto_not_merchant_account";
+    } else if (!merchantAccounts.includes(r.payTo)) return "payto_not_merchant_account";
     // Pay on delivery: the transaction funded a lock payable only to the merchant, for this order.
     if (r.hold) {
       if (!deps.chain.lockFunding) return "hold_unverifiable";
@@ -124,10 +134,13 @@ export async function verifyReceipt(
     }
     const transfers = await deps.chain.transfers(r.txHash);
     if (!transfers) return "payment_tx_not_found";
-    const hits = transfers.filter((t) => t.from === r.payer && t.to === r.payTo && t.asset === r.asset && t.amount === r.paid);
+    // EVM addresses compare without case; there the order is named by the EIP-3009 nonce instead of a memo.
+    const evm = r.network.startsWith("eip155:");
+    const same = (a: string, b: string) => (evm ? a.toLowerCase() === b.toLowerCase() : a === b);
+    const hits = transfers.filter((t) => same(t.from, r.payer) && same(t.to, r.payTo) && same(t.asset, r.asset) && t.amount === r.paid);
     if (!hits.length) return "payment_does_not_match_receipt";
     // The transfer itself names the order it pays for, so one payment cannot back two receipts.
-    return hits.some((t) => t.memo === orderMemo(r.orderHash)) ? undefined : "payment_memo_not_order";
+    return hits.some((t) => t.memo === orderMemo(r.orderHash) || (evm && t.authNonce?.toLowerCase() === evmOrderNonce(r.orderHash).toLowerCase())) ? undefined : "payment_memo_not_order";
   });
 
   await run("payer_bound_to_buyer", async () => {

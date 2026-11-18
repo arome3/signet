@@ -1,0 +1,79 @@
+import { describe, expect, it } from "vitest";
+import { addressTopic, AUTHORIZATION_USED_TOPIC, evmOrderNonce, TRANSFER_TOPIC, USDC_BASE_SEPOLIA } from "../src/core/evm.js";
+import { BaseChainReader, BaseLogsSpendReader, BaseRpc, FacilitatorRail } from "../src/evm/live.js";
+
+/** The live Base adapters against a fake JSON-RPC node and a fake facilitator: parsing, and failing closed. */
+const AGENT = "0x" + "ab".repeat(20);
+const SHOP = "0x" + "ca".repeat(20);
+
+function fakeNode(handlers: Record<string, (params: any[]) => unknown>): typeof fetch {
+  return (async (_url: unknown, init?: RequestInit) => {
+    const { id, method, params } = JSON.parse(String(init?.body));
+    const h = handlers[method];
+    if (!h) return new Response(JSON.stringify({ jsonrpc: "2.0", id, error: { message: `no ${method}` } }));
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id, result: h(params) }));
+  }) as typeof fetch;
+}
+
+describe("live Base adapters (JSON-RPC, x402 facilitator)", () => {
+  it("event topics are the standard ones (ERC-20 Transfer, USDC AuthorizationUsed)", () => {
+    expect(TRANSFER_TOPIC).toBe("0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef");
+    expect(AUTHORIZATION_USED_TOPIC).toBe("0x98de503528ee59b575ef0c0a2576a82497bfc029a5685b209e9ec333479b10a5");
+  });
+
+  it("spend reader: sums the agent's outgoing USDC from logs, by real block time, in bounded windows", async () => {
+    const now = Date.now();
+    const seenRanges: [bigint, bigint][] = [];
+    const node = fakeNode({
+      eth_blockNumber: () => "0x2710", // 10000
+      eth_getBlockByNumber: ([b]) => ({ timestamp: "0x" + Math.floor((now - (10000 - Number(BigInt(b))) * 2000) / 1000).toString(16) }),
+      eth_getLogs: ([q]) => {
+        expect(q.address).toBe(USDC_BASE_SEPOLIA.address);
+        expect(q.topics).toEqual([TRANSFER_TOPIC, addressTopic(AGENT)]);
+        seenRanges.push([BigInt(q.fromBlock), BigInt(q.toBlock)]);
+        const logs = [{ blockNumber: "0x26fc", data: "0x" + (3_500_000n).toString(16) }, { blockNumber: "0x1", data: "0x" + (9_000_000n).toString(16) }];
+        return logs.filter((l) => BigInt(l.blockNumber) >= BigInt(q.fromBlock) && BigInt(l.blockNumber) <= BigInt(q.toBlock));
+      },
+    });
+    const r = new BaseLogsSpendReader(new BaseRpc("http://node", node), { window: 1000 });
+    const t = await r.transfersFrom(AGENT, USDC_BASE_SEPOLIA.address, now - 3_600_000);
+    expect(t?.map((x) => x.amount)).toEqual([3_500_000n]); // the old one (block 1) is outside the hour
+    expect(seenRanges.every(([a, b]) => b - a < 1000n)).toBe(true);
+  });
+
+  it("spend reader fails closed on any RPC error", async () => {
+    const r = new BaseLogsSpendReader(new BaseRpc("http://node", fakeNode({ eth_blockNumber: () => "0x10" })));
+    expect(await r.transfersFrom(AGENT, USDC_BASE_SEPOLIA.address, 0)).toBeUndefined();
+  });
+
+  it("chain reader: the transfer and its EIP-3009 nonce from the receipt; a failed transaction is not a payment", async () => {
+    const nonce = evmOrderNonce("ab".repeat(32));
+    const ok = { status: "0x1", logs: [
+      { address: USDC_BASE_SEPOLIA.address, topics: [AUTHORIZATION_USED_TOPIC, addressTopic(AGENT), nonce], data: "0x" },
+      { address: USDC_BASE_SEPOLIA.address, topics: [TRANSFER_TOPIC, addressTopic(AGENT), addressTopic(SHOP)], data: "0x" + (7_000_000n).toString(16) },
+    ] };
+    const reader = (rc: unknown) => new BaseChainReader(new BaseRpc("http://node", fakeNode({ eth_getTransactionReceipt: () => rc })));
+    expect(await reader(ok).transfers("0x01")).toEqual([{ from: AGENT, to: SHOP, asset: USDC_BASE_SEPOLIA.address, amount: "7000000", authNonce: nonce }]);
+    expect(await reader({ ...ok, status: "0x0" }).transfers("0x01")).toBeUndefined();
+  });
+
+  it("facilitator rail: Signet's own checks first (a wrong payee never reaches the facilitator), then verify/settle", async () => {
+    const { ethAddress, getPublicKey, randomPrivateKey } = await import("../src/core/secp256k1.js");
+    const pk = Buffer.from(randomPrivateKey()).toString("hex");
+    const from = ethAddress(getPublicKey(Buffer.from(pk, "hex"), false));
+    const calls: string[] = [];
+    const fac = (async (url: URL | string, init?: RequestInit) => {
+      calls.push(String(url).split("/").pop()!);
+      const body = JSON.parse(String(init?.body));
+      expect(body.paymentRequirements.payTo).toBe(SHOP);
+      return new Response(JSON.stringify(String(url).endsWith("verify") ? { isValid: true, payer: from } : { success: true, transaction: "0xfeed", network: "eip155:84532", payer: from }));
+    }) as typeof fetch;
+    const rail = new FacilitatorRail({ facilitatorUrl: "https://facilitator.example", signer: { privateKeyHex: pk, address: from }, fetch: fac });
+    const req = await rail.requirements({ payTo: SHOP, asset: USDC_BASE_SEPOLIA.address, amount: 2_500_000n, memo: "signet:" + "cd".repeat(32) });
+    const p = await rail.createPayment(req);
+    expect((await rail.verify(p, { ...req, payTo: "0x" + "ee".repeat(20) })).isValid).toBe(false);
+    expect(calls).toEqual([]);
+    expect(await rail.settle(p, req)).toMatchObject({ success: true, transaction: "0xfeed" });
+    expect(calls).toEqual(["verify", "settle"]);
+  });
+});

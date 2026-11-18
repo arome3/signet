@@ -13,6 +13,7 @@
  *   - spending on Base is read from the chain's Transfer logs for that address, which no one can hide, so a
  *     merchant counts the agent's Base spending alone (and adds its Concordium spending, one budget).
  */
+import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
 import { ethAddress, keccak256, parseSignature65, recoverPublicKey, signDigest } from "./secp256k1.js";
 import { orderMemo } from "./memo.js";
 
@@ -106,3 +107,54 @@ export async function evmSpend(reader: EvmSpendReader, address: string, token: s
     recent: t.filter((x) => x.time > now.getTime() - 86_400_000),
   };
 }
+
+// ---- x402 exact on EVM: shared by the mock chain and the live adapter ----------------------------------
+
+
+export function evmRequirements(d: Eip712Domain, network: string, i: { payTo: string; asset: string; amount: bigint; memo?: string; maxTimeoutSeconds?: number }): PaymentRequirements {
+  if (!sameAddress(i.asset, d.verifyingContract)) throw new Error(`asset ${i.asset} is not ${d.name} on ${network}`);
+  return {
+    scheme: "exact",
+    network,
+    asset: d.verifyingContract,
+    amount: i.amount.toString(),
+    payTo: i.payTo,
+    maxTimeoutSeconds: i.maxTimeoutSeconds ?? 120,
+    extra: { name: d.name, version: d.version, ...(i.memo ? { memo: i.memo } : {}) },
+  } as PaymentRequirements;
+}
+
+/** Signs the EIP-3009 authorization for these requirements; the nonce names the order when a memo is asked. */
+export function createEvmPayment(d: Eip712Domain, req: PaymentRequirements, signer: { privateKeyHex: string; address: string }, random32: () => string): PaymentPayload {
+  const memo = typeof req.extra?.memo === "string" ? req.extra.memo : undefined;
+  const now = Math.floor(Date.now() / 1000);
+  const authorization: TransferAuthorization = {
+    from: signer.address,
+    to: req.payTo,
+    value: req.amount,
+    validAfter: String(now - 60),
+    validBefore: String(now + (req.maxTimeoutSeconds ?? 120)),
+    nonce: memo?.startsWith("signet:") ? evmOrderNonce(memo.slice("signet:".length)) : "0x" + random32(),
+  };
+  return { x402Version: 2, accepted: req, payload: { authorization, signature: signAuthorization(authorization, d, signer.privateKeyHex) } } as PaymentPayload;
+}
+
+/** Signet's own checks on an EVM payment before any facilitator sees it (signer, payee, amount, order, window). */
+export function checkEvmPayment(d: Eip712Domain, p: PaymentPayload, req: PaymentRequirements): { ok: true; payer: string } | { ok: false; reason: string; payer?: string } {
+  const a = p.payload?.authorization as TransferAuthorization | undefined;
+  const sig = p.payload?.signature as string | undefined;
+  if (!a || !sig) return { ok: false, reason: "malformed_payload" };
+  if (!sameAddress(authorizationSigner(a, d, sig), a.from)) return { ok: false, reason: "bad_authorization_signature", payer: a.from };
+  if (!sameAddress(a.to, req.payTo)) return { ok: false, reason: "wrong_recipient", payer: a.from };
+  if (a.value !== req.amount) return { ok: false, reason: "wrong_amount", payer: a.from };
+  if (typeof req.extra?.memo === "string" && req.extra.memo.startsWith("signet:") && a.nonce.toLowerCase() !== evmOrderNonce(req.extra.memo.slice(7)).toLowerCase())
+    return { ok: false, reason: "memo_mismatch", payer: a.from };
+  const now = Math.floor(Date.now() / 1000);
+  if (now >= Number(a.validBefore) || now <= Number(a.validAfter)) return { ok: false, reason: "outside_validity_window", payer: a.from };
+  return { ok: true, payer: a.from };
+}
+
+/** keccak256("Transfer(address,address,uint256)") and USDC's AuthorizationUsed(address,bytes32). */
+export const TRANSFER_TOPIC = hex(k("Transfer(address,address,uint256)"));
+export const AUTHORIZATION_USED_TOPIC = hex(k("AuthorizationUsed(address,bytes32)"));
+export const addressTopic = (a: string) => "0x" + "0".repeat(24) + a.toLowerCase().replace(/^0x/, "");

@@ -135,7 +135,7 @@ export interface ChainReader {
   readonly network: string;
   registeredData(txHash: string): Promise<{ sender: string; data: Uint8Array } | undefined>;
   /** Token transfers in a transaction; amounts in atomic units; `memo` is the decoded memo text, if any. */
-  transfers(txHash: string): Promise<{ from: string; to: string; asset: string; amount: string; memo?: string; viaLock?: string }[] | undefined>;
+  transfers(txHash: string): Promise<{ from: string; to: string; asset: string; amount: string; memo?: string; viaLock?: string; /** EVM: the EIP-3009 nonce, which names the order (core/evm.ts). */ authNonce?: string }[] | undefined>;
   /** The lock a transaction created and funded (pay on delivery), as created. Optional: readers without it cannot verify holds. */
   lockFunding?(txHash: string): Promise<{ lockId: string; owner: string; token: string; recipients: string[]; amount: string; order?: string } | undefined>;
 }

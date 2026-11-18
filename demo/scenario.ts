@@ -277,7 +277,7 @@ export async function buildMockScenario(
   let shopApp = makeShop();
   let shopSrv = await listen(shopApp);
   const fakeSrv = await listen(fakeApp);
-  const extra: Record<string, { name: string; domain: string; url: string; badge: string; account: string; listed: boolean; server: Server }> = {};
+  const extra: Record<string, { name: string; domain: string; url: string; badge: string; account: string; listed: boolean; server: Server; ledger: AuditLedger }> = {};
   for (const e of opts.extraShops ?? []) {
     const acct = world.createAccount("business", { attributes: { legalName: `${e.name} Ltd`, legalCountry: "NG" } });
     const badge = world.registerAgent(acct.address);
@@ -325,7 +325,7 @@ export async function buildMockScenario(
         : undefined,
     });
     const srv = await listen(app);
-    extra[e.key] = { name: e.name, domain: e.domain, url: srv.url, badge, account: acct.address, listed: e.listed !== false, server: srv.server };
+    extra[e.key] = { name: e.name, domain: e.domain, url: srv.url, badge, account: acct.address, listed: e.listed !== false, server: srv.server, ledger: extraLedger };
   }
 
   // Directory: FreshMart proves freshmart.example in DNS and lists its catalog. The impostor also

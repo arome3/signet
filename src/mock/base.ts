@@ -1,11 +1,12 @@
-import type { PaymentPayload, PaymentRequirements, SettleResponse, VerifyResponse } from "@x402/core/types";
+import type { SettleResponse, VerifyResponse } from "@x402/core/types";
 import { randomHex } from "../core/canonical.js";
 import {
   authorizationSigner,
   BASE_SEPOLIA,
-  evmOrderNonce,
+  checkEvmPayment,
+  createEvmPayment,
+  evmRequirements,
   sameAddress,
-  signAuthorization,
   USDC_BASE_SEPOLIA,
   type Eip712Domain,
   type EvmSpendReader,
@@ -71,47 +72,19 @@ export class MockBase {
     const base = this;
     return {
       network: BASE_SEPOLIA,
-      async requirements({ payTo, asset, amount, memo, maxTimeoutSeconds = 120 }) {
-        if (!sameAddress(asset, base.usdc)) throw new Error(`asset ${asset} is not USDC on ${BASE_SEPOLIA}`);
-        return {
-          scheme: "exact",
-          network: BASE_SEPOLIA,
-          asset: base.usdc,
-          amount: amount.toString(),
-          payTo,
-          maxTimeoutSeconds,
-          extra: { name: base.domain.name, version: base.domain.version, ...(memo ? { memo } : {}) },
-        } as PaymentRequirements;
+      async requirements(i) {
+        return evmRequirements(base.domain, BASE_SEPOLIA, i);
       },
       async createPayment(req) {
         if (!signerKeyHex || !signerAddress) throw new Error("rail has no signer");
-        const memo = typeof req.extra?.memo === "string" ? req.extra.memo : undefined;
-        const now = Math.floor(Date.now() / 1000);
-        const authorization: TransferAuthorization = {
-          from: signerAddress,
-          to: req.payTo,
-          value: req.amount,
-          validAfter: String(now - 60),
-          validBefore: String(now + (req.maxTimeoutSeconds ?? 120)),
-          // The order, named on chain (and single-use by the token contract).
-          nonce: memo?.startsWith("signet:") ? evmOrderNonce(memo.slice("signet:".length)) : "0x" + randomHex(32),
-        };
-        return { x402Version: 2, accepted: req, payload: { authorization, signature: signAuthorization(authorization, base.domain, signerKeyHex) } } as PaymentPayload;
+        return createEvmPayment(base.domain, req, { privateKeyHex: signerKeyHex, address: signerAddress }, () => randomHex(32));
       },
       async verify(p, req): Promise<VerifyResponse> {
-        const a = p.payload?.authorization as TransferAuthorization | undefined;
-        const sig = p.payload?.signature as string | undefined;
-        if (!a || !sig) return { isValid: false, invalidReason: "malformed_payload" };
-        const signer = authorizationSigner(a, base.domain, sig);
-        if (!sameAddress(signer, a.from)) return { isValid: false, invalidReason: "bad_authorization_signature", payer: a.from };
-        if (!sameAddress(a.to, req.payTo)) return { isValid: false, invalidReason: "wrong_recipient", payer: a.from };
-        if (a.value !== req.amount) return { isValid: false, invalidReason: "wrong_amount", payer: a.from };
-        if (typeof req.extra?.memo === "string" && req.extra.memo.startsWith("signet:") && a.nonce.toLowerCase() !== evmOrderNonce(req.extra.memo.slice(7)).toLowerCase())
-          return { isValid: false, invalidReason: "memo_mismatch", payer: a.from };
-        const now = Math.floor(Date.now() / 1000);
-        if (now >= Number(a.validBefore) || now <= Number(a.validAfter)) return { isValid: false, invalidReason: "outside_validity_window", payer: a.from };
+        const c = checkEvmPayment(base.domain, p, req);
+        if (!c.ok) return { isValid: false, invalidReason: c.reason, payer: c.payer };
+        const a = p.payload.authorization as TransferAuthorization;
         if (base.balance(a.from) < BigInt(a.value)) return { isValid: false, invalidReason: "insufficient_funds", payer: a.from };
-        return { isValid: true, payer: a.from };
+        return { isValid: true, payer: c.payer };
       },
       async settle(p, req): Promise<SettleResponse> {
         const v = await this.verify(p, req);
