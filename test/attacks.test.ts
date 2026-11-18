@@ -83,6 +83,16 @@ describe("agent tools", () => {
   it("the Claude server exposes exactly Signet's tools, none of which takes a payee, amount or URL", () => {
     const server = signetMcpServer(scene.toolbox(), []);
     expect(server.type).toBe("sdk");
-    expect(SIGNET_TOOLS).toEqual(["find_offers", "check_merchant", "read_inbox", "buy", "pay_invoice"]);
+    expect(SIGNET_TOOLS).toEqual(["find_offers", "check_merchant", "my_limits", "read_inbox", "buy", "check_delivery", "pay_invoice"]);
+  });
+
+  it("limits are read-only facts; delivery checks only reach orders the toolbox itself paid for", async () => {
+    const tb = scene.toolbox();
+    expect(tb.myLimits()).toMatchObject({ perPayment: expect.stringMatching(/USDR$/), neverBuys: expect.arrayContaining(["tobacco"]) });
+    expect(await tb.checkDelivery("someone-elses-order")).toMatchObject({ status: "unknown_order", reasons: ["not_an_order_you_paid_for"] });
+    const bread = tb.findOffers("bread").find((o) => o.source === "signed directory")!;
+    const [paid] = await tb.buy([{ handle: bread.handle, qty: 1 }]);
+    expect(paid.outcome).toBe("paid");
+    expect((await tb.checkDelivery(paid.orderId!)).status).not.toBe("unknown_order");
   });
 });

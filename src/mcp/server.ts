@@ -103,13 +103,15 @@ server.registerTool(
   "signet_limits",
   { description: "The owner's limits for this agent and what is left today (per payment, per day, hard cap, hourly count, blocked categories).", inputSchema: {} },
   async () => {
-    const m = mandate.mandate;
-    const spent = buyer.spentToday();
+    // This agent's own authority: a sub-agent's is narrower than the owner's mandate.
+    const a = buyer.authority();
+    const m = a.mandate;
+    const spent = a.spentToday + a.reservedToday;
     const left = BigInt(m.dailyLimit) > spent ? BigInt(m.dailyLimit) - spent : 0n;
     return text(
       [
         `Per payment ${money(m.perPaymentLimit, 6, m.asset)}; per day ${money(m.dailyLimit, 6, m.asset)} (${money(left, 6, m.asset)} left today); never more than ${money(m.hardLimit, 6, m.asset)}.`,
-        m.maxPaymentsPerHour ? `Up to ${m.maxPaymentsPerHour} payments an hour without asking the owner (${buyer.paymentsLastHour()} so far).` : "",
+        m.maxPaymentsPerHour ? `Up to ${m.maxPaymentsPerHour} payments an hour without asking the owner (${a.paymentsLastHour} so far).` : "",
         m.blockedCategories.length ? `Never buys: ${m.blockedCategories.join(", ")}.` : "",
         "Anything over these limits is asked of the owner, who approves in their own wallet. Merchants and the chain re-check every payment.",
       ].filter(Boolean).join("\n"),

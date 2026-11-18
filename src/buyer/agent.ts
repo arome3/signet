@@ -155,6 +155,11 @@ export class SignetBuyer {
     return (this.effective ??= effectiveMandate(this.cfg.mandate.mandate, d.chain.map((x) => x.delegation)));
   }
 
+  /** What this agent may spend (its own authority: narrowed if it is a sub-agent) and what it has used. */
+  authority(): { mandate: Mandate; spentToday: bigint; reservedToday: bigint; paymentsLastHour: number; delegated: number } {
+    return { mandate: this.mandate, spentToday: this.spentToday(), reservedToday: this.reservedToday(), paymentsLastHour: this.paymentsLastHour(), delegated: this.cfg.delegation?.chain.length ?? 0 };
+  }
+
   /** Today's spending and last hour's payments of each ancestor account, from their spend proofs (fail closed). */
   private async ancestorTotals(chain: ChainCheck): Promise<{ totals: { spentToday: bigint; paymentsLastHour?: number; recent?: { amount: bigint; time: number }[] }[] } | { issues: string[] }> {
     const proofs = await this.cfg.delegation!.ancestorSpendProofs();

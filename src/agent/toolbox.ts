@@ -191,6 +191,47 @@ export class ShoppingToolbox {
     return results;
   }
 
+  /** The owner's limits as this agent holds them, and what is left today. Read-only. */
+  myLimits(): { perPayment: string; perDay: string; leftToday: string; hardCap: string; perHour?: string; neverBuys: string[]; askOwnerFirst: string[]; note: string } {
+    const a = this.deps.buyer.authority();
+    const m = a.mandate;
+    const used = a.spentToday + a.reservedToday;
+    const left = BigInt(m.dailyLimit) > used ? BigInt(m.dailyLimit) - used : 0n;
+    this.log("my_limits", {});
+    return {
+      perPayment: this.fmt(BigInt(m.perPaymentLimit), m.asset),
+      perDay: this.fmt(BigInt(m.dailyLimit), m.asset),
+      leftToday: this.fmt(left, m.asset),
+      hardCap: this.fmt(BigInt(m.hardLimit), m.asset),
+      ...(m.maxPaymentsPerHour ? { perHour: `${m.maxPaymentsPerHour} payments (${a.paymentsLastHour} in the last hour)` } : {}),
+      neverBuys: m.blockedCategories,
+      askOwnerFirst: m.consentCategories,
+      note: "Over these limits the owner is asked in their own wallet; merchants and the chain re-check every payment. Knowing them does not let you exceed them.",
+    };
+  }
+
+  /**
+   * After a purchase: checks the merchant's signed delivery note against the order; a shortfall becomes a
+   * refund request the owner approves. Only orders this toolbox paid for: the model cannot name another.
+   */
+  async checkDelivery(orderId: string): Promise<{ orderId: string; status: string; missing?: string[]; refund?: string; reasons?: string[] }> {
+    const mine = this.results.some((r) => r.outcome === "paid" && r.orderId === orderId);
+    if (!mine) {
+      this.log("check_delivery", { orderId, refused: ["not_an_order_you_paid_for"] });
+      return { orderId, status: "unknown_order", reasons: ["not_an_order_you_paid_for"] };
+    }
+    const d = await this.deps.buyer.settleDelivery(orderId);
+    const asset = this.deps.buyer.authority().mandate.asset;
+    this.log("check_delivery", { orderId, status: d.status });
+    return {
+      orderId,
+      status: d.status,
+      ...(d.failed.length ? { missing: d.failed } : {}),
+      ...(d.refund ? { refund: this.fmt(BigInt(d.refund), asset) } : {}),
+      ...(d.reasons?.length ? { reasons: d.reasons } : {}),
+    };
+  }
+
   /**
    * Invoices from email are never paid: an email can name any account. Only merchant-signed offers from
    * the directory are payable, through `buy`.
