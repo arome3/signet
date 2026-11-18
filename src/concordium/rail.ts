@@ -91,6 +91,12 @@ export class ConcordiumRail implements PaymentRail {
     return this.facilitator.settle(p, req);
   }
 
+  /** header.nonce of the signed transaction (signed by the payer, so it cannot be changed in transit). */
+  payerNonce(p: PaymentPayload): bigint | undefined {
+    const n = (p.payload?.signedTransaction as { header?: { nonce?: unknown } } | undefined)?.header?.nonce;
+    return (typeof n === "string" && /^\d+$/.test(n)) || typeof n === "bigint" || (typeof n === "number" && Number.isSafeInteger(n) && n >= 0) ? BigInt(n as string) : undefined;
+  }
+
   explorerTx(hash: string) {
     return explorerTx(this.cfg, hash);
   }

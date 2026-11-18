@@ -602,12 +602,13 @@ export class MockWorld {
           // Pay on delivery: a signed lock-create for the merchant to submit (core/hold.ts).
           const h = req.extra.hold as { arbiter: string; until: number; orderHash: string };
           const spec = holdSpec({ payer: sender, merchant: req.payTo, arbiter: h.arbiter, token: req.asset, amount: BigInt(req.amount), until: h.until, orderHash: h.orderHash });
-          const tx = { version: 1, kind: "lock_create", sender, sponsor: String(req.extra.feePayer), spec: { ...spec, amount: spec.amount.toString() }, nonce: randomHex(8), expiry: Math.floor(Date.now() / 1000) + 300 };
+          const tx = { version: 1, kind: "lock_create", sender, sponsor: String(req.extra.feePayer), spec: { ...spec, amount: spec.amount.toString() }, accountNonce: world.nextNonce(sender).toString(), nonce: randomHex(8), expiry: Math.floor(Date.now() / 1000) + 300 };
           const sig = edSign(null, Buffer.from(canonicalJson(tx)), world.mustAccount(sender).priv).toString("hex");
           return { x402Version: 2, accepted: req, payload: { signedTransaction: tx, signature: sig } } as PaymentPayload;
         }
         const memo = req.extra?.memo === undefined ? {} : { memo: String(req.extra.memo) };
-        const tx = { version: 1, sender, sponsor: String(req.extra.feePayer), to: req.payTo, asset: req.asset, amount: req.amount, ...memo, nonce: randomHex(8), expiry: Math.floor(Date.now() / 1000) + 300 };
+        // Like a real account transaction: signed for the sender's next sequence number at signing time.
+        const tx = { version: 1, sender, sponsor: String(req.extra.feePayer), to: req.payTo, asset: req.asset, amount: req.amount, ...memo, accountNonce: world.nextNonce(sender).toString(), nonce: randomHex(8), expiry: Math.floor(Date.now() / 1000) + 300 };
         const sig = edSign(null, Buffer.from(canonicalJson(tx)), world.mustAccount(sender).priv).toString("hex");
         return { x402Version: 2, accepted: req, payload: { signedTransaction: tx, signature: sig } } as PaymentPayload;
       },
@@ -644,6 +645,10 @@ export class MockWorld {
         const tx = p.payload.signedTransaction as Record<string, any>;
         if (!v.isValid) return { success: false, errorReason: v.invalidReason, transaction: "", network: MOCK_NETWORK, payer: v.payer };
         const txHash = hashOf({ tx, sig: p.payload.signature });
+        // A transaction seen before is a duplicate; otherwise the chain only finalizes it at the sender's next nonce.
+        if (world.transfers.has(txHash) || world.lockFundings.has(txHash)) return { success: false, errorReason: "duplicate_transaction", transaction: "", network: MOCK_NETWORK, payer: v.payer };
+        if (tx.accountNonce !== undefined && String(tx.accountNonce) !== world.nextNonce(tx.sender).toString())
+          return { success: false, errorReason: "nonce_not_next", transaction: "", network: MOCK_NETWORK, payer: v.payer };
         if (tx.kind === "lock_create") {
           if (world.lockFundings.has(txHash)) return { success: false, errorReason: "duplicate_transaction", transaction: "", network: MOCK_NETWORK, payer: v.payer };
           const { lockId } = world.createLock(tx.sender, { ...tx.spec, amount: BigInt(tx.spec.amount) }, txHash);
@@ -657,6 +662,10 @@ export class MockWorld {
         return { success: true, transaction: txHash, network: MOCK_NETWORK, payer: tx.sender, amount: tx.amount };
       },
       explorerTx: (h) => `mock://tx/${h}`,
+      payerNonce(p) {
+        const n = (p.payload?.signedTransaction as Record<string, unknown> | undefined)?.accountNonce;
+        return typeof n === "string" && /^\d+$/.test(n) ? BigInt(n) : undefined;
+      },
     };
   }
 }

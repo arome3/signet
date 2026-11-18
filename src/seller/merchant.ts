@@ -514,6 +514,20 @@ export function createMerchantApp(cfg: SellerConfig) {
     if (store.hasSeenPayment(paymentId)) return refuse(409, ["payment_replayed"], proof.badge);
     store.markPaymentSeen(paymentId);
 
+    /**
+     * The payment must be the payer's very next transaction after everything its spend proof counts.
+     * Otherwise two payments signed on the same proof (to two merchants at once) could both pass the same
+     * budget check: with this, they share one nonce and the chain finalizes only one; a payment signed
+     * further ahead needs a proof listing a transaction that is not on chain yet (incomplete). Fail closed.
+     */
+    const nonceIssues = (spendProof: unknown, from: { nonce: string }): string[] => {
+      const n = cfg.rail.payerNonce?.(payment);
+      if (n === undefined) return ["payment_nonce_unverifiable"];
+      const txs = (spendProof as { txs?: unknown[] } | undefined)?.txs;
+      if (!Array.isArray(txs)) return [];
+      return n === BigInt(from.nonce) + BigInt(txs.length) ? [] : ["payment_nonce_not_next"];
+    };
+
     // Who is paying, and can they prove it?
     const mandateHeader = decodeHeader<MandateHeader>(req.header(H.mandate));
     const verdict = await buyerVerdict(proof.badge, mandateHeader?.external?.key);
@@ -562,6 +576,7 @@ export function createMerchantApp(cfg: SellerConfig) {
             for (const [i, a] of chain.accounts.entries()) {
               const r = await checkSpendProof(proofs[i], { account: a.account, from: a.spendFrom!, asset: m.mandate.asset, internal }, cfg.spend);
               issues.push(...r.issues.map((x) => `${x}:${a.badge}`));
+              if (a.account === proof.account) issues.push(...nonceIssues(proofs[i], a.spendFrom!));
               perAccount.push({ spentToday: r.spentToday ?? 0n, paymentsLastHour: r.paymentsLastHour, recent: r.recent });
             }
             if (issues.length === 0) {
@@ -625,7 +640,7 @@ export function createMerchantApp(cfg: SellerConfig) {
             ? await checkSpendProof(mandateHeader.spendProof, { account: proof.account, from: m.mandate.spendFrom, asset: m.mandate.asset }, cfg.spend)
             : { issues: ["spend_proof_unverifiable"] };
           const spent = chain.spentToday !== undefined && statement.spent !== undefined ? (chain.spentToday > statement.spent ? chain.spentToday : statement.spent) : undefined;
-          spend = { issues: [...statement.issues, ...chain.issues], spent, paymentsLastHour: chain.paymentsLastHour, recent: chain.recent };
+          spend = { issues: [...statement.issues, ...chain.issues, ...nonceIssues(mandateHeader.spendProof, m.mandate.spendFrom)], spent, paymentsLastHour: chain.paymentsLastHour, recent: chain.recent };
         }
         issues.push(...spend.issues);
         if (spend.spent !== undefined && spend.issues.length === 0) {

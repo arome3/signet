@@ -1,5 +1,5 @@
 import { decodePaymentRequiredHeader, decodePaymentResponseHeader, encodePaymentSignatureHeader } from "@x402/core/http";
-import type { PaymentRequired } from "@x402/core/types";
+import type { PaymentPayload, PaymentRequired } from "@x402/core/types";
 import { hashOf, randomHex } from "../core/canonical.js";
 import { orderMemo } from "../core/memo.js";
 import { Mutex, withTimeout } from "../core/lock.js";
@@ -665,8 +665,6 @@ export class SignetBuyer {
         return { status: "denied", stage: "seller", reasons: ["age_proof_not_given"], evaluation };
       }
     }
-    const payment = await this.cfg.rail.createPayment(req);
-    ledger.append({ type: "payment_signed", actor: badge, orderId, data: { amount: req.amount, asset: req.asset, payTo: req.payTo, network: req.network } });
 
     // 6. Pay. Under the payment lock: state spend-so-far as what has settled (truthful, and never below
     // what any merchant has received, since every payment of this agent settles under this lock), re-check
@@ -686,6 +684,16 @@ export class SignetBuyer {
         const holderKey = this.cfg.credential?.holderPrivateKey;
         const holder = this.mandate.credential && holderKey ? proveHolder(holderKey, { audience: offer.merchant.badge, orderHash: offer.orderHash, session: offer.session, nonce: offer.challenge.nonce }) : undefined;
         const spendProof = this.mandate.spendFrom ? await this.spendProof(this.mandate.spendFrom) : undefined;
+        // Signed here, under the payment lock and right after the spend proof: the payment takes the account's
+        // next nonce, which merchants require to follow exactly the transactions the proof counts.
+        let payment: PaymentPayload;
+        try {
+          payment = await this.cfg.rail.createPayment(req);
+        } catch (e) {
+          ledger.append({ type: "payment_rejected", actor: badge, orderId, data: { reasons: ["payment_not_signed"], error: String((e as Error).message).slice(0, 120) } });
+          return { kind: "done", outcome: { status: "denied", stage: "seller", reasons: ["payment_not_signed"], evaluation: now } };
+        }
+        ledger.append({ type: "payment_signed", actor: badge, orderId, data: { amount: req.amount, asset: req.asset, payTo: req.payTo, network: req.network } });
         const delegation = this.cfg.delegation ? { chain: this.cfg.delegation.chain, spendProofs: await this.cfg.delegation.ancestorSpendProofs() } : undefined;
         const ext = this.mandate.external;
         const evmKey = this.cfg.external?.privateKey;

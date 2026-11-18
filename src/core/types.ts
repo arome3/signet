@@ -118,6 +118,12 @@ export interface PaymentRail {
   /** Seller/facilitator side. */
   verify(p: PaymentPayload, req: PaymentRequirements): Promise<VerifyResponse>;
   settle(p: PaymentPayload, req: PaymentRequirements): Promise<SettleResponse>;
+  /**
+   * The payer's account nonce the signed payment uses: it can only finalize as that account's transaction
+   * with exactly this sequence number. Merchants bind it to the spend proof (the next nonce after every
+   * transaction the proof counts), so two payments cannot both pass the same budget check.
+   */
+  payerNonce?(p: PaymentPayload): bigint | undefined;
   explorerTx?(txHash: string): string | undefined;
 }
 
