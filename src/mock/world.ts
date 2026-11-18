@@ -24,7 +24,7 @@ import type {
 } from "../core/types.js";
 import { atomicStatements, issuerIndex, readRequest } from "../core/proofs.js";
 import type { BondSpec, LockBook, LockView } from "../core/bond.js";
-import { checkHold, holdSpec, HOLD_SCHEME } from "../core/hold.js";
+import { checkHold, holdExtra, holdSpec, HOLD_SCHEME } from "../core/hold.js";
 import type { SpendChainReader } from "../core/spendproof.js";
 import { CIS4_TEMPLATE_MODULE, type CredentialEntryView, type CredentialRegistryReader, type CredentialState } from "../core/credential.js";
 
@@ -594,7 +594,7 @@ export class MockWorld {
     return {
       network: MOCK_NETWORK,
       async requirements({ payTo, asset, amount, memo, maxTimeoutSeconds = 120, hold }) {
-        const extra = { feePayer: world.facilitator, ...(memo === undefined ? {} : { memo }), ...(hold ? { hold } : {}) };
+        const extra = { feePayer: world.facilitator, ...(memo === undefined ? {} : { memo }), ...(hold ? holdExtra(hold) : {}) };
         return { scheme: hold ? HOLD_SCHEME : "exact", network: MOCK_NETWORK, asset, amount: amount.toString(), payTo, maxTimeoutSeconds, extra } as PaymentRequirements;
       },
       async createPayment(req) {

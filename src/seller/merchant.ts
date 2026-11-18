@@ -293,7 +293,7 @@ export function createMerchantApp(cfg: SellerConfig) {
     const session = "ses_" + randomHex(16);
     const challenge = newChallenge(cfg.badge, orderHash, { session });
     const merchantProof: BadgeProof = await proveBadge(cfg.badge, cfg.prover, newChallenge(buyerBadge, orderHash, { session, nonce: buyerNonce, ttlSeconds: 300 }));
-    const pod = order.promise?.payOnDelivery && order.promise.arbiter ? { arbiter: order.promise.arbiter, until: holdUntil(order.promise), orderHash } : undefined;
+    const pod = order.promise?.payOnDelivery && order.promise.arbiter ? { arbiter: order.promise.arbiter, until: holdUntil(order.promise), orderHash, refundUntil: Date.parse(order.promise.refundUntil) } : undefined;
     const requirements = await cfg.rail.requirements({ payTo: cfg.payTo, asset: cfg.asset, amount: total - (discount ?? 0n), memo: orderMemo(orderHash), ...(pod ? { hold: pod } : {}) });
     const ageRequest = ageOver && cfg.proofs ? await cfg.proofs.requester.create(ageSpec(ageOver, orderHash, cfg.proofs.ageIssuers)) : undefined;
     pending.set(order.id, { state: "quoted", order, orderHash, session, challenge, requirements, buyerBadge, ageOver, ageRequest, merchantProof, ...(negotiation ? { negotiation } : {}) });

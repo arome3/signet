@@ -1,8 +1,9 @@
 /**
- * Pay on delivery: hold, capture, void, on a Concordium Protocol-Level Lock (x402 `upto`, on chain).
+ * Pay on delivery: x402 `auth-capture` (escrow flow) on a Concordium Protocol-Level Lock.
+ * The binding (the eight points the scheme asks every network to specify) is docs/x402-auth-capture-concordium.md.
  *
  * The agent pays with a lock instead of a transfer. Its payment payload is a signed, unsubmitted
- * lock-create transaction (scheme "signet-hold"); the merchant checks everything as for any payment, then
+ * lock-create transaction (scheme "auth-capture", extra.paymentFlow "escrow"); the merchant checks everything as for any payment, then
  * submits it, exactly as it submits a transfer. The lock holds the order total on the agent's account,
  * payable only to the merchant:
  *
@@ -19,7 +20,8 @@
  */
 import type { BondSpec, LockView } from "./bond.js";
 
-export const HOLD_SCHEME = "signet-hold";
+/** x402's auth-capture scheme (x402-foundation/x402 specs/schemes/auth-capture, v1.1), Concordium binding. */
+export const HOLD_SCHEME = "auth-capture";
 
 /** The hold terms a merchant asks for in its payment requirements (`extra.hold`). */
 export interface HoldTerms {
@@ -27,6 +29,30 @@ export interface HoldTerms {
   /** Epoch milliseconds: the lock's earliest acceptable expiry. */
   until: number;
   orderHash: string;
+  /** Epoch milliseconds: the end of the promise's refund window. */
+  refundUntil?: number;
+}
+
+/**
+ * The scheme-level `extra` fields auth-capture defines, from the hold terms: escrow flow, captureDeadline
+ * (the last moment held funds can be captured, and when reclaim opens = the lock's expiry) and
+ * refundDeadline (the last moment a refund can be issued), as absolute Unix seconds. `hold` carries the
+ * Concordium binding's own terms (arbiter, order).
+ */
+export function holdExtra(h: HoldTerms): { paymentFlow: "escrow"; captureDeadline: number; refundDeadline: number; hold: HoldTerms } {
+  const captureDeadline = Math.floor(h.until / 1000);
+  return { paymentFlow: "escrow", captureDeadline, refundDeadline: Math.max(captureDeadline, Math.floor((h.refundUntil ?? h.until) / 1000)), hold: h };
+}
+
+/** Requirements side: do the auth-capture fields agree with the hold terms? Fail closed. */
+export function holdExtraIssues(extra: Record<string, unknown> | undefined): string[] {
+  const h = extra?.hold as HoldTerms | undefined;
+  if (!h || typeof h.until !== "number") return ["hold_terms_missing"];
+  const issues: string[] = [];
+  if (extra?.paymentFlow !== "escrow") issues.push("auth_capture_not_escrow");
+  if (extra?.captureDeadline !== Math.floor(h.until / 1000)) issues.push("auth_capture_deadline_mismatch");
+  if (typeof extra?.refundDeadline !== "number" || (extra.refundDeadline as number) < (extra.captureDeadline as number)) issues.push("auth_capture_refund_deadline");
+  return issues;
 }
 
 export function holdSpec(h: { payer: string; merchant: string; arbiter: string; token: string; amount: bigint; until: number; orderHash: string }): BondSpec {

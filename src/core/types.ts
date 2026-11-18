@@ -112,7 +112,7 @@ export interface PaymentRail {
    * Seller side: requirements for a price, with the facilitator as fee payer. `memo` (see core/memo.ts)
    * goes in `extra.memo`; the payment must then carry exactly that memo or `verify` refuses it.
    */
-  requirements(input: { payTo: string; asset: string; amount: bigint; memo?: string; maxTimeoutSeconds?: number; /** Pay on delivery: ask for a lock (scheme signet-hold) instead of a transfer. */ hold?: { arbiter: string; until: number; orderHash: string } }): Promise<PaymentRequirements>;
+  requirements(input: { payTo: string; asset: string; amount: bigint; memo?: string; maxTimeoutSeconds?: number; /** Pay on delivery: ask for a lock (x402 auth-capture, escrow flow) instead of a transfer. */ hold?: { arbiter: string; until: number; orderHash: string; refundUntil?: number } }): Promise<PaymentRequirements>;
   /** Buyer side: build and sender-sign the payment, with `extra.memo` on the transfer when present. */
   createPayment(req: PaymentRequirements): Promise<PaymentPayload>;
   /** Seller/facilitator side. */

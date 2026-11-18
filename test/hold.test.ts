@@ -126,3 +126,19 @@ describe("hold rules", () => {
     expect(checkHold({ ...view(), grants: view().grants.map((g) => (g.account === "SHOP" ? { ...g, roles: ["send" as const] } : g)) }, base)).toContain("hold_merchant_can_take");
   });
 });
+
+describe("pay on delivery is x402 auth-capture (escrow flow) on Concordium", async () => {
+  const { holdExtra, holdExtraIssues, HOLD_SCHEME } = await import("../src/core/hold.js");
+  const terms = { arbiter: "arb", until: 1_800_000_000_500, orderHash: "ab".repeat(32), refundUntil: 1_800_086_400_000 };
+  it("carries the scheme's own fields: escrow flow, captureDeadline = lock expiry, refundDeadline = refund window", () => {
+    expect(HOLD_SCHEME).toBe("auth-capture");
+    expect(holdExtra(terms)).toMatchObject({ paymentFlow: "escrow", captureDeadline: 1_800_000_000, refundDeadline: 1_800_086_400, hold: terms });
+    expect(holdExtraIssues(holdExtra(terms))).toEqual([]);
+  });
+  it("the buyer refuses fields that disagree with the hold it is asked to fund", () => {
+    expect(holdExtraIssues({ ...holdExtra(terms), captureDeadline: 1_900_000_000 })).toContain("auth_capture_deadline_mismatch");
+    expect(holdExtraIssues({ ...holdExtra(terms), paymentFlow: "authorization" })).toContain("auth_capture_not_escrow");
+    expect(holdExtraIssues({ ...holdExtra(terms), refundDeadline: 1 })).toContain("auth_capture_refund_deadline");
+    expect(holdExtraIssues({})).toEqual(["hold_terms_missing"]);
+  });
+});

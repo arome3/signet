@@ -52,7 +52,7 @@ balance, nonce or lock forbids. Then clearing settles what happens if the order 
 - x402 `exact` on Concordium, sponsored by the merchant so the agent holds no CCD for fees, with a
   `signet:<orderHash>` memo on every transfer; requests signed with RFC 9421 (Web Bot Auth profile, key
   directory served at the Signature-Agent URL) and a Visa TAP signature; signed offers and receipts.
-- **Pay on delivery** (scheme `signet-hold`, devnet locks): the agent pays with a lock only the merchant can
+- **Pay on delivery** (x402 `auth-capture`, escrow flow, bound to devnet locks: `docs/x402-auth-capture-concordium.md`): the agent pays with a lock only the merchant can
   be paid from, then captures exactly the price of what the signed delivery note says arrived.
 - **Metered** (x402 `upto` on a lock): the agent holds a cap, uses units in a session (each answer signed
   for that call), and pays only for what it used; the rest comes back at once.

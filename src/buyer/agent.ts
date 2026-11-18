@@ -10,7 +10,7 @@ import { checkDelegationChain, delegationAnchorBytes, delegationHash, effectiveM
 import { checkTrackRecord } from "../core/trackrecord.js";
 import { ap2Currency, closePayment, toMinor } from "../core/ap2.js";
 import { checkBond, type LockBook } from "../core/bond.js";
-import { captureAmount, checkHold, HOLD_SCHEME } from "../core/hold.js";
+import { captureAmount, checkHold, HOLD_SCHEME, holdExtraIssues } from "../core/hold.js";
 import { agentCounter, MAX_ROUNDS, signCounter } from "../core/negotiation.js";
 import type { AuditLedger } from "../core/ledger.js";
 import { H, type DigitalDelivery, type MandateHeader, type Order, type Receipt, type ReceiptProof, type SignetOffer } from "../core/protocol.js";
@@ -629,6 +629,7 @@ export class SignetBuyer {
       const ht = req.extra?.hold as { arbiter?: string; until?: number; orderHash?: string } | undefined;
       const pr = offer.order.promise!;
       if (!pr.arbiter || ht?.arbiter !== pr.arbiter || ht.orderHash !== offer.orderHash || typeof ht.until !== "number" || ht.until < Date.parse(pr.deliverBy) + pr.appealSeconds * 1000) merchantIssues.push("hold_terms_not_promised");
+      merchantIssues.push(...holdExtraIssues(req.extra));
     }
     if (offer.merchantProof.badge !== offer.merchant.badge) merchantIssues.push("merchant_proof_badge_mismatch");
     // The challenge we are asked to sign must be for this merchant, this session and this order;
