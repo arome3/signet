@@ -5,14 +5,16 @@ import { afterEach, describe, expect, it } from "vitest";
 import { MerchantStore } from "../src/seller/store.js";
 import { buildMockScenario, USDR, type Scenario } from "../demo/scenario.js";
 import { craftPay, post, quote } from "./helpers.js";
+import { complaintHash, type ClearingRecord, type Resolution } from "../src/core/clearing.js";
+import { signAs } from "../src/core/signing.js";
 
 describe("merchant state survives restarts", () => {
   let s: Scenario;
   let dir: string;
   const stateFile = () => join(dir, "merchant-state.json");
-  const setup = async (persist = true) => {
+  const setup = async (persist = true, extra: Parameters<typeof buildMockScenario>[0] = {}) => {
     dir = mkdtempSync(join(tmpdir(), "signet-state-"));
-    s = await buildMockScenario({ shopStateFile: persist ? stateFile() : undefined });
+    s = await buildMockScenario({ ...extra, shopStateFile: persist ? stateFile() : undefined });
   };
   afterEach(() => {
     s?.close();
@@ -87,5 +89,53 @@ describe("merchant state survives restarts", () => {
     writeFileSync(stateFile(), '{"v":1,"orders":{'); // torn write
     expect(() => new MerchantStore(stateFile())).toThrow(/refusing to start/);
     await expect(s.restartShop()).rejects.toThrow(/refusing to start/);
+  });
+
+  it("a restart keeps clearing: the short delivery is still refunded after it", async () => {
+    await setup(true, { clearing: { shortDeliver: ["eggs"] } });
+    const o = (await s.kit.purchase(s.shopUrl, [{ sku: "eggs", qty: 2 }])) as { receipt: { orderId: string } };
+    await s.restartShop();
+    const d = await s.kit.settleDelivery(o.receipt.orderId);
+    expect(d.status).toBe("refunded");
+  });
+
+  it("an open complaint, its bond and the arbiter's ruling all survive a restart", async () => {
+    await setup(true, { clearing: { shortDeliver: ["eggs"], bond: true } });
+    s.world.mustAccount(s.shop.address).balances.set("USDR", 0n); // cannot refund itself: left to the arbiter
+    const o = (await s.kit.purchase(s.shopUrl, [{ sku: "eggs", qty: 2 }])) as { receipt: { orderId: string } };
+    const d = await s.kit.settleDelivery(o.receipt.orderId);
+    expect(d.status).toBe("disputed");
+    await s.restartShop();
+    const rec = (await (await fetch(new URL(`/orders/${o.receipt.orderId}/clearing`, s.shopUrl))).json()) as ClearingRecord;
+    expect(rec.state).toBe("disputed");
+    expect(rec.bond?.lockId).toBe(d.record!.bond!.lockId);
+    const refundTx = await s.world.lockBook().send(rec.bond!.lockId, s.arbiter.address, s.kitAccount.address, BigInt(d.refund!), `signet-refund:${rec.orderHash}`);
+    const ruling: Resolution = { v: 1, orderId: rec.orderId, orderHash: rec.orderHash, complaintHash: complaintHash(rec.complaint!), outcome: "refunded", refund: d.refund!, refundTx, by: "arbiter", reason: "short delivery", decidedAt: new Date().toISOString() };
+    const r = await fetch(new URL(`/orders/${rec.orderId}/ruling`, s.shopUrl), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ resolution: ruling, signature: await signAs(s.world.prover(s.arbiter.address), "signet-resolution", ruling) }) });
+    expect(((await r.json()) as ClearingRecord).state).toBe("refunded");
+    await s.restartShop();
+    expect(((await (await fetch(new URL(`/orders/${rec.orderId}/clearing`, s.shopUrl))).json()) as ClearingRecord).state).toBe("refunded");
+  });
+
+  it("refuses to start on a clearing record it cannot read", async () => {
+    await setup(true, { clearing: {} });
+    await s.kit.purchase(s.shopUrl, [{ sku: "bread", qty: 1 }]);
+    const f = JSON.parse(readFileSync(stateFile(), "utf8"));
+    expect(Object.keys(f.clearing)).toHaveLength(1);
+    f.clearing[Object.keys(f.clearing)[0]].paid = "lots";
+    writeFileSync(stateFile(), JSON.stringify(f));
+    expect(() => new MerchantStore(stateFile())).toThrow(/refusing to start/);
+  });
+
+  it("a restarted agent still settles what it paid for, from its own ledger; never from an erased record", async () => {
+    await setup(true, { clearing: { shortDeliver: ["eggs"] } });
+    const o = (await s.kit.purchase(s.shopUrl, [{ sku: "eggs", qty: 2 }])) as { receipt: { orderId: string } };
+    const b = (await s.kit.purchase(s.shopUrl, [{ sku: "eggs", qty: 2 }])) as { receipt: { orderId: string } };
+    (s.kit as unknown as { paidOrders: Map<string, unknown> }).paidOrders.clear(); // the agent restarted
+    expect((await s.kit.settleDelivery(o.receipt.orderId)).status).toBe("refunded");
+    // GDPR erasure of the order itself: the agent can no longer prove what it ordered, so it does not try.
+    const req = s.kitLedger.all.find((e) => e.orderId === b.receipt.orderId && e.type === "request")!;
+    expect(s.kitLedger.forget(req.seq)).toBe(true);
+    expect((await s.kit.settleDelivery(b.receipt.orderId)).status).toBe("unknown_order");
   });
 });

@@ -119,7 +119,8 @@ describe("spend reservations", () => {
     } satisfies AttributeProver;
 
     const wine = s.kit.purchase(s.shopUrl, [{ sku: "wine", qty: 1 }]); // 12: inside the mandate when it starts
-    await new Promise((r) => setTimeout(r, 30));
+    // Wait for the wine to reserve (not a fixed sleep: under load it can take longer than any guess).
+    for (let i = 0; i < 200 && s.kit.reservedToday() !== USDR(12); i++) await new Promise((r) => setTimeout(r, 10));
     expect(s.kit.reservedToday()).toBe(USDR(12));
     const champagne = await s.kit.purchase(s.shopUrl, CHAMPAGNE); // 45 + 12 held: owner approves
     expect(champagne.status).toBe("paid");

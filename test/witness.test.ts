@@ -149,7 +149,7 @@ describe("buyer checks the merchant's witnessed log before paying (mock chain)",
     } finally {
       s.close();
     }
-  });
+  }, 20_000); // several purchases and witness rounds: slow when the whole suite runs in parallel
 });
 
 describe("the agent's own log is witnessed too", () => {

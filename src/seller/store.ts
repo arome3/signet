@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { randomHex } from "../core/canonical.js";
 import type { BadgeProof, Challenge } from "../core/challenge.js";
 import { utcDay } from "../core/mandate.js";
+import type { ClearingRecord } from "../core/clearing.js";
 import type { Order, Receipt } from "../core/protocol.js";
 
 /**
@@ -28,6 +29,17 @@ export interface Pending {
   paid?: Receipt;
 }
 
+/** An order after payment: its clearing record (delivery note, complaint, bond, ruling) and who paid. */
+export interface ClearingEntry {
+  rec: ClearingRecord;
+  order: Order;
+  owner: string;
+  buyer: string;
+  payer: string;
+  paid: bigint;
+  asset: string;
+}
+
 interface StateFile {
   v: 1;
   orders: Record<string, Pending>;
@@ -35,13 +47,18 @@ interface StateFile {
   seenPayments: Record<string, string>;
   /** `${buyerBadge}|${day}|${asset}` -> atomic units received. */
   received: Record<string, string>;
+  /** Clearing records by order id (paid as a decimal string). Optional: files written before clearing lack it. */
+  clearing?: Record<string, Omit<ClearingEntry, "paid"> & { paid: string }>;
 }
 
 const KEEP_MS = 2 * 86400_000;
+/** Closed clearing records are kept this long after their appeal window ends (disputes, track record). */
+const KEEP_CLEARING_MS = 90 * 86400_000;
 
 /**
  * The merchant's replay-relevant state: orders (and their receipts), used payment signatures and
- * spend received per agent per day. With a file, every change is written before the request goes on
+ * spend received per agent per day, and every paid order's clearing record (so a restart cannot drop a
+ * complaint, a bond or a ruling). With a file, every change is written before the request goes on
  * (write to a temp file, fsync, rename), and the file is loaded on start, so a restart cannot be used
  * to pay an order twice or replay a payment. A file that exists but cannot be read stops the merchant
  * from starting (fail closed). Without a file (tests, offline demo) it lives in memory.
@@ -50,6 +67,7 @@ export class MerchantStore {
   readonly orders = new Map<string, Pending>();
   private readonly seen = new Map<string, string>();
   private readonly receivedMap = new Map<string, bigint>();
+  readonly clearing = new Map<string, ClearingEntry>();
 
   constructor(private readonly file?: string) {
     if (!file || !existsSync(file)) return;
@@ -57,12 +75,15 @@ export class MerchantStore {
     try {
       s = JSON.parse(readFileSync(file, "utf8")) as StateFile;
       if (s.v !== 1 || typeof s.orders !== "object" || typeof s.seenPayments !== "object" || typeof s.received !== "object") throw new Error("unexpected format");
+      if (s.clearing !== undefined && (typeof s.clearing !== "object" || s.clearing === null)) throw new Error("unexpected clearing");
+      for (const c of Object.values(s.clearing ?? {})) if (!c?.rec?.orderId || !/^\d+$/.test(String(c.paid))) throw new Error("unexpected clearing record");
     } catch (e) {
       throw new Error(`merchant state ${file} is unreadable (${(e as Error).message}); refusing to start rather than forget paid orders`);
     }
     for (const [id, p] of Object.entries(s.orders)) this.orders.set(id, p);
     for (const [h, at] of Object.entries(s.seenPayments)) this.seen.set(h, at);
     for (const [k, v] of Object.entries(s.received)) this.receivedMap.set(k, BigInt(v));
+    for (const [id, c] of Object.entries(s.clearing ?? {})) this.clearing.set(id, { ...c, paid: BigInt(c.paid) });
   }
 
   hasSeenPayment(id: string): boolean {
@@ -92,6 +113,7 @@ export class MerchantStore {
       orders: Object.fromEntries(this.orders),
       seenPayments: Object.fromEntries(this.seen),
       received: Object.fromEntries([...this.receivedMap].map(([k, v]) => [k, v.toString()])),
+      clearing: Object.fromEntries([...this.clearing].map(([id, c]) => [id, { ...c, paid: c.paid.toString() }])),
     };
     mkdirSync(dirname(this.file), { recursive: true });
     const tmp = `${this.file}.${process.pid}.${randomHex(4)}.tmp`;
@@ -112,5 +134,7 @@ export class MerchantStore {
     for (const [h, at] of this.seen) if (Date.parse(at) < now - KEEP_MS) this.seen.delete(h);
     const cutoff = utcDay(new Date(now - KEEP_MS));
     for (const k of this.receivedMap.keys()) if (k.split("|")[1] < cutoff) this.receivedMap.delete(k);
+    // Open complaints (disputed) are never dropped; closed records go 90 days after their appeal window.
+    for (const [id, c] of this.clearing) if (c.rec.state !== "disputed" && Date.parse(c.rec.provisionalUntil) < now - KEEP_CLEARING_MS) this.clearing.delete(id);
   }
 }

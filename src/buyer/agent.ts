@@ -289,8 +289,29 @@ export class SignetBuyer {
    * ordered. A shortfall becomes a complaint the owner approves (in their wallet), asking a refund of
    * exactly the price of what is missing. Returns the clearing record as the merchant now holds it.
    */
+  /**
+   * After a restart: rebuilds a paid order from this agent's own ledger (the order kept privately with its
+   * request, where to settle it with its delivery entry). Fails closed: the order must still hash to the
+   * hash the agent paid against, and an erased private record means the order is not recoverable.
+   */
+  private recoverPaidOrder(orderId: string) {
+    const entries = this.cfg.ledger.all;
+    const paid = entries.find((e) => e.orderId === orderId && e.type === "payment_settled" && e.actor === this.cfg.badge);
+    const delivery = entries.find((e) => e.orderId === orderId && e.type === "delivery" && e.actor === this.cfg.badge);
+    const request = entries.find((e) => e.orderId === orderId && e.type === "request" && e.actor === this.cfg.badge);
+    const settle = delivery?.data.settle as { merchantUrl?: unknown; merchantBadge?: unknown; merchantAccounts?: unknown; payTo?: unknown } | undefined;
+    const order = request ? (this.cfg.ledger.privateRecord(request.seq)?.record as Order | undefined) : undefined;
+    const receipt = delivery ? (this.cfg.ledger.privateRecord(delivery.seq)?.record as { orderHash?: string } | undefined) : undefined;
+    if (!paid || !settle || !order || typeof settle.merchantUrl !== "string" || typeof settle.merchantBadge !== "string" || typeof settle.payTo !== "string" || !Array.isArray(settle.merchantAccounts)) return undefined;
+    const orderHash = hashOf(order);
+    if (receipt?.orderHash !== orderHash) return undefined;
+    const o = { merchantUrl: settle.merchantUrl, order, orderHash, merchantBadge: settle.merchantBadge, merchantAccounts: settle.merchantAccounts as (string | undefined)[], payTo: settle.payTo };
+    this.paidOrders.set(orderId, o);
+    return o;
+  }
+
   async settleDelivery(orderId: string): Promise<DeliveryOutcome> {
-    const o = this.paidOrders.get(orderId);
+    const o = this.paidOrders.get(orderId) ?? this.recoverPaidOrder(orderId);
     if (!o) return { status: "unknown_order", failed: [] };
     const { ledger, badge } = this.cfg;
     const rec = (await (await this.f(new URL(`/orders/${orderId}/clearing`, o.merchantUrl))).json()) as ClearingRecord;
@@ -696,7 +717,9 @@ export class SignetBuyer {
           if (ok) content = digital.content;
           else receiptIssues.push("content_bad_signature");
         }
-        ledger.append({ type: "delivery", actor: badge, orderId, data: { receiptHash: hashOf(receipt), receiptOk: receiptIssues.length === 0, receiptIssues, ...(content !== undefined ? { contentHash: hashOf(content) } : {}) }, privateRecord: receipt });
+        // Where to settle this order later (public merchant facts only), so a restarted agent can still clear it.
+        const settleAt = { merchantUrl, merchantBadge: merchant.badge, merchantAccounts: [merchant.owner, merchant.agentWallet], payTo: req.payTo };
+        ledger.append({ type: "delivery", actor: badge, orderId, data: { receiptHash: hashOf(receipt), receiptOk: receiptIssues.length === 0, receiptIssues, ...(content !== undefined ? { contentHash: hashOf(content) } : {}), settle: settleAt }, privateRecord: receipt });
         void this.publishLog();
         this.paidOrders.set(orderId, { merchantUrl, order: offer.order, orderHash: offer.orderHash, merchantBadge: merchant.badge, merchantAccounts: [merchant.owner, merchant.agentWallet], payTo: req.payTo });
         return { kind: "done", outcome: { status: "paid", receipt, evaluation: now, consent, ...(content !== undefined ? { content } : {}) } };

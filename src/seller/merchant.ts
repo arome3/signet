@@ -152,7 +152,7 @@ export interface ClearingView {
 
 /** Read-only view of the merchant's in-memory state, for the merchant's own console. */
 export interface MerchantView {
-  /** Clearing records (delivery notes, complaints, resolutions), as copies. Not persisted: lost on restart. */
+  /** Clearing records (delivery notes, complaints, bonds, resolutions), as copies; persisted with cfg.stateFile. */
   clearing(): ClearingView[];
   /** The latest checkpoint of the witnessed log, if the merchant publishes one. */
   log(): { origin: string; size: number; witnessed: boolean; anchorTx?: string } | undefined;
@@ -327,7 +327,7 @@ export function createMerchantApp(cfg: SellerConfig) {
   }));
 
   // ---- Clearing --------------------------------------------------------------------------------
-  const clearing = new Map<string, { rec: ClearingRecord; order: Order; owner: string; buyer: string; payer: string; paid: bigint; asset: string }>();
+  const clearing = store.clearing;
   const setState = (c: { rec: ClearingRecord }, state: ClearingState, ref?: string, extra: Record<string, unknown> = {}, privateRecord?: unknown) => {
     const at = new Date();
     c.rec.state = state;
@@ -336,6 +336,7 @@ export function createMerchantApp(cfg: SellerConfig) {
     cfg.ledger.append({ type: "clearing", actor: cfg.badge, orderId: c.rec.orderId, data: { state, ...(ref ? { ref } : {}), ...extra, provisionalUntil: c.rec.provisionalUntil }, privateRecord });
     // Refunds and rulings are what a track record is for: witness the log as soon as they happen.
     if (state !== "captured") void publishLog();
+    store.save();
   };
   async function openClearing(order: Order, orderHash: string, who: { owner: string; buyer: string; payer: string; paid: bigint; asset: string }) {
     const c = { rec: { orderId: order.id, orderHash, state: "captured" as ClearingState, promise: order.promise, provisionalUntil: new Date().toISOString(), history: [] } as ClearingRecord, order, ...who };
@@ -347,6 +348,7 @@ export function createMerchantApp(cfg: SellerConfig) {
       try {
         const b = await cfg.clearing.bond.create(cfg.payTo, bondSpec({ merchant: cfg.payTo, payer: who.payer, arbiter: cfg.clearing.arbiter, token: who.asset, amount: who.paid, until, orderHash }));
         c.rec.bond = { lockId: b.lockId, tx: b.tx, until: until.toISOString() };
+        store.save();
         cfg.ledger.append({ type: "clearing", actor: cfg.badge, orderId: order.id, data: { event: "bonded", lockId: b.lockId, tx: b.tx, until: until.toISOString() } });
       } catch (e) {
         cfg.ledger.append({ type: "clearing", actor: cfg.badge, orderId: order.id, data: { event: "bond_failed", error: String((e as Error).message).slice(0, 120) } });
