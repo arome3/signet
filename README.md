@@ -76,6 +76,11 @@ balance, nonce or lock forbids. Then clearing settles what happens if the order 
   concurrently, a chain that orders each account's transactions by nonce. `npm run formal` checks four
   designs; only reservation plus nonce-bound payments keeps the whole tree within the owner's limit
   (412,352 states). The obvious alternative, counting actual spending across the tree, is shown unsafe.
+- **Protocol model** (`formal/SignetPayment.spthy`, Tamarin): a Dolev-Yao attacker that controls the
+  network and can steal keys. `npm run formal:protocol` proves that the agent pays only orders the
+  merchant really offered, every settlement is one the agent committed to and settles once, a stolen agent
+  account key alone pays nothing, and nothing settles without the badge owner's mandate. Two negative
+  controls (no provenance check, no single-use quotes) are falsified, as they must be.
 - **Model-based tests of the real code** (`test/model.test.ts`): random sequences of concurrent purchases by
   an agent and its sub-agent, Stop, Resume, merchant restarts and replays, with agents that lie about their
   own spending; after every step five safety properties are checked against the chain's actual transfers.
@@ -92,6 +97,7 @@ npm run demo           # 9 scenarios on a local mock of Concordium
 npm run demo:attacks   # "try to break it": 9 published attacks, a compromised agent, all refused
 npm run app            # owner page http://127.0.0.1:4040, merchant console :4041
 npm run formal         # TLA+ model check (needs Java; TLA_JAR or ~/.local/tla/tla2tools.jar)
+npm run formal:protocol # Tamarin proofs of the payment protocol (needs tamarin-prover)
 ```
 
 In the app, give Kit tasks and watch each part of Signet: paid inside the limits, an approval card in your
@@ -147,7 +153,7 @@ src/mcp         MCP server (stdio or hosted HTTP)
 src/witness     C2SP witness server
 src/concordium  live adapters: registry, x402 rail, anchors, Verify & Access, CIS-4, CIS-8, spend reader
 src/mock        offline Concordium (registry, CIS-4, CIS-8, PLT, locks, sponsored tx, nonces, RegisterData)
-formal          TLA+ model of the shared budget, checked with TLC
+formal          TLA+ model of the shared budget (TLC); Tamarin model of the payment protocol
 devnet          Protocol-Level Lock tool (alpha SDK)
 scripts, demo   testnet setup and tools, offline scenarios, attack scene, end-to-end runners
 docs            threat model, standards mapping (interop.md), path to production (production.md)

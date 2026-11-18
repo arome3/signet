@@ -6,9 +6,18 @@ properties (P1-P18), 40 new findings, 46 known or calibration cases. The finding
 are not shown to be production vulnerabilities.
 
 Signet runs x402 `exact` on Concordium and issues AP2 v0.2 mandates. The rows below say how Signet meets
-each finding that applies to it, and point to the test that checks it. Signet's own formal work is
-separate: `formal/Signet.tla` (TLC) for the shared budget under concurrency, and model-based tests of the
+each finding that applies to it, and point to the test that checks it. Signet's own formal work:
+`formal/SignetPayment.spthy` (Tamarin, the same tool and attacker model as the paper) for the payment
+messages, `formal/Signet.tla` (TLC) for the shared budget under concurrency, and model-based tests of the
 real code (`test/model.test.ts`).
+
+| Tamarin lemma (`npm run formal:protocol`) | Paper property | Result |
+|---|---|---|
+| agent_pays_only_real_offers | P18, x402-01 | verified; falsified when the agent skips the merchant's proof |
+| merchant_settles_only_agent_commitments (injective agreement) | P1, P3, P18 | verified |
+| stolen_account_key_alone_is_not_enough | P11 | verified (the attacker also needs the holder key or the owner's key) |
+| no_replay | P3 | verified; falsified when quotes stay open after settling |
+| settles_only_under_owners_mandate | P2, P7 | verified |
 
 ## Findings that apply to Signet
 
