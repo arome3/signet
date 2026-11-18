@@ -13,6 +13,8 @@
  * that height. Hiding one would leave the count short; padding with an older one fails the height check.
  * It then sums the agent's outgoing transfers of the mandate's asset from chain, per UTC day.
  */
+import { parseDelegationAnchor, type AnchorSeen } from "./delegation.js";
+
 export interface SpendProof {
   v: 1;
   account: string;
@@ -36,6 +38,8 @@ export interface AccountTxView {
   transfers: { from: string; to: string; asset: string; amount: string; /** Paid out of a lock: already counted when the lock was funded. */ viaLock?: string }[];
   /** Locks this transaction created and funded (pay on delivery): spending at funding time. */
   lockFunded?: { asset: string; amount: string }[];
+  /** Hex of the data a RegisterData transaction registered (delegation anchors are read from it). */
+  registered?: string;
 }
 
 export interface SpendChainReader {
@@ -58,6 +62,8 @@ export interface SpendTotals {
   paymentsLastHour?: number;
   /** Outgoing payments in `asset` of the last 24 hours, amount and block time (split-purchase detection). */
   recent?: { amount: bigint; time: number }[];
+  /** Delegations this account anchored (core/delegation.ts), in chain order, with its own spending that day before each. */
+  anchors?: AnchorSeen[];
 }
 
 export async function checkSpendProof(
@@ -82,12 +88,24 @@ export async function checkSpendProof(
     let total = 0n;
     let lastHour = 0;
     const recent: { amount: bigint; time: number }[] = [];
+    const anchors: AnchorSeen[] = [];
+    const spentOnDay = new Map<string, bigint>();
+    const views: { tx: AccountTxView }[] = [];
     const dayAgo = (expected.now ?? new Date()).getTime() - 86_400_000;
     const hourAgo = (expected.now ?? new Date()).getTime() - 3_600_000;
     for (const h of p.txs) {
       const tx = await reader.accountTx(h);
       if (!tx) return { issues: ["spend_proof_unverifiable"] };
       if (tx.sender !== expected.account || tx.blockHeight <= from) return { issues: ["spend_proof_foreign_tx"] };
+      views.push({ tx });
+    }
+    // Chain order (an account's transactions finalize in nonce order), so each delegation anchor sees the
+    // account's spending before it.
+    views.sort((a, b) => (a.tx.blockHeight < b.tx.blockHeight ? -1 : a.tx.blockHeight > b.tx.blockHeight ? 1 : 0));
+    for (const { tx } of views) {
+      const day0 = new Date(tx.blockTime).toISOString().slice(0, 10);
+      const anchor = tx.registered ? parseDelegationAnchor(Buffer.from(tx.registered, "hex")) : undefined;
+      if (anchor) anchors.push({ anchor, time: tx.blockTime, spentThatDayBefore: spentOnDay.get(day0) ?? 0n });
       const outgoing = [
         ...tx.transfers.filter((t) => t.from === expected.account && !t.viaLock && !expected.internal?.includes(t.to)),
         // Funding a lock commits the money (only the merchant can be paid from it): counted now, not at capture.
@@ -96,13 +114,14 @@ export async function checkSpendProof(
       for (const t of outgoing) {
         if (t.asset !== expected.asset) continue;
         const a = BigInt(t.amount);
+        spentOnDay.set(day0, (spentOnDay.get(day0) ?? 0n) + a);
         total += a;
         if (new Date(tx.blockTime).toISOString().slice(0, 10) === day) today += a;
         if (tx.blockTime > hourAgo) lastHour++;
         if (tx.blockTime > dayAgo) recent.push({ amount: a, time: tx.blockTime });
       }
     }
-    return { issues: [], spentToday: today, spentTotal: total, paymentsLastHour: lastHour, recent };
+    return { issues: [], spentToday: today, spentTotal: total, paymentsLastHour: lastHour, recent, anchors };
   } catch {
     return { issues: ["spend_proof_unverifiable"] };
   }

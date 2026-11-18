@@ -123,6 +123,8 @@ export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string
     credential: mandate.mandate.credential ? { reader: new ConcordiumCredentialReader(grpc), holderPrivateKey: loadHolderKey()?.privateKey } : undefined,
     spendReader: new ConcordiumSpendReader(cfg, grpc),
     ...(ext ? { external: { privateKey: ext.privateKey, reader: new GrpcExternalKeyReader(grpc, cfg.externalKeyRegistry, cfg.caip2) } } : {}),
+    // Delegation anchors: RegisterData sent by the agent's own account (the sponsor, if any, pays the fee).
+    anchor: new ConcordiumAnchorSink(cfg, grpc, agent, sponsor),
     logs: process.env.WITNESS_VKEYS ? { witnessVkeys: process.env.WITNESS_VKEYS.split(",").map((v) => v.trim()), requireWitness: process.env.SIGNET_REQUIRE_WITNESS === "1" } : undefined,
   });
   return { cfg, grpc, buyer, ledger, badge, mandate, prover: agentProver, ownerPage, anchorSink: new ConcordiumAnchorSink(cfg, grpc, agent, sponsor), chain: new ConcordiumChainReader(cfg, grpc), registry: new ConcordiumRegistry(cfg, grpc), verifier: new ConcordiumAccountVerifier(grpc) };

@@ -10,19 +10,81 @@
  *  - Each link is signed by the delegating agent's own account (its badge's agentWallet) and names the
  *    sub-agent's badge, the sub-agent's holder key (it signs orders and requests with it), and limits that
  *    can only narrow: amounts, categories, merchants, hourly count, expiry, remaining depth.
- *  - One budget: the spending of every account in the chain is counted from chain (a spend proof per account)
- *    and each link's limits apply to the spending of its own sub-tree. Transfers between accounts of the
- *    chain (funding a sub-agent) are not spending, so nothing is counted twice.
+ *  - One budget, by reservation (formal/Signet.tla, 18 Nov 2026): a delegation is also a transaction of the
+ *    delegating agent's own account (RegisterData "signet-delegation:{h,daily,until}"), so its spend proof,
+ *    which is nonce-complete, cannot hide it. The slice is set aside from the delegator's daily budget from
+ *    that point in its transaction order, valid only if it still fits there (own spending that day + earlier
+ *    reservations + slice <= its daily limit). Every check then reads only the PAYER's own account: its
+ *    spending plus its own reservations against its own level, and every delegation on its path must be
+ *    reserved and valid. TLC shows counting actual spending across the tree instead is unsafe under
+ *    concurrency (two accounts checked on the same snapshot), and that this rule with payments bound to
+ *    their payer's next nonce keeps the whole tree within the owner's limit.
  *  - One Stop: the owner's Stop revokes the root mandate's credential; every merchant checks it on every
  *    payment, so every sub-agent below is cut off with it.
  *
  * Fail closed: an unverifiable link, a widening, a broken parent hash or a missing spend proof is a no.
  */
-import { hashOf } from "./canonical.js";
+import { canonicalJson, hashOf } from "./canonical.js";
 import { evaluateMandate, mandateHash, parseMandate, type Mandate, type MandateEvaluation, type PaymentIntent } from "./mandate.js";
 import { signAs, verifySigned, type AccountSignature } from "./signing.js";
 import type { SpendFrom, SpendProof } from "./spendproof.js";
 import type { AccountProver, AccountVerifier, BadgeVerdict } from "./types.js";
+
+export const DELEGATION_ANCHOR_PREFIX = "signet-delegation:";
+
+/** What a delegation's on-chain anchor records: the link's hash, its daily slice and its end. */
+export interface DelegationAnchor {
+  h: string;
+  daily: string;
+  until: string;
+}
+
+/** The RegisterData bytes the delegating account sends (well under the 256-byte limit). */
+export function delegationAnchorBytes(d: Delegation): Uint8Array {
+  const a: DelegationAnchor = { h: delegationHash(d), daily: d.dailyLimit, until: d.validUntil };
+  return new TextEncoder().encode(DELEGATION_ANCHOR_PREFIX + canonicalJson(a));
+}
+
+export function parseDelegationAnchor(bytes: Uint8Array): DelegationAnchor | undefined {
+  try {
+    const t = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    if (!t.startsWith(DELEGATION_ANCHOR_PREFIX)) return undefined;
+    const a = JSON.parse(t.slice(DELEGATION_ANCHOR_PREFIX.length)) as Partial<DelegationAnchor>;
+    if (typeof a.h !== "string" || !/^[0-9a-f]{64}$/.test(a.h) || typeof a.daily !== "string" || !/^\d{1,30}$/.test(a.daily) || typeof a.until !== "string" || Number.isNaN(Date.parse(a.until))) return undefined;
+    return { h: a.h, daily: a.daily, until: a.until };
+  } catch {
+    return undefined;
+  }
+}
+
+/** A delegation anchor as found in an account's spend proof, with that account's own spending that UTC day before it. */
+export interface AnchorSeen {
+  anchor: DelegationAnchor;
+  time: number;
+  spentThatDayBefore: bigint;
+}
+
+const utcDayOf = (t: number) => new Date(t).toISOString().slice(0, 10);
+
+/**
+ * Reservation, in the delegator's transaction order: an anchor is valid when, at its point, the delegator's
+ * own spending that day + the daily slices of its earlier valid delegations still active that day + this
+ * slice fit its daily limit. Returns which delegation hashes are valid and what is reserved today.
+ */
+export function reservations(anchors: readonly AnchorSeen[], dailyLimit: bigint, now = new Date()): { valid: Map<string, DelegationAnchor>; reservedToday: bigint } {
+  const valid = new Map<string, { a: DelegationAnchor; from: string }>();
+  const activeOn = (r: { a: DelegationAnchor; from: string }, day: string) => r.from <= day && day <= utcDayOf(Date.parse(r.a.until));
+  for (const s of [...anchors].sort((x, y) => x.time - y.time)) {
+    if (valid.has(s.anchor.h)) continue;
+    const day = utcDayOf(s.time);
+    if (Date.parse(s.anchor.until) < s.time) continue;
+    const earlier = [...valid.values()].filter((r) => activeOn(r, day)).reduce((t, r) => t + BigInt(r.a.daily), 0n);
+    if (s.spentThatDayBefore + earlier + BigInt(s.anchor.daily) <= dailyLimit) valid.set(s.anchor.h, { a: s.anchor, from: day });
+  }
+  const today = utcDayOf(now.getTime());
+  const reservedToday = [...valid.values()].filter((r) => activeOn(r, today)).reduce((t, r) => t + BigInt(r.a.daily), 0n);
+  return { valid: new Map([...valid].map(([h, r]) => [h, r.a])), reservedToday };
+}
 
 /** No chain may be deeper than this, whatever the mandate says. */
 export const MAX_DELEGATION_DEPTH = 4;
@@ -185,23 +247,25 @@ export async function checkDelegationChain(
 export function evaluateChain(
   levels: Mandate[],
   intent: PaymentIntent,
-  perAccount: { spentToday: bigint; paymentsLastHour?: number; recent?: { amount: bigint; time: number }[] }[],
+  /** The PAYER's own figures: its spending today plus its own valid reservations, and its recent payments. */
+  payer: { spentToday: bigint; paymentsLastHour?: number; recent?: { amount: bigint; time: number }[] },
   now = new Date(),
 ): MandateEvaluation {
   const deny: string[] = [];
   const consent: string[] = [];
   let first: MandateEvaluation | undefined;
+  let payerEv: MandateEvaluation | undefined;
   for (const [k, m] of levels.entries()) {
-    const below = perAccount.slice(k);
-    const spent = below.reduce((s, a) => s + a.spentToday, 0n);
-    const hour = below.some((a) => a.paymentsLastHour === undefined) ? undefined : below.reduce((s, a) => s + a.paymentsLastHour!, 0);
-    const recent = below.some((a) => a.recent === undefined) ? undefined : below.flatMap((a) => a.recent!);
-    const ev = evaluateMandate(m, intent, spent, now, { paymentsLastHour: hour, recent });
+    // Ancestors' budgets are covered by the reservations on the path (checked separately); every level's
+    // other rules (categories, merchants, per-payment, expiry, approvals) still apply to this payment.
+    const own = k === levels.length - 1;
+    const ev = evaluateMandate(m, intent, own ? payer.spentToday : 0n, now, own ? { paymentsLastHour: payer.paymentsLastHour, recent: payer.recent } : {});
     first ??= ev;
+    if (own) payerEv = ev;
     if (ev.decision === "deny") deny.push(...ev.reasons);
     if (ev.decision === "consent") consent.push(...ev.reasons);
   }
-  const base = { spentToday: first!.spentToday, projectedToday: first!.projectedToday };
+  const base = { spentToday: (payerEv ?? first!).spentToday, projectedToday: (payerEv ?? first!).projectedToday };
   if (deny.length) return { decision: "deny", reasons: [...new Set(deny)], ...base };
   if (consent.length) return { decision: "consent", reasons: [...new Set(consent)], ...base };
   return { decision: "allow", reasons: ["within_mandate"], ...base };

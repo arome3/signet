@@ -80,6 +80,14 @@ export class ConcordiumSpendReader extends ConcordiumChainReader implements Spen
       this.blocks.set(key, b);
     }
     const transfers = (await this.transfers(txHash)) ?? [];
-    return { sender: AccountAddress.toBase58(s.sender), blockHeight: b.height, blockTime: b.time, transfers: transfers.map(({ from, to, asset, amount }) => ({ from, to, asset, amount })) };
+    // RegisterData (delegation anchors): the registered bytes, as hex.
+    const reg = s.transactionType === TransactionKindString.RegisterData ? await this.registeredData(txHash).catch(() => undefined) : undefined;
+    return {
+      sender: AccountAddress.toBase58(s.sender),
+      blockHeight: b.height,
+      blockTime: b.time,
+      transfers: transfers.map(({ from, to, asset, amount }) => ({ from, to, asset, amount })),
+      ...(reg ? { registered: Buffer.from(reg.data).toString("hex") } : {}),
+    };
   }
 }

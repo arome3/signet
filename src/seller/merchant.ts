@@ -12,7 +12,7 @@ import type { AuditLedger } from "../core/ledger.js";
 import { checkSignedMandate, checkSpend, evaluateMandate, type MandateEvaluation } from "../core/mandate.js";
 import { checkHolderProof, checkMandateCredential, type CredentialRegistryReader } from "../core/credential.js";
 import { checkSpendProof, type SpendChainReader } from "../core/spendproof.js";
-import { checkDelegationChain, evaluateChain } from "../core/delegation.js";
+import { checkDelegationChain, delegationHash, evaluateChain, reservations } from "../core/delegation.js";
 import { computeTrackRecord, signTrackRecord } from "../core/trackrecord.js";
 import { bondSpec, type LockBook } from "../core/bond.js";
 import { HOLD_SCHEME } from "../core/hold.js";
@@ -572,12 +572,25 @@ export function createMerchantApp(cfg: SellerConfig) {
           else if (proofs.length !== chain.accounts.length) issues.push("spend_proof_missing");
           else {
             const internal = chain.accounts.map((a) => a.account);
-            const perAccount: { spentToday: bigint; paymentsLastHour?: number; recent?: { amount: bigint; time: number }[] }[] = [];
+            // Reservation (core/delegation.ts, formal/Signet.tla): every link on the payer's path must be anchored
+            // by its delegating account and still fit that account's budget where it was anchored; then only the
+            // payer's own spending (plus its own reservations) counts against its own slice.
+            let payer: { spentToday: bigint; paymentsLastHour?: number; recent?: { amount: bigint; time: number }[] } = { spentToday: 0n };
+            const links = mandateHeader!.delegation!.chain;
             for (const [i, a] of chain.accounts.entries()) {
               const r = await checkSpendProof(proofs[i], { account: a.account, from: a.spendFrom!, asset: m.mandate.asset, internal }, cfg.spend);
               issues.push(...r.issues.map((x) => `${x}:${a.badge}`));
-              if (a.account === proof.account) issues.push(...nonceIssues(proofs[i], a.spendFrom!));
-              perAccount.push({ spentToday: r.spentToday ?? 0n, paymentsLastHour: r.paymentsLastHour, recent: r.recent });
+              if (r.issues.length) continue;
+              const res = reservations(r.anchors ?? [], BigInt(chain.levels[i].dailyLimit));
+              if (i < links.length) {
+                const link = links[i].delegation;
+                const anchored = res.valid.get(delegationHash(link));
+                if (!anchored || anchored.daily !== link.dailyLimit || anchored.until !== link.validUntil) issues.push(`delegation_not_reserved:${i}`);
+              }
+              if (a.account === proof.account) {
+                issues.push(...nonceIssues(proofs[i], a.spendFrom!));
+                payer = { spentToday: (r.spentToday ?? 0n) + res.reservedToday, paymentsLastHour: r.paymentsLastHour, recent: r.recent };
+              }
             }
             if (issues.length === 0) {
               const self = await cfg.registry.check(cfg.badge);
@@ -587,7 +600,7 @@ export function createMerchantApp(cfg: SellerConfig) {
                 amount: BigInt(p.requirements.amount),
                 categories: p.order.categories,
                 description: p.order.lines.map((l) => `${l.qty}x ${l.name}`).join(", "),
-              }, perAccount);
+              }, payer);
               mandateCheck = { hash: m.hash, evaluation };
               if (evaluation.decision === "deny") issues.push(...evaluation.reasons.map((r) => `mandate:${r}`));
               if (evaluation.decision === "consent") {
@@ -639,8 +652,14 @@ export function createMerchantApp(cfg: SellerConfig) {
           const chain = cfg.spend
             ? await checkSpendProof(mandateHeader.spendProof, { account: proof.account, from: m.mandate.spendFrom, asset: m.mandate.asset }, cfg.spend)
             : { issues: ["spend_proof_unverifiable"] };
-          const spent = chain.spentToday !== undefined && statement.spent !== undefined ? (chain.spentToday > statement.spent ? chain.spentToday : statement.spent) : undefined;
+          // The agent's own delegations reserve their slices out of its budget (core/delegation.ts).
+          const reserved = reservations(chain.anchors ?? [], BigInt(m.mandate.dailyLimit)).reservedToday;
+          const fromChain = chain.spentToday !== undefined ? chain.spentToday + reserved : undefined;
+          const spent = fromChain !== undefined && statement.spent !== undefined ? (fromChain > statement.spent ? fromChain : statement.spent) : undefined;
           spend = { issues: [...statement.issues, ...chain.issues, ...nonceIssues(mandateHeader.spendProof, m.mandate.spendFrom)], spent, paymentsLastHour: chain.paymentsLastHour, recent: chain.recent };
+        } else if (m.mandate.maxDelegationDepth) {
+          // Delegations are only discoverable through a nonce-complete spend proof: without one, no budget.
+          spend = { ...spend, issues: [...spend.issues, "delegation_needs_spend_proof"] };
         }
         issues.push(...spend.issues);
         if (spend.spent !== undefined && spend.issues.length === 0) {

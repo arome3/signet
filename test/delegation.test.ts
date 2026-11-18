@@ -4,7 +4,7 @@ import { buildMockScenario, USDR, type Scenario } from "../demo/scenario.js";
 import { SignetBuyer } from "../src/buyer/agent.js";
 import { AutoConsent } from "../src/core/consent.js";
 import { generateHolderKey } from "../src/core/credential.js";
-import { checkDelegationChain, effectiveMandate, signDelegation, wideningIssues, type Delegation } from "../src/core/delegation.js";
+import { checkDelegationChain, delegationAnchorBytes, delegationHash, effectiveMandate, parseDelegationAnchor, reservations, signDelegation, wideningIssues, type Delegation } from "../src/core/delegation.js";
 import { AuditLedger } from "../src/core/ledger.js";
 import { mandateHash } from "../src/core/mandate.js";
 import { checkSpendProof } from "../src/core/spendproof.js";
@@ -17,7 +17,7 @@ describe("delegation to sub-agents, end to end", () => {
   let s: Scenario;
   afterEach(() => s?.close());
 
-  const build = (depth = 1) => buildMockScenario({ credential: true, spendProof: true, mandate: depth ? { maxDelegationDepth: depth } : {} });
+  const build = (depth = 1, approve = true) => buildMockScenario({ credential: true, spendProof: true, approve, mandate: depth ? { maxDelegationDepth: depth } : {} });
 
   async function hireScout(sc: Scenario, change: Partial<Delegation> = {}, opts: { approve?: boolean; signer?: string; lyingReader?: boolean } = {}) {
     const acct = sc.world.createAccount("agent");
@@ -25,10 +25,7 @@ describe("delegation to sub-agents, end to end", () => {
     sc.world.mint(acct.address, "USDR", USDR(40));
     const key = generateHolderKey();
     const root = sc.signedMandate.mandate;
-    const d: Delegation = {
-      v: 1,
-      parent: mandateHash(root),
-      delegator: sc.kitBadge,
+    const sub = {
       delegate: badge,
       holderKey: key.publicKey,
       perPaymentLimit: USDR(10).toString(),
@@ -43,7 +40,10 @@ describe("delegation to sub-agents, end to end", () => {
       validUntil: root.validUntil,
       ...change,
     };
-    const signed = await signDelegation(d, sc.world.prover(opts.signer ?? sc.kitAccount.address));
+    // Kit hires Scout properly (signed, and its slice reserved on chain by Kit's account), unless the test
+    // plays a compromised Kit: a link signed by someone else, or one Kit's own code refuses (never anchored).
+    const viaKit = opts.signer ? undefined : await sc.kit.delegate(sub);
+    const signed = viaKit && viaKit.issues.length === 0 ? viaKit.chain.at(-1)! : await signDelegation({ v: 1, parent: mandateHash(root), delegator: sc.kitBadge, ...sub }, sc.world.prover(opts.signer ?? sc.kitAccount.address));
     const ledger = new AuditLedger();
     const scout = new SignetBuyer({
       badge,
@@ -61,7 +61,7 @@ describe("delegation to sub-agents, end to end", () => {
       spendReader: opts.lyingReader ? { nextNonce: (x: string) => sc.world.spendReader().nextNonce(x), accountTx: async (h: string) => { const t = await sc.world.spendReader().accountTx(h); return t && { ...t, transfers: [] }; } } : sc.world.spendReader(),
       delegation: { chain: [signed], ancestorSpendProofs: async () => [(await sc.kit.ownSpendProof())!] },
     });
-    return { scout, acct, badge, ledger };
+    return { scout, acct, badge, ledger, signed };
   }
 
   const reasons = (o: unknown) => (o as { reasons?: string[] }).reasons ?? [];
@@ -85,26 +85,45 @@ describe("delegation to sub-agents, end to end", () => {
     expect(reasons(eggs)).toContain("per_payment_limit_exceeded");
   });
 
-  it("one budget: Kit's spending counts toward the owner's daily limit when Scout pays", async () => {
-    s = await build();
+  it("one budget by reservation: Scout's 15 is set aside from Ada's 50 the moment Kit delegates", async () => {
+    s = await build(1, false);
     const { scout } = await hireScout(s);
-    // Kit spends 45 of Ada's 50 a day (champagne needs her approval; the scenario approves Kit's).
-    expect((await s.kit.purchase(s.shopUrl, [{ sku: "champagne", qty: 1 }])).status).toBe("paid");
-    // Scout's 6.40 is inside its own 15, but 45 + 6.40 is over Ada's 50: the owner is asked, and says no.
-    const o = await scout.purchase(s.shopUrl, [{ sku: "eggs", qty: 2 }]);
-    expect(o.status).toBe("denied");
-    expect(reasons(o)).toContain("daily_limit_exceeded");
+    // Kit has 35 of its own left: 19.20 is fine, a second 19.20 (38.40 + 15 reserved > 50) needs Ada, who says no.
+    expect((await s.kit.purchase(s.shopUrl, [{ sku: "eggs", qty: 6 }])).status).toBe("paid");
+    const again = await s.kit.purchase(s.shopUrl, [{ sku: "eggs", qty: 6 }]);
+    expect(again.status).toBe("denied");
+    expect(reasons(again)).toContain("daily_limit_exceeded");
+    // Scout's slice is its own: it can still spend inside it, whatever Kit did.
+    expect((await scout.purchase(s.shopUrl, [{ sku: "eggs", qty: 3 }])).status).toBe("paid");
   });
 
-  it("a sub-agent that lies to itself about the shared budget is still stopped by the merchant", async () => {
-    s = await build();
-    const { scout } = await hireScout(s, {}, { lyingReader: true });
-    expect((await s.kit.purchase(s.shopUrl, [{ sku: "champagne", qty: 1 }])).status).toBe("paid");
-    const o = await scout.purchase(s.shopUrl, [{ sku: "eggs", qty: 2 }]);
+  it("a sub-agent that ignores its own slice is stopped by the merchant (counted from chain)", async () => {
+    s = await build(1, false);
+    const { scout } = await hireScout(s);
+    for (const k of ["spentToday", "reservedToday"]) (scout as unknown as Record<string, () => bigint>)[k] = () => 0n;
+    expect((await scout.purchase(s.shopUrl, [{ sku: "eggs", qty: 3 }])).status).toBe("paid"); // 9.60 of 15
+    const o = await scout.purchase(s.shopUrl, [{ sku: "eggs", qty: 2 }]); // 16.00 > 15
     expect(o.status).toBe("denied");
-    expect(reasons(o)).toContain("approval_required"); // FreshMart counted Kit's 45 from chain: over Ada's 50
     const why = s.merchantLedger.all.map((e) => e.data.reasons).filter(Array.isArray).flat();
-    expect(why).toContain("approval_required");
+    expect(why.some((r) => r === "approval_required" || r === "spend_understated")).toBe(true);
+  });
+
+  it("reservation is enforced on chain: Kit cannot delegate what it no longer has, and an unanchored or late link is refused", async () => {
+    s = await build(1, false);
+    for (let i = 0; i < 2; i++) expect((await s.kit.purchase(s.shopUrl, [{ sku: "eggs", qty: 6 }])).status).toBe("paid"); // 38.40
+    // Kit's own code refuses a 15 slice now (38.40 + 15 > 50) ...
+    const acct = s.world.createAccount("agent");
+    const refused = await s.kit.delegate({ delegate: "X", holderKey: "ab".repeat(32), perPaymentLimit: USDR(10).toString(), dailyLimit: USDR(15).toString(), hardLimit: USDR(20).toString(), allowedCategories: ["groceries"], blockedCategories: ["tobacco"], consentCategories: [], merchants: [], maxDepth: 0, spendFrom: { nonce: "0", height: s.world.height.toString() }, validUntil: s.signedMandate.mandate.validUntil });
+    expect(refused.issues).toEqual(["delegation_exceeds_budget_left"]);
+    void acct;
+    // ... and a compromised Kit that signs one anyway, unanchored, gets its sub-agent refused by merchants.
+    const late = await hireScout(s);
+    expect(reasons(await late.scout.purchase(s.shopUrl, [{ sku: "bread", qty: 1 }]))).toContain("delegation_not_reserved:0");
+    // Even anchored on chain by Kit's account, a slice that did not fit at that point in Kit's history is invalid.
+    const link = late.signed.delegation;
+    const tx = (await s.world.anchorSink(s.kitAccount.address).register(delegationAnchorBytes(link))).txHash;
+    s.kitLedger.append({ type: "delegation", actor: s.kitBadge, data: { txHash: tx, delegation: delegationHash(link), daily: link.dailyLimit, until: link.validUntil } });
+    expect(reasons(await late.scout.purchase(s.shopUrl, [{ sku: "bread", qty: 1 }]))).toContain("delegation_not_reserved:0");
   });
 
   it("the owner's Stop cuts off the sub-agent too", async () => {
@@ -158,5 +177,40 @@ describe("delegation rules", () => {
     };
     const r = await checkSpendProof({ v: 1, account: "KITACC", txs: ["a".repeat(64), "b".repeat(64)] }, { account: "KITACC", from: { nonce: "0", height: "1" }, asset: "USDR", internal: ["SCOUTACC"] }, reader);
     expect(r.spentToday).toBe(1_000_000n);
+  });
+});
+
+describe("reservation rule (core/delegation.ts; formal/Signet.tla reserve mode)", () => {
+  const day = (h: number) => Date.parse("2026-11-18T00:00:00Z") + h * 3_600_000;
+  const anchor = (h: string, daily: string, until = "2026-11-30T00:00:00.000Z") => ({ h: h.repeat(64).slice(0, 64), daily, until });
+  const now = new Date(day(20));
+
+  it("valid while the slice fits at its point in the delegator's history; reserved today is the sum of valid ones", () => {
+    const r = reservations([{ anchor: anchor("a", "15"), time: day(1), spentThatDayBefore: 10n }, { anchor: anchor("b", "20"), time: day(2), spentThatDayBefore: 10n }], 50n, now);
+    expect([...r.valid.keys()]).toEqual([anchor("a", "15").h, anchor("b", "20").h]);
+    expect(r.reservedToday).toBe(35n);
+  });
+
+  it("a slice that no longer fits (own spending + earlier slices) is invalid and reserves nothing", () => {
+    const r = reservations([{ anchor: anchor("a", "15"), time: day(1), spentThatDayBefore: 0n }, { anchor: anchor("b", "20"), time: day(3), spentThatDayBefore: 20n }], 50n, now);
+    expect(r.valid.has(anchor("b", "20").h)).toBe(false); // 20 spent + 15 reserved + 20 > 50
+    expect(r.reservedToday).toBe(15n);
+  });
+
+  it("order is chain order, not the order given; expired slices reserve nothing today", () => {
+    const r = reservations([{ anchor: anchor("b", "40"), time: day(2), spentThatDayBefore: 0n }, { anchor: anchor("a", "15"), time: day(1), spentThatDayBefore: 0n }], 50n, now);
+    expect(r.valid.has(anchor("a", "15").h)).toBe(true);
+    expect(r.valid.has(anchor("b", "40").h)).toBe(false); // 15 + 40 > 50, and a came first
+    const old = reservations([{ anchor: anchor("c", "15", "2026-11-17T00:00:00.000Z"), time: day(-48), spentThatDayBefore: 0n }], 50n, now);
+    expect(old.reservedToday).toBe(0n);
+  });
+
+  it("anchor bytes round-trip, stay under RegisterData's 256 bytes, and junk is not an anchor", () => {
+    const d = { v: 1 as const, parent: "p", delegator: "K", delegate: "S", holderKey: "ab".repeat(32), perPaymentLimit: "10000000", dailyLimit: "15000000", hardLimit: "20000000", allowedCategories: [], blockedCategories: [], consentCategories: [], merchants: [], maxDepth: 0, spendFrom: { nonce: "1", height: "1" }, validUntil: "2026-12-31T00:00:00.000Z" };
+    const b = delegationAnchorBytes(d);
+    expect(b.length).toBeLessThanOrEqual(256);
+    expect(parseDelegationAnchor(b)).toEqual({ h: delegationHash(d), daily: "15000000", until: "2026-12-31T00:00:00.000Z" });
+    expect(parseDelegationAnchor(new TextEncoder().encode("signet-delegation:{\"h\":\"x\"}"))).toBeUndefined();
+    expect(parseDelegationAnchor(new Uint8Array([0xff, 0xfe]))).toBeUndefined();
   });
 });

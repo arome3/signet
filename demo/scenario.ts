@@ -351,6 +351,8 @@ export async function buildMockScenario(
     prover: world.prover(kitAccount.address),
     attributes: wp ? new WalletAttributeProver(ownerWallet, ada.address) : world.attributeProver(kitAccount.address),
     rail: world.rail(kitAccount.address),
+    // Kit's own account anchors its delegations (their slices are reserved on chain).
+    anchor: world.anchorSink(kitAccount.address),
     registry: world.registry(),
     verifier: world.verifier(),
     // Simulated Ada: approves and signs with her key (or, with walletProofs, in her wallet), so FreshMart can check the approval itself.

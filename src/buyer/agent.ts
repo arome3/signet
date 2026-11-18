@@ -6,7 +6,7 @@ import { Mutex, withTimeout } from "../core/lock.js";
 import { checkBadgeProof, decodeHeader, encodeHeader, proveBadge } from "../core/challenge.js";
 import { checkMerchantListing, checkPrices, type SignedDirectory } from "../core/directory.js";
 import { checkSignedMandate, evaluateMandate, type Mandate, type MandateEvaluation, mandateHash, type SignedMandate, signSpend, utcDay } from "../core/mandate.js";
-import { checkDelegationChain, delegationHash, effectiveMandate, evaluateChain, signDelegation, wideningIssues, type ChainCheck, type Delegation, type SignedDelegation } from "../core/delegation.js";
+import { checkDelegationChain, delegationAnchorBytes, delegationHash, effectiveMandate, evaluateChain, signDelegation, wideningIssues, type ChainCheck, type Delegation, type SignedDelegation } from "../core/delegation.js";
 import { checkTrackRecord } from "../core/trackrecord.js";
 import { ap2Currency, closePayment, toMinor } from "../core/ap2.js";
 import { checkBond, type LockBook } from "../core/bond.js";
@@ -95,6 +95,8 @@ export interface BuyerConfig {
    * saw from that merchant. A rewritten history is refused as log_split_view.
    */
   logs?: { witnessVkeys: string[]; requireWitness?: boolean };
+  /** Sends RegisterData from this agent's own account: delegation anchors (core/delegation.ts). */
+  anchor?: AnchorSink;
   /**
    * Merchant track records: before buying, read the merchant's signed record (pinned to its witnessed log)
    * and keep it with the order; with `require`, a merchant without a valid record is refused.
@@ -183,13 +185,25 @@ export class SignetBuyer {
    * chained to the owner's mandate (or to this agent's own last link), never wider than what this agent
    * holds (merchants refuse a link that widens). The sub-agent supplies its badge, holder key and spendFrom.
    */
-  async delegate(sub: Omit<Delegation, "v" | "parent" | "delegator">): Promise<{ chain: SignedDelegation[]; issues: string[] }> {
+  async delegate(sub: Omit<Delegation, "v" | "parent" | "delegator">): Promise<{ chain: SignedDelegation[]; issues: string[]; anchorTx?: string }> {
     const own = this.cfg.delegation?.chain ?? [];
     const parent = own.length ? delegationHash(own.at(-1)!.delegation) : mandateHash(this.cfg.mandate.mandate);
     const d: Delegation = { v: 1, parent, delegator: this.cfg.badge, ...sub };
     const issues = wideningIssues(this.mandate, d);
     if (issues.length) return { chain: own, issues };
-    return { chain: [...own, await signDelegation(d, this.cfg.prover)], issues: [] };
+    // Reservation: the slice must still fit what we have left today, and it is set aside on chain by our own
+    // account (merchants find it in our nonce-complete spend proof and refuse links that are not anchored).
+    if (this.spentToday() + this.reservedToday() + BigInt(d.dailyLimit) > BigInt(this.mandate.dailyLimit)) return { chain: own, issues: ["delegation_exceeds_budget_left"] };
+    if (!this.cfg.anchor) return { chain: own, issues: ["delegation_not_anchored"] };
+    const signed = await signDelegation(d, this.cfg.prover);
+    let anchorTx: string;
+    try {
+      anchorTx = (await this.cfg.anchor.register(delegationAnchorBytes(d))).txHash;
+    } catch (e) {
+      return { chain: own, issues: [`delegation_not_anchored:${String((e as Error).message).slice(0, 60)}`] };
+    }
+    this.cfg.ledger.append({ type: "delegation", actor: this.cfg.badge, data: { txHash: anchorTx, delegation: delegationHash(d), delegate: d.delegate, daily: d.dailyLimit, until: d.validUntil } });
+    return { chain: [...own, signed], issues: [], anchorTx };
   }
 
   /** This agent's own spend proof, for sub-agents it delegates to (they send it with their payments). */
@@ -197,8 +211,21 @@ export class SignetBuyer {
     return this.mandate.spendFrom ? this.spendProof(this.mandate.spendFrom) : undefined;
   }
 
+  /** Settled spending today, plus the daily slices this agent has reserved for its sub-agents (core/delegation.ts). */
   spentToday(): bigint {
-    return this.cfg.ledger.spentToday(this.cfg.badge, this.mandate.asset);
+    return this.cfg.ledger.spentToday(this.cfg.badge, this.mandate.asset) + this.reservedForSubAgents();
+  }
+
+  /** Daily slices of this agent's own delegation anchors still active today (as merchants count them). */
+  reservedForSubAgents(now = new Date()): bigint {
+    const today = utcDay(now);
+    let t = 0n;
+    for (const e of this.cfg.ledger.all) {
+      if (e.type !== "delegation" || e.actor !== this.cfg.badge) continue;
+      const until = typeof e.data.until === "string" ? utcDay(new Date(e.data.until)) : "";
+      if (utcDay(new Date(e.ts)) <= today && today <= until && typeof e.data.daily === "string") t += BigInt(e.data.daily);
+    }
+    return t;
   }
 
   /** Our outgoing payments of the last 24 hours (settled, plus holds counted as now): split-purchase detection. */
@@ -269,6 +296,7 @@ export class SignetBuyer {
         (e.type === "payment_settled" && e.actor === this.cfg.badge && e.data.direction !== "in") ||
         (e.type === "clearing" && e.data.event === "captured" && e.actor === this.cfg.badge) ||
         (e.type === "anchor" && e.actor === this.cfg.badge) ||
+        (e.type === "delegation" && e.actor === this.cfg.badge) ||
         (e.type === "consent_result" && e.actor === this.cfg.badge);
       if (!ours || typeof h !== "string" || seen.has(h)) continue;
       seen.add(h);
@@ -596,16 +624,16 @@ export class SignetBuyer {
       categories: offer.order.categories,
       description: offer.order.lines.map((l) => `${l.qty}x ${l.name}`).join(", "),
     };
-    // A sub-agent counts its ancestors' spending from their proofs (as merchants will), so the owner is
-    // asked up front when the shared budget, not just this agent's slice, is reached.
+    // A sub-agent checks its ancestors' spend proofs up front (merchants will), so a broken chain is caught here.
     const ancestors = chain ? await this.ancestorTotals(chain) : undefined;
     if (ancestors && "issues" in ancestors) {
       ledger.append({ type: "mandate_check", actor: badge, orderId, data: { decision: "deny", reasons: ancestors.issues, mandate: this.mandateHash } });
       return { status: "denied", stage: "mandate", reasons: ancestors.issues };
     }
+    // Reservation: ancestors' budgets are covered by the reserved slices on our path; we check our own.
     const judge = (spent: bigint, hour: number, recent: { amount: bigint; time: number }[]) =>
       chain && ancestors && !("issues" in ancestors)
-        ? evaluateChain(chain.levels, intent, [...ancestors.totals, { spentToday: spent, paymentsLastHour: hour, recent }])
+        ? evaluateChain(chain.levels, intent, { spentToday: spent, paymentsLastHour: hour, recent })
         : evaluateMandate(this.mandate, intent, spent, new Date(), { paymentsLastHour: hour, recent });
     const evaluation = await this.reserveLock.run(() => {
       const ev = judge(this.spentToday() + this.reservedToday(), this.paymentsLastHour(), this.recentPayments());

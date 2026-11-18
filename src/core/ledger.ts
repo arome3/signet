@@ -30,7 +30,9 @@ export type EntryType =
   /** A tool call by the agent's model (shopping assistant), including requests Signet refused outright. */
   | "agent_action"
   /** Clearing after payment: delivery, complaint, refund, ruling. */
-  | "clearing";
+  | "clearing"
+  /** A delegation to a sub-agent, anchored on chain by this agent's own account (its slice is reserved). */
+  | "delegation";
 
 export interface LedgerEntry {
   seq: number;

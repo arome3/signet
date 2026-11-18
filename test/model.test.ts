@@ -9,9 +9,8 @@ import { canonicalJson } from "../src/core/canonical.js";
 import { SignetBuyer } from "../src/buyer/agent.js";
 import { AutoConsent } from "../src/core/consent.js";
 import { generateHolderKey } from "../src/core/credential.js";
-import { signDelegation, type Delegation } from "../src/core/delegation.js";
+import type { Delegation } from "../src/core/delegation.js";
 import { AuditLedger } from "../src/core/ledger.js";
-import { mandateHash } from "../src/core/mandate.js";
 import { orderMemo } from "../src/core/memo.js";
 import type { Order } from "../src/core/protocol.js";
 
@@ -61,13 +60,16 @@ async function world(dir: string, o: { honest?: boolean } = {}) {
   s.world.mint(acct.address, "USDR", USDR(150));
   const key = generateHolderKey();
   const root = s.signedMandate.mandate;
-  const d: Delegation = {
-    v: 1, parent: mandateHash(root), delegator: s.kitBadge, delegate: badge, holderKey: key.publicKey,
+  const sub: Omit<Delegation, "v" | "parent" | "delegator"> = {
+    delegate: badge, holderKey: key.publicKey,
     perPaymentLimit: LIMIT.scoutPerPayment.toString(), dailyLimit: LIMIT.scoutDaily.toString(), hardLimit: USDR(20).toString(),
     allowedCategories: ["groceries"], blockedCategories: root.blockedCategories, consentCategories: root.consentCategories, merchants: [], maxDepth: 0,
     spendFrom: { nonce: s.world.nextNonce(acct.address).toString(), height: s.world.height.toString() }, validUntil: root.validUntil,
   };
-  const signed = await signDelegation(d, s.world.prover(s.kitAccount.address));
+  // Kit delegates properly: signed, and the 15 a day reserved on chain by Kit's own account.
+  const hired = await s.kit.delegate(sub);
+  if (hired.issues.length) throw new Error(hired.issues.join());
+  const signed = hired.chain.at(-1)!;
   const reader = s.world.spendReader();
   const scout = new SignetBuyer({
     badge, mandate: s.signedMandate, prover: s.world.prover(acct.address), attributes: s.world.attributeProver(acct.address),
@@ -96,13 +98,13 @@ async function world(dir: string, o: { honest?: boolean } = {}) {
 }
 
 describe("model-based check of the real code: safety holds for any interleaving, with compromised agents", () => {
-  it("P1-P5 against chain truth, over random command sequences", async () => {
+  it.each([["compromised", false], ["honest", true]] as const)("P1-P5 against chain truth, over random command sequences (%s agents)", async (_label, honest) => {
     // Not vacuous: across the runs, both agents really paid and the merchant really refused over limits.
     const seen = { kitPaid: 0, scoutPaid: 0, refusals: new Map<string, number>() };
     await fc.assert(
       fc.asyncProperty(fc.array(cmdArb, { minLength: 1, maxLength: 10 }), async (cmds) => {
         const dir = mkdtempSync(join(tmpdir(), "signet-model-"));
-        const w = await world(dir);
+        const w = await world(dir, { honest });
         const { s } = w;
         let stopped = false;
         try {
@@ -182,11 +184,10 @@ function check(w: Awaited<ReturnType<typeof world>>, cmds: Cmd[]) {
 }
 
 describe("directed: the root pays after its sub-agent spent", () => {
-  // KNOWN GAP F1 (found by this model, 18 Nov 2026): when the ROOT agent pays, merchants count only its own
-  // account, not its sub-agents', so honest Kit + Scout reach 51.20 against a 50.00 daily limit. Fixing it
-  // changes the delegation wire protocol (delegations must be discoverable on chain); pending the owner's
-  // decision. it.fails keeps the counterexample in the suite: it flips to a failure once the gap is closed.
-  it.fails("one budget holds when Kit pays after Scout", async () => {
+  // F1 (found by this model, 18 Nov 2026; fixed by reservation): honest Kit + Scout used to reach 51.20
+  // against a 50.00 daily limit, because a root payment did not count its sub-agents. Now Scout's slice is
+  // reserved out of Kit's budget on chain, so Kit's second 19.20 needs the owner (who says no).
+  it("one budget holds when Kit pays after Scout", async () => {
     const dir = mkdtempSync(join(tmpdir(), "signet-model-"));
     const w = await world(dir, { honest: true });
     try {

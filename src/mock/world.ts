@@ -223,6 +223,7 @@ export class MockWorld {
           ...i,
           transfers: t ? [{ from: t.from, to: t.to, asset: t.asset, amount: t.amount, ...(t.viaLock ? { viaLock: t.viaLock } : {}) }] : [],
           ...(f && f.owner === i.sender ? { lockFunded: [{ asset: f.token, amount: f.amount }] } : {}),
+          ...((r) => (r ? { registered: r.data } : {}))(this.dataRegistrations.find((d) => d.txHash === txHash && d.sender === i.sender)),
         };
       },
     };
