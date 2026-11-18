@@ -81,6 +81,9 @@ export async function mockApp(port = 4040): Promise<SignetApp> {
  */
 export async function liveApp(port = 4040): Promise<SignetApp> {
   process.env.SIGNET_CLEARING ??= "1";
+  // The app IS the owner's page: approvals are cards answered in the owner's wallet there, never a
+  // terminal prompt (which a server, or a background run, cannot answer).
+  process.env.OWNER_APPROVAL = "wallet";
   const { liveBuyer, liveMerchant } = await import("../live.js");
   const { explorerTx, loadWalletExport } = await import("../concordium/config.js");
   const { ConcordiumStopSwitch } = await import("../concordium/stop.js");

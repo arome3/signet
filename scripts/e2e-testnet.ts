@@ -56,8 +56,8 @@ async function until(ok: (s: State) => boolean, minutes = 10): Promise<State> {
 }
 
 const results: { step: string; ok: boolean; got: string; expected: string }[] = [];
-async function task(id: string, expected: RegExp, label: string) {
-  if (only && !only.has(id)) return;
+async function task(id: string, expected: RegExp, label: string, force = false) {
+  if (!force && only && !only.has(id)) return;
   say(`\n${bold(label)}`);
   // The page marks itself busy before answering, and writes the outcome before it is no longer busy.
   const r = await post(`/api/tasks/${id}`);
@@ -90,7 +90,8 @@ try {
     await until((x) => x.credentialState === "revoked");
     say("   ✓ the mandate credential is revoked on chain");
     results.push({ step: "stop", ok: true, got: "revoked", expected: "revoked" });
-    await task("groceries", /^Refused: you pressed Stop/, "7. Groceries while stopped: refused");
+    // Part of the Stop step, so it runs whenever Stop does (even with --only stop).
+    await task("groceries", /^Refused: you pressed Stop/, "7. Groceries while stopped: refused", true);
     if (offline) await post("/api/resume");
     else say(`   ${bold("→ your turn:")} press "Resume" and sign in your wallet.`);
     await until((x) => x.credentialState === "active");

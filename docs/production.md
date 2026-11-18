@@ -156,3 +156,15 @@ Nothing in the protocol depends on testnet.
 - The ledger anchor (RegisterData) that all three receipts prove inclusion in:
   - https://ccdexplorer.io/testnet/transaction/eb4954e6d39bed886c0082f3a4dad368d0a12d39dab2f01220ffa0155e5793c9
 - Agent Registry: testnet contract `<12802,0>`, agent badge token 1060, merchant badge token 1182.
+
+**EUDemo round, 18 Nov 2026** (EU stablecoin PLT with an allow list; the owner approved in the Concordium Browser Wallet;
+FreshMart receives through its badge's agentWallet, an allow-listed account, while Arnen stays the verified-business owner):
+  - Merchant pay wallet set on the badge (setAgentWallet): https://ccdexplorer.io/testnet/transaction/001a60f5c68f0738c53cc3740b21c671d2b1641e3fa22f9b8297f1bbc58dc76e
+  - EUDemo mandate published on the agent's badge: https://ccdexplorer.io/testnet/transaction/23fcfd115b9556c40532d1d3db64687752b7b998f69c05b56af7de183dca18da
+  - Stop-switch credential pointed at the new mandate: https://ccdexplorer.io/testnet/transaction/1cd31e3cc4361096861b8b35363447f1b949658ca272aaeaa72cbd4a9b1ae093
+  - 4.30 EUDemo inside the limits: https://ccdexplorer.io/testnet/transaction/56b1ab903ccf98fbc86c7560341432ed5acba45a8d79b71e926e54d6861080b4
+  - 22.40 EUDemo over the per-payment limit, approved in the wallet: https://ccdexplorer.io/testnet/transaction/51d3a2c9b353beebbcaad7d6795f4dc519ac45d3adfe44d0580f2cba72dc2ee6
+  - 6.40 EUDemo, delivery short: https://ccdexplorer.io/testnet/transaction/3fb4427b365a36e3a71a0c05c05b24ad70d5c2b5943f2466e0b0382f319611f9
+    refund of 3.20 EUDemo after the owner approved the request: https://ccdexplorer.io/testnet/transaction/6e56ecba31a793bd1cdb467b06723889df5aa5a58922c55125e75959d9431b17
+  - 12.00 EUDemo for wine after an 18+ proof: https://ccdexplorer.io/testnet/transaction/7c83df7768c9daa1b96edbde17959e0861dc44e62fed5028b975866f873b8888
+  - Stop and Resume signed in the wallet; cigarettes and groceries-while-stopped refused; 11 receipts verified against the chain
