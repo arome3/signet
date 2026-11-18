@@ -147,7 +147,16 @@ export interface Ap2Verification {
  */
 export function verifyAp2Payment(
   chain: string,
-  ctx: { issuerKeyHex: string; aud: string; nonce?: string; spentMinor: number; checkoutHash?: string; now?: Date },
+  ctx: {
+    issuerKeyHex: string;
+    aud: string;
+    nonce?: string;
+    spentMinor: number;
+    checkoutHash?: string;
+    /** The transaction being paid (Signet: the order hash); the closed mandate must name exactly it. */
+    transactionId?: string;
+    now?: Date;
+  },
 ): Ap2Verification {
   const errors: string[] = [];
   try {
@@ -179,6 +188,10 @@ export function verifyAp2Payment(
     if (cm?.vct !== VCT.payment) return { ok: false, errors: [...errors, "invalid_mandate:vct"] };
     const amount = cm.payment_amount as { amount: number; currency: string };
     const payee = cm.payee as Ap2Payee;
+    // An authenticated, non-empty payee id only (arXiv 2609.00060, AP2-17: empty ids fell back to display fields).
+    if (typeof payee?.id !== "string" || payee.id.length === 0) errors.push("invalid_mandate:payee_id");
+    // Complete terms binding (P1): the closed mandate names the exact transaction being paid.
+    if (ctx.transactionId !== undefined && cm.transaction_id !== ctx.transactionId) errors.push("invalid_mandate:transaction_id");
     if (!Number.isInteger(amount?.amount) || amount.amount < 0 || typeof amount.currency !== "string") errors.push("invalid_mandate:amount");
 
     for (const c of (Array.isArray(om.constraints) ? om.constraints : []) as Record<string, any>[]) {
@@ -188,7 +201,7 @@ export function verifyAp2Payment(
           break;
         case "payment.allowed_payees": {
           const allowed = revealArray(c.allowed, byDigest) as Ap2Payee[];
-          if (!allowed.some((p) => p?.id === payee?.id)) errors.push("unresolved_constraint:payment.allowed_payees");
+          if (!allowed.some((p) => typeof p?.id === "string" && p.id.length > 0 && p.id === payee?.id)) errors.push("unresolved_constraint:payment.allowed_payees");
           break;
         }
         case "payment.budget":

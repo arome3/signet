@@ -89,6 +89,19 @@ describe("AP2 closed payment mandate and verifier", () => {
     expect(verify(close(open), { issuerKeyHex: generateHolderKey().publicKey }).errors.join()).toMatch(/bad signature/);
   });
 
+  it("binds the exact transaction, and never matches payees on empty ids (arXiv 2609.00060: P1, AP2-17)", () => {
+    const open = exported().payment;
+    const tx = sha256b64u("offer-1");
+    expect(verify(close(open), { transactionId: tx }).ok).toBe(true);
+    expect(verify(close(open), { transactionId: sha256b64u("offer-2") }).errors).toEqual(["invalid_mandate:transaction_id"]);
+    // An issuer that listed a payee without an id: a closed mandate for it is refused, not matched on "".
+    const blank = { id: "", name: "FreshMart", website: "https://freshmart.arnen.ai" };
+    const e = exportAp2(mandate, { network: "testnet", issuerSeed: issuer.privateKey, payees: [blank], now });
+    const errors = verify(close(e.payment, { payee: blank })).errors;
+    expect(errors).toContain("invalid_mandate:payee_id");
+    expect(errors).toContain("unresolved_constraint:payment.allowed_payees");
+  });
+
   it("refuses tampering: sd_hash breaks if the presented open mandate changes", () => {
     const chain = close(exported().payment);
     const other = close(exported().payment);

@@ -691,7 +691,7 @@ export function createMerchantApp(cfg: SellerConfig) {
             else if (!key) issues.push("ap2_unverifiable");
             else {
               const { currency, minorDigits } = ap2Currency(p.requirements.asset);
-              const v = verifyAp2Payment(ap2Header, { issuerKeyHex: key, aud: cfg.badge, nonce: p.challenge.nonce, spentMinor: toMinor(spend.spent, 6, minorDigits) });
+              const v = verifyAp2Payment(ap2Header, { issuerKeyHex: key, aud: cfg.badge, nonce: p.challenge.nonce, transactionId: p.orderHash, spentMinor: toMinor(spend.spent, 6, minorDigits) });
               if (!v.ok) issues.push(...v.errors.map((e) => `ap2:${e}`));
               else {
                 if (v.payee?.id !== cfg.badge) issues.push("ap2:payee_mismatch");
