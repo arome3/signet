@@ -10,6 +10,7 @@ import {
   USDC_BASE_SEPOLIA,
   type Eip712Domain,
   type EvmSpendReader,
+  type EvmWalletReader,
   type TransferAuthorization,
 } from "../core/evm.js";
 import type { PaymentRail } from "../core/types.js";
@@ -36,9 +37,31 @@ export class MockBase {
     this.balances.set(this.key(a), this.balance(a) + v);
   }
 
+  /** Smart wallets (a 1-of-n Safe): owners by wallet address. */
+  private readonly wallets = new Map<string, string[]>();
+  createWallet(owners: string[]): string {
+    const w = "0x" + randomHex(20);
+    this.wallets.set(this.key(w), owners);
+    return w;
+  }
+  walletReader(): EvmWalletReader {
+    return { owners: async (w) => this.wallets.get(this.key(w)) };
+  }
+  /** EOA signature, or ERC-1271 as a 1-of-n Safe answers it: signed by one of the wallet's owners. */
+  private signedBy(a: TransferAuthorization, signature: string): boolean {
+    let signer: string | undefined;
+    try {
+      signer = authorizationSigner(a, this.domain, signature);
+    } catch {
+      return false;
+    }
+    if (sameAddress(signer, a.from)) return true;
+    return !!this.wallets.get(this.key(a.from))?.some((o) => sameAddress(o, signer!));
+  }
+
   /** transferWithAuthorization, as the USDC contract runs it. Throws like a reverted transaction. */
   transferWithAuthorization(a: TransferAuthorization, signature: string): string {
-    if (!sameAddress(authorizationSigner(a, this.domain, signature), a.from)) throw new Error("invalid_signature");
+    if (!this.signedBy(a, signature)) throw new Error("invalid_signature");
     const now = Math.floor(Date.now() / 1000);
     if (now <= Number(a.validAfter)) throw new Error("authorization_not_yet_valid");
     if (now >= Number(a.validBefore)) throw new Error("authorization_expired");
@@ -80,9 +103,10 @@ export class MockBase {
         return createEvmPayment(base.domain, req, { privateKeyHex: signerKeyHex, address: signerAddress }, () => randomHex(32));
       },
       async verify(p, req): Promise<VerifyResponse> {
-        const c = checkEvmPayment(base.domain, p, req);
-        if (!c.ok) return { isValid: false, invalidReason: c.reason, payer: c.payer };
         const a = p.payload.authorization as TransferAuthorization;
+        let c = checkEvmPayment(base.domain, p, req);
+        if (!c.ok && c.reason === "bad_authorization_signature" && a && base.signedBy(a, String(p.payload.signature))) c = checkEvmPayment(base.domain, p, req, { contractSignatureVerified: true });
+        if (!c.ok) return { isValid: false, invalidReason: c.reason, payer: c.payer };
         if (base.balance(a.from) < BigInt(a.value)) return { isValid: false, invalidReason: "insufficient_funds", payer: a.from };
         return { isValid: true, payer: c.payer };
       },

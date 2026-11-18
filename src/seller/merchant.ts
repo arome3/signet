@@ -16,7 +16,7 @@ import { checkDelegationChain, delegationHash, evaluateChain, reservations } fro
 import { computeTrackRecord, signTrackRecord } from "../core/trackrecord.js";
 import { bondSpec, type LockBook } from "../core/bond.js";
 import { HOLD_SCHEME } from "../core/hold.js";
-import { evmSpend, sameAddress, type EvmSpendReader } from "../core/evm.js";
+import { evmSpend, sameAddress, type EvmSpendReader, type EvmWalletReader } from "../core/evm.js";
 import { MAX_ROUNDS, merchantAnswer, type SignedCounter } from "../core/negotiation.js";
 import type { OrderPromise } from "../core/clearing.js";
 
@@ -149,6 +149,8 @@ export interface SellerConfig {
   negotiation?: { floorBps: number; maxRounds?: number };
   /** Base (EVM rail): the chain's Transfer logs, to count an external agent's spending there (core/evm.ts). */
   evmSpend?: EvmSpendReader;
+  /** Smart-wallet payers (mandate.external.wallet): reads the wallet's owners from chain (Safe getOwners). */
+  evmWallets?: EvmWalletReader;
   /** Chain reads for spend proofs (mandates with `spendFrom`): spending computed from chain, not trusted. */
   spend?: SpendChainReader;
   ledger: AuditLedger;
@@ -764,10 +766,19 @@ export function createMerchantApp(cfg: SellerConfig) {
         if (evm) {
           // Paid on an EVM chain (Base): only external agents, from their own key; spending read from the
           // chain's public Transfer logs for that address (complete: logs cannot be hidden). Fail closed.
+          // A smart wallet pays only if the agent's bound key is one of its owners, read live from chain.
           const key = m.mandate.external;
-          evmPayer = key ? externalAddress(keyOf(key)) : undefined;
+          evmPayer = key ? (key.wallet ?? externalAddress(keyOf(key))) : undefined;
+          const walletIssue = key?.wallet
+            ? await (async () => {
+                const owners = cfg.evmWallets ? await cfg.evmWallets.owners(key.wallet!).catch(() => undefined) : undefined;
+                if (!owners) return "evm_wallet_unverifiable";
+                return owners.some((o) => sameAddress(o, externalAddress(keyOf(key)))) ? undefined : "evm_wallet_not_agent_key";
+              })()
+            : undefined;
           const base = evmPayer && cfg.evmSpend ? await evmSpend(cfg.evmSpend, evmPayer, m.mandate.asset) : undefined;
           if (!key) spend = { ...spend, issues: [...spend.issues, "evm_payment_needs_external_agent"] };
+          else if (walletIssue) spend = { ...spend, issues: [...spend.issues, walletIssue] };
           else if (!base) spend = { ...spend, issues: [...spend.issues, "evm_spend_unverifiable"] };
           else spend = { issues: statement.issues, spent: statement.spent !== undefined && statement.spent > base.spentToday ? statement.spent : base.spentToday, paymentsLastHour: base.paymentsLastHour, recent: base.recent };
         } else if (m.mandate.spendFrom) {

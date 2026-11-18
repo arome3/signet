@@ -25,6 +25,7 @@ import {
   USDC_BASE_SEPOLIA,
   type Eip712Domain,
   type EvmSpendReader,
+  type EvmWalletReader,
   type TransferAuthorization,
 } from "../core/evm.js";
 import type { PaymentRail } from "../core/types.js";
@@ -232,5 +233,21 @@ export async function isValidContractSignature(rpc: BaseRpc, account: string, di
     return typeof r === "string" && r.toLowerCase().startsWith("0x1626ba7e");
   } catch {
     return false;
+  }
+}
+
+/** Safe owners from chain (getOwners(), selector 0xa0e67e2b); undefined on any failure (callers fail closed). */
+export class SafeOwnersReader implements EvmWalletReader {
+  constructor(private readonly rpc: BaseRpc) {}
+  async owners(wallet: string): Promise<string[] | undefined> {
+    try {
+      const r = Buffer.from((await this.rpc.call<string>("eth_call", [{ to: wallet, data: "0xa0e67e2b" }, "latest"])).replace(/^0x/, ""), "hex");
+      const off = Number(BigInt("0x" + r.subarray(0, 32).toString("hex")));
+      const n = Number(BigInt("0x" + r.subarray(off, off + 32).toString("hex")));
+      if (n < 1 || n > 50 || off + 32 + n * 32 > r.length) return undefined;
+      return Array.from({ length: n }, (_, i) => "0x" + r.subarray(off + 32 + i * 32 + 12, off + 64 + i * 32).toString("hex"));
+    } catch {
+      return undefined;
+    }
   }
 }

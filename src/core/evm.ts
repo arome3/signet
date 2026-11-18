@@ -129,6 +129,11 @@ export interface EvmSpendReader {
   transfersFrom(address: string, token: string, sinceMs: number): Promise<{ amount: bigint; time: number }[] | undefined>;
 }
 
+/** Smart wallets (Safe): the wallet's owners, read from chain; undefined when the chain cannot be read. */
+export interface EvmWalletReader {
+  owners(wallet: string): Promise<string[] | undefined>;
+}
+
 export async function evmSpend(reader: EvmSpendReader, address: string, token: string, now = new Date()): Promise<{ spentToday: bigint; paymentsLastHour: number; recent: { amount: bigint; time: number }[] } | undefined> {
   const dayStart = Date.parse(now.toISOString().slice(0, 10) + "T00:00:00Z");
   const since = Math.min(dayStart, now.getTime() - 86_400_000);

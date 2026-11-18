@@ -8,7 +8,7 @@ import { credentialMetadataHash, generateHolderKey, type HolderKey } from "../sr
 import { LogPublisher, Witness } from "../src/core/witness.js";
 import { controllerTxt } from "../src/core/offerreceipt.js";
 import type { ConsentProvider, ConsentRequest, PaymentRail, PresentationWallet } from "../src/core/types.js";
-import type { EvmSpendReader } from "../src/core/evm.js";
+import type { EvmSpendReader, EvmWalletReader } from "../src/core/evm.js";
 import { USDC_BASE_SEPOLIA } from "../src/core/evm.js";
 import { MockBase } from "../src/mock/base.js";
 import type { Order } from "../src/core/protocol.js";
@@ -71,7 +71,7 @@ export const baseCafe = (chain: MockBase, payTo = "0x" + "ca".repeat(20)) => ({
   name: "BaseCafe",
   domain: "basecafe.example",
   catalog: [{ sku: "coffee", name: "Flat white", unitPrice: USDR(3.5), category: "groceries" }],
-  evm: { rail: chain.rail(), asset: USDC_BASE_SEPOLIA.address, payTo, network: chain.network, spend: chain.spendReader() },
+  evm: { rail: chain.rail(), asset: USDC_BASE_SEPOLIA.address, payTo, network: chain.network, spend: chain.spendReader(), wallets: chain.walletReader() },
 });
 
 /** A grocer that takes payment on delivery: Kit's money is held in a lock and captured for what arrives. */
@@ -134,7 +134,7 @@ export async function buildMockScenario(
      * keeps one out of the directory; `listedCatalog` is what its signed listing shows when the server
      * charges something else.
      */
-    extraShops?: { key: string; name: string; domain: string; catalog: CatalogItem[]; listedCatalog?: CatalogItem[]; listed?: boolean; digital?: (order: Order, call?: number) => unknown; /** Pay on delivery (core/hold.ts); `short()` lists skus it hands over one short right now. */ payOnDelivery?: { short?: () => string[] }; /** Takes counter-offers down to floorBps of list (core/negotiation.ts). */ negotiation?: { floorBps: number }; /** Paid on another chain (e.g. Base): its rail, asset, payee address there, and the chain's spend reader. */ evm?: { rail: PaymentRail; asset: string; payTo: string; network: string; spend: EvmSpendReader }; /** Mount the shop's own routes (e.g. behind paywall(sku)) before it starts. */ routes?: (app: ReturnType<typeof createMerchantApp>) => void }[];
+    extraShops?: { key: string; name: string; domain: string; catalog: CatalogItem[]; listedCatalog?: CatalogItem[]; listed?: boolean; digital?: (order: Order, call?: number) => unknown; /** Pay on delivery (core/hold.ts); `short()` lists skus it hands over one short right now. */ payOnDelivery?: { short?: () => string[] }; /** Takes counter-offers down to floorBps of list (core/negotiation.ts). */ negotiation?: { floorBps: number }; /** Paid on another chain (e.g. Base): its rail, asset, payee address there, and the chain's spend reader. */ evm?: { rail: PaymentRail; asset: string; payTo: string; network: string; spend: EvmSpendReader; wallets?: EvmWalletReader }; /** Mount the shop's own routes (e.g. behind paywall(sku)) before it starts. */ routes?: (app: ReturnType<typeof createMerchantApp>) => void }[];
     /** Kit's HTTP client (tests and the attack scene wrap it to capture requests). */
     kitFetch?: typeof fetch;
     /**
@@ -176,7 +176,7 @@ export async function buildMockScenario(
      * External (EVM-key) agent. With `onBase`, its mandate is in USDC on Base and it pays there with its own
      * key; a Base merchant (BaseCafe) joins the directory with its Base address in its signed listing.
      */
-    externalAgent?: { badge?: boolean; merchantAccepts?: boolean; onBase?: MockBase };
+    externalAgent?: { badge?: boolean; merchantAccepts?: boolean; onBase?: MockBase; /** On Base, pay from a 1-of-1 smart wallet (Safe) owned by the agent's key, as XDC AI wallets are. */ smartWallet?: boolean };
   } = {},
 ) {
   const world = new MockWorld();
@@ -302,7 +302,7 @@ export async function buildMockScenario(
       catalog: e.catalog,
       prover: world.prover(acct.address),
       rail: e.evm?.rail ?? world.rail(),
-      ...(e.evm ? { evmSpend: e.evm.spend, external: { reader: world.externalKeyReader() } } : {}),
+      ...(e.evm ? { evmSpend: e.evm.spend, ...(e.evm.wallets ? { evmWallets: e.evm.wallets } : {}), external: { reader: world.externalKeyReader() } } : {}),
       registry: world.registry(),
       verifier: world.verifier(),
       attributes: world.attributeVerifier(),
@@ -439,8 +439,9 @@ export async function buildMockScenario(
     const id = opts.externalAgent.badge ? world.registerAgent(ada.address, { agentWallet: baseAccount.address }) : externalAgentId(key);
     // On Base: the mandate is in USDC there (same limits), and the agent's own key holds the USDC.
     const onBase = opts.externalAgent.onBase;
-    if (onBase) onBase.mint(externalAddress(key), USDR(150));
-    const baseMandate = parseMandate({ ...adaMandate(id, ada.address), ...(onBase ? { asset: USDC_BASE_SEPOLIA.address } : {}), external: { registry: MOCK_CIS8, ...key } });
+    const wallet = onBase && opts.externalAgent.smartWallet ? onBase.createWallet([externalAddress(key)]) : undefined;
+    if (onBase) onBase.mint(wallet ?? externalAddress(key), USDR(150));
+    const baseMandate = parseMandate({ ...adaMandate(id, ada.address), ...(onBase ? { asset: USDC_BASE_SEPOLIA.address } : {}), external: { registry: MOCK_CIS8, ...key, ...(wallet ? { wallet } : {}) } });
     const hash = mandateHash(baseMandate);
     // Ada binds Base's key to her account: the EVM key signs CIS-8's canonical message, Ada's account sends it.
     world.registerExternalKey(ada.address, key, cis8Proof(privateKey, world.cis8Message(ada.address, key)), { [META_MANDATE]: hash, [META_PAYER]: baseAccount.address });
@@ -452,7 +453,7 @@ export async function buildMockScenario(
       mandate: signedBase,
       prover: world.prover(baseAccount.address),
       attributes: world.attributeProver(baseAccount.address),
-      rail: onBase ? onBase.rail(privateKey, externalAddress(key)) : world.rail(baseAccount.address),
+      rail: onBase ? onBase.rail(privateKey, wallet ?? externalAddress(key)) : world.rail(baseAccount.address),
       registry: world.registry(),
       verifier: world.verifier(),
       consent: new AutoConsent(typeof opts.approve === "boolean" ? opts.approve : true, world.prover(ada.address)),

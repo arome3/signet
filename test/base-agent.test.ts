@@ -98,3 +98,44 @@ describe("a Base receipt verifies like any other", () => {
     }
   });
 });
+
+describe("paying from a smart wallet (a Safe, as XDC AI agents do), governed from Concordium", () => {
+  let s: Scenario;
+  afterEach(() => s?.close());
+
+  it("pays from the wallet when the agent's CIS-8 key owns it; counts the wallet's spending", async () => {
+    const chain = new MockBase();
+    s = await buildMockScenario({ externalAgent: { onBase: chain, smartWallet: true }, extraShops: [baseCafe(chain)] });
+    const wallet = s.base!.signedMandate.mandate.external!.wallet!;
+    const o = await s.base!.buyer.purchase(s.extra.basecafe.url, [{ sku: "coffee", qty: 2 }]);
+    if (o.status !== "paid") throw new Error(o.reasons.join());
+    expect(o.receipt.payer.toLowerCase()).toBe(wallet.toLowerCase());
+    expect(chain.balance(externalAddress(s.base!.key))).toBe(0n);
+    expect(chain.balance(wallet)).toBe(USDR(150) - USDR(7));
+  });
+
+  it("refuses when the wallet's owners do not include the agent's key, or cannot be read", async () => {
+    const chain = new MockBase();
+    s = await buildMockScenario({ externalAgent: { onBase: chain, smartWallet: true }, extraShops: [{ ...baseCafe(chain), evm: { ...baseCafe(chain).evm, wallets: { owners: async () => ["0x" + "11".repeat(20)] } } }] });
+    const o = await s.base!.buyer.purchase(s.extra.basecafe.url, [{ sku: "coffee", qty: 1 }]);
+    expect(o.status).toBe("denied");
+    expect(o.status === "denied" && o.reasons.join()).toMatch(/evm_wallet_not_agent_key/);
+    s.close();
+    const chain2 = new MockBase();
+    s = await buildMockScenario({ externalAgent: { onBase: chain2, smartWallet: true }, extraShops: [{ ...baseCafe(chain2), evm: { ...baseCafe(chain2).evm, wallets: { owners: async () => undefined } } }] });
+    const o2 = await s.base!.buyer.purchase(s.extra.basecafe.url, [{ sku: "coffee", qty: 1 }]);
+    expect(o2.status === "denied" && o2.reasons.join()).toMatch(/evm_wallet_unverifiable/);
+    expect(chain2.logs).toHaveLength(0);
+  });
+});
+
+describe("Safe owners from chain (getOwners)", () => {
+  it("decodes the owner list and fails closed on garbage", async () => {
+    const { BaseRpc, SafeOwnersReader } = await import("../src/evm/live.js");
+    const a = "ab".repeat(20), b = "cd".repeat(20);
+    const ret = "0x" + (32).toString(16).padStart(64, "0") + (2).toString(16).padStart(64, "0") + a.padStart(64, "0") + b.padStart(64, "0");
+    const node = (result: string) => (async (_u: unknown, init?: RequestInit) => new Response(JSON.stringify({ jsonrpc: "2.0", id: JSON.parse(String(init?.body)).id, result }))) as typeof fetch;
+    expect(await new SafeOwnersReader(new BaseRpc("http://n", node(ret))).owners("0x" + "5a".repeat(20))).toEqual(["0x" + a, "0x" + b]);
+    expect(await new SafeOwnersReader(new BaseRpc("http://n", node("0x"))).owners("0x" + "5a".repeat(20))).toBeUndefined();
+  });
+});

@@ -95,6 +95,11 @@ export const MandateSchema = z.object({
       namespace: z.string().regex(/^eip155:\d{1,20}$/),
       keyType: z.enum(["secp256k1-compressed", "secp256k1-uncompressed"]),
       publicKey: z.string().regex(/^([0-9a-f]{66}|[0-9a-f]{130})$/),
+      /**
+       * EVM payments from a smart wallet (a Safe, as XDC AI uses) instead of the key's own address: merchants
+       * read the wallet's owners from chain and require the bound key among them, and count the wallet's spending.
+       */
+      wallet: z.string().regex(/^0x[0-9a-fA-F]{40}$/).optional(),
     })
     .optional(),
   /**
