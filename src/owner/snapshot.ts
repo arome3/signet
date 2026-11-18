@@ -22,6 +22,8 @@ export interface OwnerOrder {
   categories: string[];
   /** Why the owner was asked, and how they answered. */
   approval?: { reasons: string[]; approved?: boolean; method?: string; approvers?: number };
+  /** Negotiated (core/negotiation.ts): the merchant's first price, before the agreed one (total). */
+  negotiatedFrom?: string;
   /** Sold per use (x402 upto on a lock): the order quantity was a cap. */
   metered?: boolean;
   /** Bought by a sub-agent this many delegation links below the owner's agent. */
@@ -67,6 +69,8 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
 
   for (const e of entries) {
     const d = e.data;
+    // Negotiation rounds belong to quotes that were replaced; the order that came of them says what was saved.
+    if (e.type === "negotiation") continue;
     if (!e.orderId) {
       if (e.type === "mandate_check" && d.decision === "deny") standalone.push({ at: e.ts, reasons: strs(d.reasons) });
       continue;
@@ -82,6 +86,7 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
         if (typeof d.delegated === "number" && d.delegated > 0) o.delegated = d.delegated;
         if (d.bonded === true) o.bond ??= { issues: [] };
         if (d.metered === true) o.metered = true;
+        if (typeof d.negotiatedFrom === "string") o.negotiatedFrom = d.negotiatedFrom;
         break;
       case "counterparty_check": {
         const company = d.company as { ok?: boolean; legalName?: string; legalCountry?: string } | undefined;

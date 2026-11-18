@@ -11,6 +11,7 @@ import { checkTrackRecord } from "../core/trackrecord.js";
 import { ap2Currency, closePayment, toMinor } from "../core/ap2.js";
 import { checkBond, type LockBook } from "../core/bond.js";
 import { captureAmount, checkHold, HOLD_SCHEME } from "../core/hold.js";
+import { agentCounter, MAX_ROUNDS, signCounter } from "../core/negotiation.js";
 import type { AuditLedger } from "../core/ledger.js";
 import { H, type DigitalDelivery, type MandateHeader, type Order, type Receipt, type ReceiptProof, type SignetOffer } from "../core/protocol.js";
 import { receiptBody } from "../core/receipt.js";
@@ -95,6 +96,8 @@ export interface BuyerConfig {
    * saw from that merchant. A rewritten history is refused as log_split_view.
    */
   logs?: { witnessVkeys: string[]; requireWitness?: boolean };
+  /** Negotiate with merchants that take counter-offers: open at openingBps (e.g. 8500 = 85%) of their offer. */
+  negotiate?: { openingBps: number };
   /** Sends RegisterData from this agent's own account: delegation anchors (core/delegation.ts). */
   anchor?: AnchorSink;
   /**
@@ -570,12 +573,47 @@ export class SignetBuyer {
       body: JSON.stringify({ items }),
     });
     if (res.status !== 402) return { status: "denied", stage: "seller", reasons: [`unexpected_status_${res.status}:${await res.text()}`] };
-    const pr: PaymentRequired = decodePaymentRequiredHeader(res.headers.get(H.paymentRequired) ?? "");
-    const offer = pr.extensions?.signet as SignetOffer | undefined;
-    const req = pr.accepts[0];
+    let pr: PaymentRequired = decodePaymentRequiredHeader(res.headers.get(H.paymentRequired) ?? "");
+    let offer = pr.extensions?.signet as SignetOffer | undefined;
+    let req = pr.accepts[0];
     if (!offer || !req) return { status: "denied", stage: "seller", reasons: ["no_signet_offer"] };
+
+    // The nonce the current offer's merchant proof must answer (a negotiated offer answers the counter's).
+    let offerNonce = nonce;
+    let listedTotal: string | undefined;
+    // 1b. Negotiate (core/negotiation.ts), in code: signed counters, at most the merchant's rounds, never
+    // above the first offer. The offer that comes back is checked below exactly like any other.
+    const neg = this.cfg.negotiate;
+    if (neg && offer.negotiable && !this.cfg.delegation && !ext) {
+      const first = BigInt(offer.order.total);
+      let ask = first;
+      let last: bigint | undefined;
+      for (let round = 1; round <= Math.min(offer.negotiable.maxRounds, MAX_ROUNDS); round++) {
+        const total = agentCounter({ offer: first, openingBps: BigInt(neg.openingBps), round, lastCounter: last, ask });
+        const sc = await signCounter({ v: 1, orderId: offer.order.id, orderHash: offer.orderHash, session: offer.session, total: total.toString(), round }, this.cfg.prover, randomHex(16));
+        const r = await this.f(new URL(`/orders/${offer.order.id}/counter`, merchantUrl), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(sc) }).catch(() => undefined);
+        if (r?.status === 402) {
+          const next = decodePaymentRequiredHeader(r.headers.get(H.paymentRequired) ?? "");
+          const o = next.extensions?.signet as SignetOffer | undefined;
+          if (o && next.accepts[0] && BigInt(o.order.total) <= first) {
+            ledger.append({ type: "negotiation", actor: badge, orderId: o.order.id, data: { round, counter: total.toString(), agreed: o.order.total, from: offer.order.id, first: first.toString() } });
+            pr = next;
+            offerNonce = sc.nonce;
+            listedTotal = first.toString();
+            offer = o;
+            req = next.accepts[0];
+          }
+          break;
+        }
+        const body = (await r?.json().catch(() => undefined)) as { ask?: string } | undefined;
+        if (r?.status !== 409 || typeof body?.ask !== "string" || !/^\d+$/.test(body.ask)) break;
+        ledger.append({ type: "negotiation", actor: badge, orderId: offer.order.id, data: { round, counter: total.toString(), ask: body.ask } });
+        last = total;
+        ask = BigInt(body.ask);
+      }
+    }
     const orderId = offer.order.id;
-    ledger.append({ type: "request", actor: badge, orderId, data: { merchant: offer.merchant.badge, total: offer.order.total, asset: offer.order.asset, categories: offer.order.categories, ...(this.cfg.delegation ? { delegated: this.cfg.delegation.chain.length } : {}), ...(offer.order.promise?.bonded ? { bonded: true } : {}), ...(offer.order.promise?.metered ? { metered: true } : {}) }, privateRecord: offer.order });
+    ledger.append({ type: "request", actor: badge, orderId, data: { merchant: offer.merchant.badge, total: offer.order.total, asset: offer.order.asset, categories: offer.order.categories, ...(this.cfg.delegation ? { delegated: this.cfg.delegation.chain.length } : {}), ...(offer.order.promise?.bonded ? { bonded: true } : {}), ...(offer.order.promise?.metered ? { metered: true } : {}), ...(listedTotal ? { negotiatedFrom: listedTotal } : {}) }, privateRecord: offer.order });
 
     // 2. Verify the merchant: registry verdict + proof it controls the badge + offer integrity.
     const merchant = await this.cfg.registry.check(offer.merchant.badge);
@@ -603,7 +641,7 @@ export class SignetBuyer {
     merchantIssues.push(
       ...(await checkBadgeProof(
         offer.merchantProof,
-        { audience: badge, orderHash: offer.orderHash, nonce, session: offer.session },
+        { audience: badge, orderHash: offer.orderHash, nonce: offerNonce, session: offer.session },
         [merchant.owner, merchant.agentWallet],
         this.cfg.verifier,
       )),

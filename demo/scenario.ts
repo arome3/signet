@@ -101,6 +101,8 @@ export async function buildMockScenario(
     approvalTimeoutMs?: number;
     /** Persist FreshMart's order state here (enables restartShop to keep it). */
     shopStateFile?: string;
+    /** Negotiation: FreshMart takes counter-offers down to floorBps of list; Kit opens at openingBps. */
+    negotiation?: { floorBps: number; openingBps?: number };
     /**
      * The live design: Ada approves and proves her age in her own wallet (verifiable presentations
      * checked against the chain), FreshMart proves its legal name, and Kit requires that company proof.
@@ -220,6 +222,7 @@ export async function buildMockScenario(
       external: opts.externalAgent && opts.externalAgent.merchantAccepts !== false ? { reader: world.externalKeyReader() } : undefined,
       spend: world.spendReader(),
       offerKey,
+      ...(opts.negotiation ? { negotiation: { floorBps: opts.negotiation.floorBps } } : {}),
       log: shopLog && witness ? { publisher: shopLog, witness: (b) => witness.addCheckpoint(b), anchor: world.anchorSink(shop.address) } : undefined,
       clearing: opts.clearing
         ? {
@@ -361,6 +364,7 @@ export async function buildMockScenario(
     rail: world.rail(kitAccount.address),
     // Kit's own account anchors its delegations (their slices are reserved on chain).
     anchor: world.anchorSink(kitAccount.address),
+    ...(opts.negotiation?.openingBps ? { negotiate: { openingBps: opts.negotiation.openingBps } } : {}),
     registry: world.registry(),
     verifier: world.verifier(),
     // Simulated Ada: approves and signs with her key (or, with walletProofs, in her wallet), so FreshMart can check the approval itself.

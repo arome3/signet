@@ -26,6 +26,8 @@ export interface Pending {
   ageRequest?: unknown;
   /** The merchant's signature over this order for this buyer (its offer), kept for dispute files. */
   merchantProof?: BadgeProof;
+  /** Negotiation so far on this quote: the round reached, the merchant's current ask, the listed total. */
+  negotiation?: { round: number; ask: string; list: string };
   paid?: Receipt;
 }
 

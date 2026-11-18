@@ -16,6 +16,7 @@ import { checkDelegationChain, delegationHash, evaluateChain, reservations } fro
 import { computeTrackRecord, signTrackRecord } from "../core/trackrecord.js";
 import { bondSpec, type LockBook } from "../core/bond.js";
 import { HOLD_SCHEME } from "../core/hold.js";
+import { MAX_ROUNDS, merchantAnswer, type SignedCounter } from "../core/negotiation.js";
 import type { OrderPromise } from "../core/clearing.js";
 
 /** The earliest expiry a pay-on-delivery lock may have: delivery deadline plus the appeal window. */
@@ -134,6 +135,11 @@ export interface SellerConfig {
    * TXT `_controllers.<domain>` = controllerTxt(publicKey) so agents can check the key is the domain's.
    */
   offerKey?: { privateKey: string; publicKey: string };
+  /**
+   * Negotiation (core/negotiation.ts): signed counter-offers on a quote, up to maxRounds (default 3). Counters
+   * at or above floorBps of the listed total are accepted; agreed prices are a discount on a new signed offer.
+   */
+  negotiation?: { floorBps: number; maxRounds?: number };
   /** Chain reads for spend proofs (mandates with `spendFrom`): spending computed from chain, not trusted. */
   spend?: SpendChainReader;
   ledger: AuditLedger;
@@ -254,6 +260,70 @@ export function createMerchantApp(cfg: SellerConfig) {
     }
   };
 
+  /** Builds, records and sends a signed quote (402): first quotes and negotiated ones alike. */
+  async function sendQuote(res: Response, q: { buyerBadge: string; buyerNonce: string; lines: OrderLine[]; total: bigint; ageOver?: number; metered: boolean; discount?: bigint; negotiation?: { round: number; ask: string; list: string } }) {
+    const { buyerBadge, buyerNonce, lines, total, ageOver, metered, discount, negotiation } = q;
+    const order: Order = {
+      id: "ord_" + randomHex(6),
+      merchant: cfg.badge,
+      lines,
+      total: (total - (discount ?? 0n)).toString(),
+      ...(discount ? { discount: discount.toString() } : {}),
+      asset: cfg.asset,
+      categories: [...new Set(lines.map((l) => l.category))],
+      createdAt: new Date().toISOString(),
+      ...(cfg.clearing
+        ? {
+            promise: {
+              deliverBy: new Date(Date.now() + (cfg.clearing.deliverWithinSeconds ?? 3600) * 1000).toISOString(),
+              refundUntil: new Date(Date.now() + (cfg.clearing.refundWindowSeconds ?? 14 * 86400) * 1000).toISOString(),
+              appealSeconds: cfg.clearing.appealSeconds ?? 7 * 86400,
+              acceptance: "lines_and_quantities" as const,
+              ...(cfg.clearing.arbiter ? { arbiter: cfg.clearing.arbiter } : {}),
+              ...(cfg.clearing.holds && cfg.clearing.arbiter ? { payOnDelivery: true, ...(metered ? { metered: true } : {}) } : cfg.clearing.bond && cfg.clearing.arbiter ? { bonded: true } : {}),
+            },
+          }
+        : {}),
+    };
+    const orderHash = hashOf(order);
+    const session = "ses_" + randomHex(16);
+    const challenge = newChallenge(cfg.badge, orderHash, { session });
+    const merchantProof: BadgeProof = await proveBadge(cfg.badge, cfg.prover, newChallenge(buyerBadge, orderHash, { session, nonce: buyerNonce, ttlSeconds: 300 }));
+    const pod = order.promise?.payOnDelivery && order.promise.arbiter ? { arbiter: order.promise.arbiter, until: holdUntil(order.promise), orderHash } : undefined;
+    const requirements = await cfg.rail.requirements({ payTo: cfg.payTo, asset: cfg.asset, amount: total - (discount ?? 0n), memo: orderMemo(orderHash), ...(pod ? { hold: pod } : {}) });
+    const ageRequest = ageOver && cfg.proofs ? await cfg.proofs.requester.create(ageSpec(ageOver, orderHash, cfg.proofs.ageIssuers)) : undefined;
+    pending.set(order.id, { state: "quoted", order, orderHash, session, challenge, requirements, buyerBadge, ageOver, ageRequest, merchantProof, ...(negotiation ? { negotiation } : {}) });
+    store.save();
+  
+    const offer: SignetOffer = {
+      merchant: { badge: cfg.badge, name: cfg.name, domain: cfg.domain },
+      order,
+      orderHash,
+      session,
+      merchantProof,
+      challenge,
+      requires: { ageOver, ageRequest, agentAccount: policy.requireAgentAccount },
+      ...(cfg.negotiation && !metered ? { negotiable: { maxRounds: cfg.negotiation.maxRounds ?? MAX_ROUNDS } } : {}),
+    };
+    const pr: PaymentRequired = {
+      x402Version: 2,
+      resource: { url: `/orders/${order.id}/pay`, description: `${cfg.name} order ${order.id}`, mimeType: "application/json" },
+      accepts: [requirements],
+      extensions: {
+        signet: offer,
+        // x402 http-message-signatures extension: agents sign /pay with RFC 9421 (Web Bot Auth profile),
+        // keyed by their mandate credential's holder key, which merchants resolve from chain.
+        "http-message-signatures": { info: { registrationUrl: `https://${cfg.domain ?? "localhost"}/.well-known/signet`, signatureSchemes: ["ed25519"], tags: ["web-bot-auth"] } },
+        // x402 offer-and-receipt: the offer signed with a key the domain's _controllers TXT authorises.
+        ...(cfg.offerKey
+          ? { [OFFER_RECEIPT]: { info: { offers: [signOffer({ version: 1, resourceUrl: resourceUrlOf(order.id), scheme: requirements.scheme, network: requirements.network, asset: requirements.asset, payTo: requirements.payTo, amount: requirements.amount, validUntil: challenge.exp }, cfg.offerKey.privateKey, cfg.offerKey.publicKey)] } } }
+          : {}),
+      },
+    };
+    cfg.ledger.append({ type: "request", actor: cfg.badge, orderId: order.id, data: { buyer: buyerBadge, session, total: order.total, asset: order.asset, categories: order.categories, ageOver, ...(discount ? { discount: discount.toString(), negotiated: true } : {}) }, privateRecord: order });
+    res.status(402).setHeader(H.paymentRequired, encodePaymentRequiredHeader(pr)).json({ error: "payment_required", orderId: order.id });
+  }
+
   app.post("/orders", guarded(async (req: Request, res: Response) => {
     const buyerBadge = req.header(H.agent);
     const buyerNonce = req.header(H.nonce);
@@ -284,63 +354,44 @@ export function createMerchantApp(cfg: SellerConfig) {
     const metered = lines.some((l) => cfg.catalog.find((x) => x.sku === l.sku)?.metered);
     if (metered && (lines.length !== 1 || !cfg.clearing?.holds || !cfg.clearing.arbiter)) return reject(res, 400, ["metered_needs_own_order_and_holds"]);
 
-    const order: Order = {
-      id: "ord_" + randomHex(6),
-      merchant: cfg.badge,
-      lines,
-      total: total.toString(),
-      asset: cfg.asset,
-      categories: [...new Set(lines.map((l) => l.category))],
-      createdAt: new Date().toISOString(),
-      ...(cfg.clearing
-        ? {
-            promise: {
-              deliverBy: new Date(Date.now() + (cfg.clearing.deliverWithinSeconds ?? 3600) * 1000).toISOString(),
-              refundUntil: new Date(Date.now() + (cfg.clearing.refundWindowSeconds ?? 14 * 86400) * 1000).toISOString(),
-              appealSeconds: cfg.clearing.appealSeconds ?? 7 * 86400,
-              acceptance: "lines_and_quantities" as const,
-              ...(cfg.clearing.arbiter ? { arbiter: cfg.clearing.arbiter } : {}),
-              ...(cfg.clearing.holds && cfg.clearing.arbiter ? { payOnDelivery: true, ...(metered ? { metered: true } : {}) } : cfg.clearing.bond && cfg.clearing.arbiter ? { bonded: true } : {}),
-            },
-          }
-        : {}),
-    };
-    const orderHash = hashOf(order);
-    const session = "ses_" + randomHex(16);
-    const challenge = newChallenge(cfg.badge, orderHash, { session });
-    const merchantProof: BadgeProof = await proveBadge(cfg.badge, cfg.prover, newChallenge(buyerBadge, orderHash, { session, nonce: buyerNonce, ttlSeconds: 300 }));
-    const pod = order.promise?.payOnDelivery && order.promise.arbiter ? { arbiter: order.promise.arbiter, until: holdUntil(order.promise), orderHash } : undefined;
-    const requirements = await cfg.rail.requirements({ payTo: cfg.payTo, asset: cfg.asset, amount: total, memo: orderMemo(orderHash), ...(pod ? { hold: pod } : {}) });
-    const ageRequest = ageOver && cfg.proofs ? await cfg.proofs.requester.create(ageSpec(ageOver, orderHash, cfg.proofs.ageIssuers)) : undefined;
-    pending.set(order.id, { state: "quoted", order, orderHash, session, challenge, requirements, buyerBadge, ageOver, ageRequest, merchantProof });
-    store.save();
+    await sendQuote(res, { buyerBadge, buyerNonce, lines, total, ageOver, metered });
+  }));
 
-    const offer: SignetOffer = {
-      merchant: { badge: cfg.badge, name: cfg.name, domain: cfg.domain },
-      order,
-      orderHash,
-      session,
-      merchantProof,
-      challenge,
-      requires: { ageOver, ageRequest, agentAccount: policy.requireAgentAccount },
-    };
-    const pr: PaymentRequired = {
-      x402Version: 2,
-      resource: { url: `/orders/${order.id}/pay`, description: `${cfg.name} order ${order.id}`, mimeType: "application/json" },
-      accepts: [requirements],
-      extensions: {
-        signet: offer,
-        // x402 http-message-signatures extension: agents sign /pay with RFC 9421 (Web Bot Auth profile),
-        // keyed by their mandate credential's holder key, which merchants resolve from chain.
-        "http-message-signatures": { info: { registrationUrl: `https://${cfg.domain ?? "localhost"}/.well-known/signet`, signatureSchemes: ["ed25519"], tags: ["web-bot-auth"] } },
-        // x402 offer-and-receipt: the offer signed with a key the domain's _controllers TXT authorises.
-        ...(cfg.offerKey
-          ? { [OFFER_RECEIPT]: { info: { offers: [signOffer({ version: 1, resourceUrl: resourceUrlOf(order.id), scheme: requirements.scheme, network: requirements.network, asset: requirements.asset, payTo: requirements.payTo, amount: requirements.amount, validUntil: challenge.exp }, cfg.offerKey.privateKey, cfg.offerKey.publicKey)] } } }
-          : {}),
-      },
-    };
-    cfg.ledger.append({ type: "request", actor: cfg.badge, orderId: order.id, data: { buyer: buyerBadge, session, total: order.total, asset: order.asset, categories: order.categories, ageOver }, privateRecord: order });
-    res.status(402).setHeader(H.paymentRequired, encodePaymentRequiredHeader(pr)).json({ error: "payment_required", orderId: order.id });
+  // A signed counter-offer on a quote (core/negotiation.ts). The quote stays payable at its price until a
+  // new offer replaces it; an agreed or final price comes back as a new signed offer (402) with a discount.
+  app.post("/orders/:id/counter", guarded(async (req: Request, res: Response) => {
+    if (!cfg.negotiation) return reject(res, 404, ["no_negotiation"]);
+    const p = pending.get(req.params.id);
+    if (!p) return reject(res, 404, ["unknown_order"]);
+    if (p.state !== "quoted") return reject(res, 409, [`order_not_open:${p.state}`]);
+    if (!(p.challenge.exp >= Math.floor(Date.now() / 1000))) return reject(res, 410, ["order_expired"]);
+    if (p.order.promise?.metered) return reject(res, 409, ["metered_not_negotiable"]);
+    const sc = req.body as Partial<SignedCounter> | undefined;
+    const c = sc?.counter;
+    const round = (p.negotiation?.round ?? 0) + 1;
+    const max = cfg.negotiation.maxRounds ?? MAX_ROUNDS;
+    const ask = BigInt(p.negotiation?.ask ?? p.order.total);
+    const list = BigInt(p.negotiation?.list ?? p.order.total);
+    if (!c || c.v !== 1 || c.orderId !== p.order.id || c.orderHash !== p.orderHash || c.session !== p.session || c.round !== round || !/^\d+$/.test(String(c.total)) || typeof sc?.nonce !== "string" || sc.nonce.length < 8)
+      return reject(res, 400, ["counter_malformed"]);
+    if (round > max) return reject(res, 409, ["negotiation_rounds_exhausted"]);
+    const counter = BigInt(c.total);
+    // Below the current price; or exactly the merchant's own last ask (that is how an agent takes it).
+    if (counter > ask || (counter === ask && !p.negotiation)) return reject(res, 400, ["counter_not_below_ask"]);
+    // The counter must be signed by the agent this quote was made for.
+    const verdict = await buyerVerdict(p.buyerBadge, undefined);
+    if (!(await verifySigned(cfg.verifier, sc!.signature!, "signet-counter", c, [verdict.owner, verdict.agentWallet]))) return reject(res, 403, ["counter_bad_signature"]);
+    const answer = merchantAnswer({ list, floorBps: BigInt(cfg.negotiation.floorBps), ask, counter, round, maxRounds: max });
+    cfg.ledger.append({ type: "negotiation", actor: cfg.badge, orderId: p.order.id, data: { round, counter: counter.toString(), answer: answer.kind, price: ("price" in answer ? answer.price : answer.ask).toString() }, privateRecord: sc });
+    if (answer.kind === "ask") {
+      p.negotiation = { round, ask: answer.ask.toString(), list: list.toString() };
+      store.save();
+      return res.status(409).json({ accepted: false, ask: answer.ask.toString(), round });
+    }
+    // Agreed (or final): this quote is replaced by a new signed offer at the price, as a discount.
+    p.state = "rejected";
+    store.save();
+    await sendQuote(res, { buyerBadge: p.buyerBadge, buyerNonce: sc!.nonce!, lines: p.order.lines, total: list, ageOver: p.ageOver, metered: false, discount: list - answer.price, negotiation: { round, ask: answer.price.toString(), list: list.toString() } });
   }));
 
   // ---- Clearing --------------------------------------------------------------------------------

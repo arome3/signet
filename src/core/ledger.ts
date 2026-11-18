@@ -32,7 +32,9 @@ export type EntryType =
   /** Clearing after payment: delivery, complaint, refund, ruling. */
   | "clearing"
   /** A delegation to a sub-agent, anchored on chain by this agent's own account (its slice is reserved). */
-  | "delegation";
+  | "delegation"
+  /** A negotiation round: the counter offered and the answer (core/negotiation.ts). */
+  | "negotiation";
 
 export interface LedgerEntry {
   seq: number;

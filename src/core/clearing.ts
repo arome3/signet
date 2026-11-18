@@ -136,6 +136,11 @@ export function deliveryShortfall(order: Order, note: DeliveryNote): { failed: s
   }
   for (const [sku, n] of delivered) if (n > 0) failed.push(`unexpected:${sku}:${n}`);
   if (note.orderId !== order.id || note.orderHash !== hashOf(order)) failed.push("note_not_for_this_order");
+  // A negotiated discount scales the refund: never more back than the share of what was actually paid.
+  if (order.discount && /^\d+$/.test(order.discount)) {
+    const list = order.lines.reduce((t, l) => t + BigInt(l.unitPrice) * BigInt(l.qty), 0n);
+    if (list > 0n) refund = (refund * (list - BigInt(order.discount))) / list;
+  }
   return { failed, refund };
 }
 

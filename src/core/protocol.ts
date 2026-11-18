@@ -88,7 +88,13 @@ export interface Order {
   id: string;
   merchant: string;
   lines: OrderLine[];
+  /** Σ lines − discount. */
   total: string;
+  /**
+   * Agreed in negotiation (core/negotiation.ts): taken off the listed prices, which stay unchanged in the
+   * lines (so they still match the signed directory). In the order hash, so the merchant signed it.
+   */
+  discount?: string;
   asset: string;
   categories: string[];
   createdAt: string;
@@ -113,6 +119,8 @@ export interface SignetOffer {
     /** Payer badge must belong to an account issued by an agent identity provider. */
     agentAccount?: boolean;
   };
+  /** The merchant takes signed counter-offers on this quote (core/negotiation.ts), for up to this many rounds. */
+  negotiable?: { maxRounds: number };
 }
 
 export interface PayRequestHeaders {

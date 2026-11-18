@@ -230,7 +230,10 @@ export function checkPrices(order: Order, listing: Listing, requested: { sku: st
   }
   const sameItems = want.size === got.size && [...want].every(([sku, q]) => got.get(sku) === q);
   if (!sameItems) issues.push("order_lines_mismatch");
-  if (order.total !== sum.toString()) issues.push("total_mismatch");
+  // A negotiated discount comes off the listed prices (which stay as listed); never more than the lines.
+  const discount = order.discount === undefined ? 0n : /^\d+$/.test(order.discount) ? BigInt(order.discount) : -1n;
+  if (discount < 0n || discount >= sum) issues.push("discount_malformed");
+  else if (order.total !== (sum - discount).toString()) issues.push("total_mismatch");
   const categories = [...new Set(order.lines.map((l) => l.category))].sort();
   if (JSON.stringify([...order.categories].sort()) !== JSON.stringify(categories)) issues.push("categories_mismatch");
   return issues;
