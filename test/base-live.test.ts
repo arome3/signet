@@ -77,3 +77,29 @@ describe("live Base adapters (JSON-RPC, x402 facilitator)", () => {
     expect(calls).toEqual(["verify", "settle"]);
   });
 });
+
+describe("XDC (the network XDC AI settles on): same adapters, token domain read from the chain", () => {
+  const abi = (s: string) => "0x" + (32n).toString(16).padStart(64, "0") + BigInt(Buffer.byteLength(s)).toString(16).padStart(64, "0") + Buffer.from(s).toString("hex").padEnd(64, "0");
+  const node = (chainId: string, name: string, version: string) =>
+    fakeNode({ eth_chainId: () => chainId, eth_call: ([q]) => (q.data === "0x06fdde03" ? abi(name) : abi(version)) });
+
+  it("reads USDC's EIP-712 domain on XDC and pays with it (network eip155:50, xdcscan links)", async () => {
+    const { readTokenDomain } = await import("../src/evm/live.js");
+    const { XDC_MAINNET, EVM_NETWORKS } = await import("../src/core/evm.js");
+    const d = await readTokenDomain(new BaseRpc("http://node", node("0x32", "USDC", "2")), XDC_MAINNET);
+    expect(d).toEqual({ name: "USDC", version: "2", chainId: 50n, verifyingContract: EVM_NETWORKS[XDC_MAINNET].usdc!.address });
+    const rail = new FacilitatorRail({ facilitatorUrl: EVM_NETWORKS[XDC_MAINNET].facilitator!, network: XDC_MAINNET, domain: d });
+    const req = await rail.requirements({ payTo: SHOP, asset: d.verifyingContract, amount: 1_000_000n });
+    expect(req).toMatchObject({ scheme: "exact", network: "eip155:50", extra: { name: "USDC", version: "2" } });
+    expect(rail.explorerTx("0xab")).toBe("https://xdcscan.io/tx/0xab");
+  });
+
+  it("refuses a node on another chain, a token whose name differs from the published one, and a missing domain", async () => {
+    const { readTokenDomain } = await import("../src/evm/live.js");
+    const { XDC_MAINNET, XDC_APOTHEM } = await import("../src/core/evm.js");
+    await expect(readTokenDomain(new BaseRpc("http://node", node("0x14a34", "USDC", "2")), XDC_MAINNET)).rejects.toThrow(/not XDC Network/);
+    await expect(readTokenDomain(new BaseRpc("http://node", node("0x32", "USD Coin", "2")), XDC_MAINNET)).rejects.toThrow(/differs/);
+    await expect(readTokenDomain(new BaseRpc("http://node", node("0x33", "USDC", "2")), XDC_APOTHEM)).rejects.toThrow(/no USDC published/);
+    expect(() => new FacilitatorRail({ facilitatorUrl: "https://f.example", network: XDC_MAINNET })).toThrow(/token domain/);
+  });
+});

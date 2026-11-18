@@ -17,6 +17,7 @@ import {
   BASE_SEPOLIA,
   checkEvmPayment,
   createEvmPayment,
+  evmNetwork,
   evmRequirements,
   sameAddress,
   TRANSFER_TOPIC,
@@ -91,10 +92,10 @@ export class BaseLogsSpendReader implements EvmSpendReader {
 }
 
 export class BaseChainReader {
-  readonly network = BASE_SEPOLIA;
   constructor(
     private readonly rpc: BaseRpc,
-    private readonly token = USDC_BASE_SEPOLIA.address,
+    private readonly token: string = USDC_BASE_SEPOLIA.address,
+    readonly network: string = BASE_SEPOLIA,
   ) {}
   async transfers(txHash: string): Promise<{ from: string; to: string; asset: string; amount: string; authNonce?: string }[] | undefined> {
     try {
@@ -114,15 +115,18 @@ export class BaseChainReader {
 
 /** x402 exact on Base through a facilitator (default https://x402.org/facilitator). */
 export class FacilitatorRail implements PaymentRail {
-  readonly network = BASE_SEPOLIA;
+  readonly network: string;
   constructor(
-    private readonly o: { facilitatorUrl: string; domain?: Eip712Domain; signer?: { privateKeyHex: string; address: string }; fetch?: typeof fetch },
-  ) {}
+    private readonly o: { facilitatorUrl: string; domain?: Eip712Domain; network?: string; signer?: { privateKeyHex: string; address: string }; fetch?: typeof fetch },
+  ) {
+    this.network = o.network ?? BASE_SEPOLIA;
+    if (o.network && o.network !== BASE_SEPOLIA && !o.domain) throw new Error("a non-Base network needs its token domain (readTokenDomain)");
+  }
   private get d() {
     return this.o.domain ?? BASE_SEPOLIA_DOMAIN;
   }
   async requirements(i: { payTo: string; asset: string; amount: bigint; memo?: string; maxTimeoutSeconds?: number }): Promise<PaymentRequirements> {
-    return evmRequirements(this.d, BASE_SEPOLIA, i);
+    return evmRequirements(this.d, this.network, i);
   }
   async createPayment(req: PaymentRequirements): Promise<PaymentPayload> {
     if (!this.o.signer) throw new Error("rail has no signer");
@@ -150,15 +154,48 @@ export class FacilitatorRail implements PaymentRail {
   }
   async settle(p: PaymentPayload, req: PaymentRequirements): Promise<SettleResponse> {
     const v = await this.verify(p, req);
-    if (!v.isValid) return { success: false, errorReason: v.invalidReason, transaction: "", network: BASE_SEPOLIA, payer: v.payer };
+    if (!v.isValid) return { success: false, errorReason: v.invalidReason, transaction: "", network: this.network as SettleResponse["network"], payer: v.payer };
     try {
       return await this.post<SettleResponse>("settle", p, req);
     } catch (e) {
       // Unknown outcome: the buyer keeps its hold; the order is never paid twice (EIP-3009 nonce = order).
-      return { success: false, errorReason: String((e as Error).message), transaction: "", network: BASE_SEPOLIA, payer: v.payer };
+      return { success: false, errorReason: String((e as Error).message), transaction: "", network: this.network as SettleResponse["network"], payer: v.payer };
     }
   }
   explorerTx(h: string) {
-    return `https://sepolia.basescan.org/tx/${h}`;
+    return evmNetwork(this.network).explorerTx(h);
   }
+}
+
+/** ABI-decodes a single `string` return value. */
+function abiString(hexData: string): string {
+  const b = Buffer.from(hexData.replace(/^0x/, ""), "hex");
+  if (b.length < 64) throw new Error("abi_string_short");
+  const off = Number(BigInt("0x" + b.subarray(0, 32).toString("hex")));
+  const len = Number(BigInt("0x" + b.subarray(off, off + 32).toString("hex")));
+  if (off + 32 + len > b.length || len > 256) throw new Error("abi_string_bounds");
+  return b.subarray(off + 32, off + 32 + len).toString("utf8");
+}
+
+/**
+ * The token's EIP-712 domain as the contract itself reports it (name(), version(), on this chain). Signing
+ * with a domain the token does not use makes every payment fail on chain, and signing with one an attacker
+ * chose could make it valid elsewhere: so the live domain is read, compared with what the network's docs
+ * publish (EVM_NETWORKS), and any difference or failure throws (callers fail closed).
+ */
+export async function readTokenDomain(rpc: BaseRpc, network: string, token?: string): Promise<Eip712Domain> {
+  const n = evmNetwork(network);
+  const address = token ?? n.usdc?.address;
+  if (!address) throw new Error(`no USDC published for ${n.name}; pass the token address`);
+  const [chainHex, nameHex, versionHex] = await Promise.all([
+    rpc.call<string>("eth_chainId", []),
+    rpc.call<string>("eth_call", [{ to: address, data: "0x06fdde03" }, "latest"]),
+    rpc.call<string>("eth_call", [{ to: address, data: "0x54fd4d50" }, "latest"]),
+  ]);
+  if (BigInt(chainHex) !== n.chainId) throw new Error(`rpc is on chain ${BigInt(chainHex)}, not ${n.name}`);
+  const name = abiString(nameHex);
+  const version = abiString(versionHex);
+  const listed = token === undefined || sameAddress(token, n.usdc?.address ?? "") ? n.usdc : undefined;
+  if (listed && (listed.name !== name || (listed.version !== undefined && listed.version !== version))) throw new Error(`token domain ${name}/${version} differs from the published ${listed.name}/${listed.version ?? "?"}`);
+  return { name, version, chainId: n.chainId, verifyingContract: address };
 }

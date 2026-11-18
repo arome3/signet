@@ -21,6 +21,39 @@ export const BASE_SEPOLIA = "eip155:84532";
 /** USDC on Base Sepolia (Circle), and its EIP-712 domain name/version. */
 export const USDC_BASE_SEPOLIA = { address: "0x036CbD53842c5426634e7929541eC2318f3dCF7e", name: "USDC", version: "2", decimals: 6 } as const;
 
+export const XDC_MAINNET = "eip155:50";
+export const XDC_APOTHEM = "eip155:51";
+
+/**
+ * EVM networks Signet's external agents can pay on (x402 exact, USDC by EIP-3009). Token domain
+ * name/version listed here are what the network's docs publish; live code re-reads name() and version()
+ * from the token contract before the first payment and refuses on any difference (src/evm/live.ts).
+ * XDC: the network XDC AI (x402 agent-payments marketplace, Concordium-verified agents) settles on; USDC
+ * address and the EIP-712 name "USDC" from XDC AI's published constants. Apothem has no published USDC:
+ * set EVM_USDC to a test token there.
+ */
+export interface EvmNetwork {
+  caip2: string;
+  name: string;
+  chainId: bigint;
+  rpc: string;
+  explorerTx: (h: string) => string;
+  usdc?: { address: string; name: string; version?: string; decimals: number };
+  /** A public x402 facilitator for this network, if one is published. */
+  facilitator?: string;
+}
+export const EVM_NETWORKS: Record<string, EvmNetwork> = {
+  [BASE_SEPOLIA]: { caip2: BASE_SEPOLIA, name: "Base Sepolia", chainId: 84532n, rpc: "https://sepolia.base.org", explorerTx: (h) => `https://sepolia.basescan.org/tx/${h}`, usdc: USDC_BASE_SEPOLIA, facilitator: "https://x402.org/facilitator" },
+  [XDC_MAINNET]: { caip2: XDC_MAINNET, name: "XDC Network", chainId: 50n, rpc: "https://erpc.xinfin.network", explorerTx: (h) => `https://xdcscan.io/tx/${h}`, usdc: { address: "0xfA2958CB79b0491CC627c1557F441eF849Ca8eb1", name: "USDC", decimals: 6 }, facilitator: "https://public-facilitator.xdcai.tech" },
+  [XDC_APOTHEM]: { caip2: XDC_APOTHEM, name: "XDC Apothem", chainId: 51n, rpc: "https://rpc.apothem.network", explorerTx: (h) => `https://apothem.xdcscan.io/tx/${h}` },
+};
+
+export function evmNetwork(caip2: string): EvmNetwork {
+  const n = EVM_NETWORKS[caip2];
+  if (!n) throw new Error(`unknown EVM network ${caip2}`);
+  return n;
+}
+
 export interface Eip712Domain {
   name: string;
   version: string;
