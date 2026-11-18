@@ -49,6 +49,16 @@ describe("the one app (offline)", () => {
     expect(done.orders[0].status).toBe("refunded");
   });
 
+  it("pay on delivery: FarmBox's money is held, and Kit pays only for the box that arrived; no card to answer", async () => {
+    app = await mockApp(0);
+    const c = await client(app);
+    await c.post("/api/tasks/pod");
+    const done = await c.until((x) => !x.busy && x.activity.length > 0);
+    expect(done.approvals).toEqual([]);
+    expect(done.activity[0].text).toBe("Held 12.80 USDR in a lock. Part of the order arrived: paid 6.40 USDR from the hold, 6.40 USDR back.");
+    expect(done.orders[0]).toMatchObject({ status: "paid", hold: { held: "12800000", captured: "6400000", released: "6400000" } });
+  });
+
   it("declining a card means no payment", async () => {
     app = await mockApp(0);
     const c = await client(app);

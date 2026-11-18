@@ -1,4 +1,4 @@
-import { buildMockScenario, CATALOG, DATA_AGENT } from "../../demo/scenario.js";
+import { buildMockScenario, CATALOG, DATA_AGENT, FARM_BOX } from "../../demo/scenario.js";
 import { fetchReceiptProof } from "../buyer/agent.js";
 import { buildDisputeFile } from "../core/dispute.js";
 import { OwnerConsole, type OwnerBackend } from "../owner/console.js";
@@ -35,7 +35,7 @@ export async function mockApp(port = 4040): Promise<SignetApp> {
     spendProof: true,
     signedOffers: true,
     clearing: { shortDeliver: short, bond: true },
-    extraShops: [DATA_AGENT],
+    extraShops: [DATA_AGENT, { ...FARM_BOX, payOnDelivery: { short: () => short } }],
     witness: true,
     trackRecords: true,
     // Ada answers on the owner page; when she approves, her (mock) wallet makes the proof.
@@ -54,7 +54,7 @@ export async function mockApp(port = 4040): Promise<SignetApp> {
     stop: async () => (s.stopKit(), undefined),
     resume: async () => (s.restoreKit(), undefined),
     tasks: [...TASKS],
-    runTask: (id) => runTask(s.kit, s.shopUrl, id, { shortNext: (on) => (on ? short.push("eggs") : short.splice(0)), dataAgentUrl: s.extra.pricecheck.url }),
+    runTask: (id) => runTask(s.kit, s.shopUrl, id, { shortNext: (on) => (on ? short.push("eggs", "vegbox") : short.splice(0)), dataAgentUrl: s.extra.pricecheck.url, podShopUrl: s.extra.farmbox.url }),
     // Signed by Kit's account, with FreshMart's receipt proof (once anchored) and clearing record.
     disputeFile: async (id) => {
       const clearing = await fetch(new URL(`/orders/${encodeURIComponent(id)}/clearing`, s.shopUrl)).then((r) => (r.ok ? r.json() : undefined)).catch(() => undefined);
@@ -93,7 +93,7 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
   const merchantUrl = process.env.MERCHANT_URL ?? `http://127.0.0.1:${shopPort}`;
 
   // Live: no data agent runs on testnet yet, so the agent-to-agent task is offered offline only.
-  const backend = { agentName: process.env.AGENT_NAME ?? "Kit", network: "Concordium testnet", decimals: 6, tasks: TASKS.filter((t) => t.id !== "compare") } as OwnerBackend;
+  const backend = { agentName: process.env.AGENT_NAME ?? "Kit", network: "Concordium testnet", decimals: 6, tasks: TASKS.filter((t) => t.id !== "compare" && t.id !== "pod") } as OwnerBackend;
   const page = new OwnerConsole(backend);
   const kit = liveBuyer({ wallet: page });
   const ref = kit.mandate.mandate.credential;

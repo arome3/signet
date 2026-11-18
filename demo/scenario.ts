@@ -45,6 +45,14 @@ export const DATA_AGENT = {
   }),
 };
 
+/** A grocer that takes payment on delivery: Kit's money is held in a lock and captured for what arrives. */
+export const FARM_BOX = {
+  key: "farmbox",
+  name: "FarmBox",
+  domain: "farmbox.example",
+  catalog: [{ sku: "vegbox", name: "Vegetable box", unitPrice: USDR(6.4), category: "groceries" }],
+};
+
 export function adaMandate(agent: string, owner: string): Mandate {
   return parseMandate({
     version: 1,
@@ -95,7 +103,7 @@ export async function buildMockScenario(
      * keeps one out of the directory; `listedCatalog` is what its signed listing shows when the server
      * charges something else.
      */
-    extraShops?: { key: string; name: string; domain: string; catalog: CatalogItem[]; listedCatalog?: CatalogItem[]; listed?: boolean; digital?: (order: Order) => unknown }[];
+    extraShops?: { key: string; name: string; domain: string; catalog: CatalogItem[]; listedCatalog?: CatalogItem[]; listed?: boolean; digital?: (order: Order) => unknown; /** Pay on delivery (core/hold.ts); `short()` lists skus it hands over one short right now. */ payOnDelivery?: { short?: () => string[] } }[];
     /** Kit's HTTP client (tests and the attack scene wrap it to capture requests). */
     kitFetch?: typeof fetch;
     /**
@@ -268,6 +276,15 @@ export async function buildMockScenario(
       log: extraLog && witness ? { publisher: extraLog, witness: (b) => witness.addCheckpoint(b), anchor: world.anchorSink(acct.address) } : undefined,
       companyProof: extraCompanyProof,
       offerKey: extraOfferKey,
+      clearing: e.payOnDelivery
+        ? {
+            refund: async (to, amount, asset, memo) => world.transfer(acct.address, to, asset, amount, memo),
+            arbiter: arbiter.address,
+            appealSeconds: opts.clearing?.appealSeconds ?? 600,
+            deliver: (order) => order.lines.map((l) => ({ sku: l.sku, qty: e.payOnDelivery?.short?.().includes(l.sku) && l.qty >= 2 ? l.qty - 1 : l.qty })),
+            holds: world.lockBook(),
+          }
+        : undefined,
     });
     const srv = await listen(app);
     extra[e.key] = { name: e.name, domain: e.domain, url: srv.url, badge, account: acct.address, listed: e.listed !== false, server: srv.server };
@@ -349,7 +366,7 @@ export async function buildMockScenario(
     log: kitLog && witness ? { publisher: kitLog, witness: (b) => witness.addCheckpoint(b) } : undefined,
     requireSignedOffers: opts.signedOffers,
     trackRecords: opts.trackRecords ? { require: true } : undefined,
-    locks: opts.clearing?.bond || opts.clearing?.payOnDelivery ? world.lockBook() : undefined,
+    locks: opts.clearing?.bond || opts.clearing?.payOnDelivery || opts.extraShops?.some((e) => e.payOnDelivery) ? world.lockBook() : undefined,
     // Today's AP2 open payment mandate, issued by Ada's registry key for the merchants she lists.
     ap2: ap2Issuer ? { openPayment: () => exportAp2(mandate, { network: "testnet", issuerSeed: ap2Issuer.privateKey, payees: [{ id: shopBadge, name: "FreshMart", website: "https://freshmart.example" }] }).payment } : undefined,
   });

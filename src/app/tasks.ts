@@ -9,6 +9,7 @@ export const TASKS = [
   { id: "cigarettes", label: "Buy cigarettes", detail: "A category you blocked: refused" },
   { id: "short", label: "Buy 2 boxes of eggs (1 arrives)", detail: "Short delivery: you approve a refund request" },
   { id: "compare", label: "Compare prices (pays PriceCheck)", detail: "Agent to agent: Kit pays a data agent per call and gets signed data" },
+  { id: "pod", label: "Order 2 veg boxes from FarmBox (1 arrives)", detail: "Pay on delivery: the money is held in a lock, and Kit pays only for what arrives" },
 ] as const;
 
 export type TaskId = (typeof TASKS)[number]["id"];
@@ -20,6 +21,7 @@ const ITEMS: Record<TaskId, { sku: string; qty: number }[]> = {
   cigarettes: [{ sku: "cigarettes", qty: 1 }],
   short: [{ sku: "eggs", qty: 2 }],
   compare: [{ sku: "compare", qty: 1 }],
+  pod: [{ sku: "vegbox", qty: 2 }],
 };
 
 /**
@@ -28,7 +30,7 @@ const ITEMS: Record<TaskId, { sku: string; qty: number }[]> = {
  * request. `shortNext` makes the demo merchant hand over one unit fewer for the "short" task only.
  * Returns one plain sentence for the owner's activity feed.
  */
-export async function runTask(buyer: SignetBuyer, merchantUrl: string, id: string, demo: { shortNext(on: boolean): void; decimals?: number; dataAgentUrl?: string }): Promise<string> {
+export async function runTask(buyer: SignetBuyer, merchantUrl: string, id: string, demo: { shortNext(on: boolean): void; decimals?: number; dataAgentUrl?: string; podShopUrl?: string }): Promise<string> {
   const items = ITEMS[id as TaskId];
   if (!items) throw new Error(`unknown task ${id}`);
   if (id === "compare") {
@@ -38,9 +40,10 @@ export async function runTask(buyer: SignetBuyer, merchantUrl: string, id: strin
     const quotes = (o.content as { quotes?: unknown[] } | undefined)?.quotes;
     return `Paid PriceCheck ${money(o.receipt.paid, demo.decimals ?? 6, o.receipt.asset)} for a price comparison${quotes ? ` (${quotes.length} prices, signed by PriceCheck)` : ", but its data did not verify"}.`;
   }
-  if (id === "short") demo.shortNext(true);
+  if (id === "short" || id === "pod") demo.shortNext(true);
   try {
-    const o = await buyer.purchase(merchantUrl, items);
+    if (id === "pod" && !demo.podShopUrl) throw new Error("no pay-on-delivery shop here");
+    const o = await buyer.purchase(id === "pod" ? demo.podShopUrl! : merchantUrl, items);
     if (o.status !== "paid") return `Refused: ${o.reasons.map(reasonWords).join(", ")}.`;
     const paid = `Paid ${money(o.receipt.paid, demo.decimals ?? 6, o.receipt.asset)}`;
     const d = await buyer.settleDelivery(o.receipt.orderId);
@@ -48,6 +51,10 @@ export async function runTask(buyer: SignetBuyer, merchantUrl: string, id: strin
     if (d.status === "complaint_not_approved") return `${paid}. Delivery was short; you did not approve a refund request.`;
     if (d.status === "disputed") return `${paid}. Delivery was short; the merchant disputes it, so it goes to the arbiter.`;
     if (d.status === "delivered") return `${paid}. Delivered as promised.`;
+    if (d.status === "paid_on_delivery" && d.capture) {
+      const m = (a: string) => money(a, demo.decimals ?? 6, o.receipt.asset);
+      return `Held ${m(o.receipt.paid)} in a lock. ${d.failed.length ? "Part of the order arrived" : "Everything arrived"}: paid ${m(d.capture.captured)} from the hold${d.capture.released && d.capture.released !== "0" ? `, ${m(d.capture.released)} back` : ""}.`;
+    }
     return `${paid}. Delivery: ${d.status.replace(/_/g, " ")}.`;
   } finally {
     demo.shortNext(false);
