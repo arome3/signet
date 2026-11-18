@@ -22,6 +22,7 @@
     "agent": "tsx scripts/agent.ts",
     "credential": "tsx scripts/credential.ts",
     "ap2": "tsx scripts/ap2.ts",
+    "vi": "tsx scripts/vi.ts",
     "witness": "tsx src/witness/server.ts",
     "evidence": "tsx scripts/evidence.ts",
     "web:dev": "vite --config web/vite.config.ts",

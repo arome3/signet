@@ -41,6 +41,17 @@ the same chain, rooted in Concordium identity instead of a card issuer:
 | L2 | User-signed mandate with constraints and the agent's `cnf` key | The owner-signed mandate, registered as a CIS-4 credential whose holder key is the agent's key; exported as an AP2 open mandate (`cnf` = holder key) | Mandate signature by the badge owner, credential status, metadata hash binding |
 | L3 | Agent-signed checkout and payment | Per order: holder-key signature, RFC 9421 request signature, AP2 closed payment mandate | Merchants, before settling |
 
+**Native VI tokens** (`src/core/vi.ts`, `npm run vi -- keys | export | verify`): the mandate is also exported in VI's own
+format (draft v0.1, autonomous mode, ES256): an L1 (Signet profile `https://signet.arnen.ai/vct/concordium-account.1`:
+the owner's account, issuer = the CIS-4 registry, carrying the mandate hash), an L2 with `mandate.checkout.open.1` and
+`mandate.payment.open.1` (`amount_range` = per-payment limit, `budget` = daily limit on a 24-hour L2, `agent_recurrence`
+ON_DEMAND, `allowed_payees` / `allowed_merchants` = the signed directory, `reference` binding the pair), and per payment an
+L3a (closed `mandate.payment.1`, audience = the payment network) and L3b (closed `mandate.checkout.1`, audience = the
+merchant; `checkout_jwt` = the merchant-signed offer). `verifyVi` applies the VI verifier rules and reports every
+violation; unknown constraint types are refused, so Signet exports only registered types and keeps its other rules
+(categories, velocity, split purchases, approvals) in the signed mandate whose hash the L1 carries. On a card rail the
+bank's L1 replaces Signet's and the L2/L3 attach unchanged, because the owner's VI key is what the L1 certifies.
+
 Status (18 Nov 2026): every payment within the limits can carry an AP2 closed payment mandate (SIGNET_AP2=1):
 the agent closes the owner's daily open mandate with its holder key for this payee, amount and order, and
 the merchant checks it by AP2's rules against the registry's issuer key read from chain, with the budget
