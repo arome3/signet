@@ -21,7 +21,11 @@ export interface OwnerOrder {
   asset?: string;
   categories: string[];
   /** Why the owner was asked, and how they answered. */
-  approval?: { reasons: string[]; approved?: boolean; method?: string };
+  approval?: { reasons: string[]; approved?: boolean; method?: string; approvers?: number };
+  /** Bought by a sub-agent this many delegation links below the owner's agent. */
+  delegated?: number;
+  /** The merchant promised a refund bond; `ok` is set once the agent has checked the lock on chain. */
+  bond?: { ok?: boolean; issues: string[]; lockId?: string };
   reasons: string[];
   paymentTx?: string;
   refund?: { amount?: string; tx?: string; failed?: string[] };
@@ -71,6 +75,8 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
         o.total = String(d.total ?? "");
         o.asset = String(d.asset ?? "");
         o.categories = strs(d.categories);
+        if (typeof d.delegated === "number" && d.delegated > 0) o.delegated = d.delegated;
+        if (d.bonded === true) o.bond ??= { issues: [] };
         break;
       case "counterparty_check": {
         const company = d.company as { ok?: boolean; legalName?: string; legalCountry?: string } | undefined;
@@ -99,7 +105,7 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
         o.approval = { reasons: strs(d.reasons) };
         break;
       case "consent_result":
-        o.approval = { ...(o.approval ?? { reasons: [] }), approved: d.approved === true, method: d.method as string | undefined };
+        o.approval = { ...(o.approval ?? { reasons: [] }), approved: d.approved === true, method: d.method as string | undefined, ...(Array.isArray(d.approvers) && d.approvers.length > 1 ? { approvers: new Set(d.approvers).size } : {}) };
         if (d.approved !== true) o.status = "declined";
         break;
       case "payment_rejected":
@@ -112,6 +118,7 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
         if (utcDay(new Date(e.ts)) === day && d.asset === m.asset) spent += big(d.amount);
         break;
       case "clearing": {
+        if (d.event === "bond_checked") o.bond = { ok: d.ok === true, issues: strs(d.issues), lockId: d.lockId as string | undefined };
         if (d.state === "shortfall") o.refund = { amount: String(d.refund ?? ""), failed: strs(d.failed) };
         if (d.state === "refunded") {
           o.status = "refunded";

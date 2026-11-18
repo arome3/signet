@@ -388,7 +388,13 @@ export function createMerchantApp(cfg: SellerConfig) {
     const own = deliveryShortfall(c.order, c.rec.delivery!.note);
     const claimed = BigInt(complaint.refund);
     if (claimed <= own.refund && complaint.failed.every((f) => own.failed.includes(f))) {
-      const refundTx = await payRefund(c, claimed);
+      // If the merchant cannot pay (no free balance: say, all of it is in bonds), the complaint stays open
+      // for the arbiter, who can pay the buyer from the bond. Never a half-handled complaint.
+      const refundTx = await payRefund(c, claimed).catch((e: Error) => {
+        cfg.ledger.append({ type: "clearing", actor: cfg.badge, orderId: c.rec.orderId, data: { event: "self_refund_failed", error: String(e?.message).slice(0, 120) } });
+        return undefined;
+      });
+      if (!refundTx) return res.json({ ...c.rec, finality: finality(c.rec) });
       const resolution: Resolution = { v: 1, orderId: c.rec.orderId, orderHash: c.rec.orderHash, complaintHash: complaintHash(complaint), outcome: "refunded", refund: claimed.toString(), refundTx, by: "merchant", reason: `merchant's own delivery note confirms: ${own.failed.join(", ")}`, decidedAt: new Date().toISOString() };
       c.rec.resolution = { resolution, signature: await signAs(cfg.prover, "signet-resolution", resolution) };
       setState(c, "refunded", refundTx, { refund: claimed.toString(), by: "merchant" });

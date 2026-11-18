@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { ownerSnapshot } from "../src/owner/snapshot.js";
 import { adaMandate, buildMockScenario, USDR, type Scenario } from "../demo/scenario.js";
 import { AutoConsent } from "../src/core/consent.js";
 import { evaluateMandate, parseMandate, requiredApprovals } from "../src/core/mandate.js";
@@ -20,6 +21,7 @@ describe("company mode, end to end", () => {
   it("a 45 USDR purchase needs two directors: with two it is paid; the merchant checked both", async () => {
     s = await buildMockScenario({ company: { directors: 3, tiers } });
     expect((await s.kit.purchase(s.shopUrl, [{ sku: "champagne", qty: 1 }])).status).toBe("paid");
+    expect(ownerSnapshot(s.kitLedger.all, s.signedMandate).orders[0].approval).toMatchObject({ approved: true, approvers: 2 });
   });
 
   it("with only one director willing, the quorum is not met and nothing is paid", async () => {

@@ -435,7 +435,7 @@ export class SignetBuyer {
     const req = pr.accepts[0];
     if (!offer || !req) return { status: "denied", stage: "seller", reasons: ["no_signet_offer"] };
     const orderId = offer.order.id;
-    ledger.append({ type: "request", actor: badge, orderId, data: { merchant: offer.merchant.badge, total: offer.order.total, asset: offer.order.asset, categories: offer.order.categories }, privateRecord: offer.order });
+    ledger.append({ type: "request", actor: badge, orderId, data: { merchant: offer.merchant.badge, total: offer.order.total, asset: offer.order.asset, categories: offer.order.categories, ...(this.cfg.delegation ? { delegated: this.cfg.delegation.chain.length } : {}), ...(offer.order.promise?.bonded ? { bonded: true } : {}) }, privateRecord: offer.order });
 
     // 2. Verify the merchant: registry verdict + proof it controls the badge + offer integrity.
     const merchant = await this.cfg.registry.check(offer.merchant.badge);
@@ -562,7 +562,7 @@ export class SignetBuyer {
         return { status: "denied", stage: "consent", reasons: ["approval_timeout", ...reasons], evaluation };
       }
       // The approval itself (owner signature or wallet proof) is kept privately, for a dispute file.
-      ledger.append({ type: "consent_result", actor: badge, orderId, data: { approved: answer.approved, method: answer.method, textHash: answer.textHash, requestAnchorTx: answer.requestAnchorTx, auditAnchorTx: answer.auditAnchorTx }, privateRecord: answer.approved ? answer : undefined });
+      ledger.append({ type: "consent_result", actor: badge, orderId, data: { approved: answer.approved, method: answer.method, textHash: answer.textHash, ...(answer.approver ? { approvers: [answer.approver, ...(answer.quorum ?? []).map((q) => q.approver).filter((a): a is string => typeof a === "string")] } : {}), requestAnchorTx: answer.requestAnchorTx, auditAnchorTx: answer.auditAnchorTx }, privateRecord: answer.approved ? answer : undefined });
       if (!answer.approved) return { status: "denied", stage: "consent", reasons: ["owner_declined", ...reasons], evaluation };
       return answer;
     };

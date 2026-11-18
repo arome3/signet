@@ -4,6 +4,7 @@ import { bondSpec, checkBond } from "../src/core/bond.js";
 import { complaintHash, type ClearingRecord, type Complaint, type Resolution } from "../src/core/clearing.js";
 import { AutoConsent } from "../src/core/consent.js";
 import { signAs } from "../src/core/signing.js";
+import { ownerSnapshot } from "../src/owner/snapshot.js";
 
 /**
  * Refund bonds: FreshMart locks what each buyer paid, payable to that buyer by the arbiter only, until the
@@ -30,6 +31,8 @@ describe("merchant refund bond", () => {
     const d = await s.kit.settleDelivery(o.receipt.orderId);
     expect(d.status).toBe("delivered");
     expect(d.bond).toMatchObject({ ok: true, issues: [] });
+    // The owner page reads it from the agent's own log.
+    expect(ownerSnapshot(s.kitLedger.all, s.signedMandate).orders[0].bond).toMatchObject({ ok: true, issues: [] });
   });
 
   it("the arbiter pays the buyer from the bond, even if the merchant never acts on the ruling", async () => {
@@ -44,6 +47,19 @@ describe("merchant refund bond", () => {
     const ruling: Resolution = { v: 1, orderId: rec.orderId, orderHash: rec.orderHash, complaintHash: complaintHash(complaint), outcome: "refunded", refund: "6000000", refundTx, by: "arbiter", reason: "half refund", decidedAt: new Date().toISOString() };
     const r = await fetch(new URL(`/orders/${rec.orderId}/ruling`, s.shopUrl), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ resolution: ruling, signature: await signAs(s.world.prover(s.arbiter.address), "signet-resolution", ruling) }) });
     expect(((await r.json()) as ClearingRecord).state).toBe("refunded");
+  });
+
+  it("a merchant with no free money cannot refund its own short delivery: the complaint stays open, and the bond covers it", async () => {
+    s = await buildMockScenario({ clearing: { bond: true, shortDeliver: ["eggs"] } });
+    s.world.mustAccount(s.shop.address).balances.set("USDR", 0n);
+    const o = (await s.kit.purchase(s.shopUrl, [{ sku: "eggs", qty: 2 }])) as { receipt: { orderId: string } };
+    const d = await s.kit.settleDelivery(o.receipt.orderId);
+    expect(d.status).toBe("disputed");
+    expect(d.record?.bond?.lockId).toBeTruthy();
+    expect(s.merchantLedger.all.some((e) => e.data.event === "self_refund_failed")).toBe(true);
+    const before = s.world.balance(s.kitAccount.address, "USDR");
+    await s.world.lockBook().send(d.record!.bond!.lockId, s.arbiter.address, s.kitAccount.address, BigInt(d.refund!), `signet-refund:${d.record!.orderHash}`);
+    expect(s.world.balance(s.kitAccount.address, "USDR")).toBe(before + BigInt(d.refund!));
   });
 
   it("the merchant cannot take the bond back early, or pay anyone but the buyer", async () => {

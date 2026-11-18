@@ -34,7 +34,7 @@ export async function mockApp(port = 4040): Promise<SignetApp> {
     credential: true,
     spendProof: true,
     signedOffers: true,
-    clearing: { shortDeliver: short },
+    clearing: { shortDeliver: short, bond: true },
     extraShops: [DATA_AGENT],
     witness: true,
     trackRecords: true,

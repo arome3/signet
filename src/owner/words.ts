@@ -24,6 +24,18 @@ export const REASON_WORDS: Record<string, string> = {
   spend_proof_incomplete: "the agent's spending could not be fully counted",
   age_proof_not_given: "the age proof was not given",
   owner_declined: "you declined",
+  bond_missing: "no bond was found",
+  bond_unverifiable: "the bond could not be read from chain",
+  bond_not_merchants: "the bond is not the merchant's",
+  bond_wrong_token: "the bond is in another currency",
+  bond_wrong_recipient: "the bond does not pay you",
+  bond_too_small: "the bond is smaller than what you paid",
+  bond_expires_too_soon: "the bond ends before appeals do",
+  bond_other_order: "the bond is for another order",
+  bond_arbiter_cannot_pay: "the arbiter cannot pay from it",
+  bond_merchant_can_withdraw: "the merchant can take it back",
+  bond_unknown_grantee: "someone else controls it",
+  approval_quorum_not_met: "not enough directors approved",
 };
 
 /** "category_blocked:tobacco" → "a blocked category (tobacco)". Unknown codes fall back to spaced words. */

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { ownerSnapshot } from "../src/owner/snapshot.js";
 import { buildMockScenario, USDR, type Scenario } from "../demo/scenario.js";
 import { SignetBuyer } from "../src/buyer/agent.js";
 import { AutoConsent } from "../src/core/consent.js";
@@ -67,9 +68,10 @@ describe("delegation to sub-agents, end to end", () => {
 
   it("the sub-agent buys within its slice; the merchant verified the chain", async () => {
     s = await build();
-    const { scout } = await hireScout(s);
+    const { scout, ledger } = await hireScout(s);
     const o = await scout.purchase(s.shopUrl, [{ sku: "bread", qty: 2 }]);
     expect(o.status).toBe("paid");
+    expect(ownerSnapshot(ledger.all, s.signedMandate).orders[0]).toMatchObject({ status: "paid", delegated: 1 });
   });
 
   it("its slice is narrower than Kit's: a category outside it, or an amount over its limit, goes to the owner", async () => {

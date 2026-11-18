@@ -147,6 +147,8 @@ export async function buildMockScenario(
 
   const shop = world.createAccount("business", { attributes: { legalName: "FreshMart Groceries Ltd", legalCountry: "NG" } });
   const shopBadge = world.registerAgent(shop.address);
+  // A bonding shop locks each payment, so it refunds on its own note from working float, as a real shop would.
+  if (opts.clearing?.bond) world.mint(shop.address, "USDR", USDR(100));
 
   const fake = world.createAccount("business");
   const fakeBadge = world.registerAgent(fake.address);

@@ -460,10 +460,13 @@ function render() {
       m.business ? pill("ok", "check", "Business identity") : "",
       m.legalName ? pill("ok", "check", "Company: " + m.legalName + (m.legalCountry ? " (" + m.legalCountry + ")" : "")) : "",
       m.domain ? '<span class="pill jas">' + esc(m.domain) + '</span>' : "",
+      o.bond ? (o.bond.ok ? pill("ok", "check", "Refund bonded on chain") : o.bond.ok === false ? pill("bad", "x", "Refund bond missing") : pill("hold", "clock", "Refund bond promised")) : "",
+      o.delegated ? '<span class="pill jas">Bought by a sub-agent, ' + o.delegated + ' link' + (o.delegated === 1 ? "" : "s") + ' down</span>' : "",
       m.track ? pill(m.track.arbiterForBuyer ? "hold" : "ok", m.track.arbiterForBuyer ? "clock" : "check", "Track record: " + m.track.ordersPaid + " orders, " + m.track.complaints + " complaint" + (m.track.complaints === 1 ? "" : "s") + ", " + m.track.arbiterForBuyer + " lost to the arbiter" + (m.track.witnessed ? " (witnessed)" : "")) : "",
     ].join("");
     const facts = [];
-    if (o.approval) facts.push(o.approval.approved === undefined ? "Waiting for your approval (" + o.approval.reasons.map(say).join(", ") + ")." : (o.approval.approved ? "You approved it" : "Not approved") + (o.approval.method ? (/wallet/.test(o.approval.method) ? " in your Concordium wallet" : " (" + esc(o.approval.method) + ")") : "") + " because it was " + o.approval.reasons.map(say).join(", ") + ".");
+    if (o.approval) facts.push(o.approval.approved === undefined ? "Waiting for your approval (" + o.approval.reasons.map(say).join(", ") + ")." : (o.approval.approved ? "You approved it" : "Not approved") + (o.approval.method ? (/wallet/.test(o.approval.method) ? " in your Concordium wallet" : " (" + esc(o.approval.method) + ")") : "") + " because it was " + o.approval.reasons.map(say).join(", ") + "." + (o.approval.approvers ? " " + o.approval.approvers + " directors approved." : ""));
+    if (o.bond && o.bond.ok === false) facts.push("The merchant promised a refund bond, but it does not check out: " + o.bond.issues.map(say).join(", ") + ".");
     if (o.reasons.length && (o.status === "refused" || o.status === "declined")) facts.push("Refused: " + o.reasons.map(say).join(", ") + ".");
     if (o.paymentTx) facts.push(link(o.paymentTx, "Payment"));
     if (o.refund) facts.push((o.refund.failed?.length ? "Short delivery: " + o.refund.failed.map((f) => { const [k, sku, n] = f.split(":"); return k === "missing" ? esc(n + " × " + sku + " missing") : esc(f); }).join(", ") + ". " : "") + (o.refund.tx ? amt(o.refund.amount) + " refunded · " + link(o.refund.tx, "Refund") : "Refund of " + amt(o.refund.amount) + " requested."));
