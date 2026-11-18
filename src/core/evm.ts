@@ -15,7 +15,7 @@
  */
 import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
 import { ethAddress, keccak256, parseSignature65, recoverPublicKey, signDigest } from "./secp256k1.js";
-import { orderMemo } from "./memo.js";
+import { evmOrderNonce } from "./evm-order.js";
 
 export const BASE_SEPOLIA = "eip155:84532";
 /** USDC on Base Sepolia (Circle), and its EIP-712 domain name/version. */
@@ -85,8 +85,8 @@ export function authorizationSigner(a: TransferAuthorization, d: Eip712Domain, s
   }
 }
 
-/** The EIP-3009 nonce that names a Signet order on chain. */
-export const evmOrderNonce = (orderHash: string) => hex(keccak256(Buffer.from(orderMemo(orderHash), "utf8")));
+/** The EIP-3009 nonce that names a Signet order on chain (browser-safe module, re-exported here). */
+export { evmOrderNonce } from "./evm-order.js";
 
 export const sameAddress = (a: string | undefined, b: string | undefined) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 
