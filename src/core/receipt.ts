@@ -125,12 +125,16 @@ export async function verifyReceipt(
       if (!listed || listed.toLowerCase() !== r.payTo.toLowerCase()) return "payto_not_merchant_account";
     } else if (!merchantAccounts.includes(r.payTo)) return "payto_not_merchant_account";
     // Pay on delivery: the transaction funded a lock payable only to the merchant, for this order.
+    // On EVM the hold is the x402 auth-capture escrow (core/escrow.ts): its id is the payment-info hash and
+    // its salt, the order's nonce, names the order.
     if (r.hold) {
       if (!deps.chain.lockFunding) return "hold_unverifiable";
       const f = await deps.chain.lockFunding(r.txHash);
       if (!f) return "hold_tx_not_found";
-      if (f.lockId !== r.hold.lockId || f.owner !== r.payer || f.token !== r.asset || f.amount !== r.paid || f.recipients.length !== 1 || f.recipients[0] !== r.payTo) return "hold_does_not_match_receipt";
-      return f.order === r.orderHash ? undefined : "hold_not_for_order";
+      const onEvm = r.network.startsWith("eip155:");
+      const eq = (a: string | undefined, b: string | undefined) => !!a && !!b && (onEvm ? a.toLowerCase() === b.toLowerCase() : a === b);
+      if (!eq(f.lockId, r.hold.lockId) || !eq(f.owner, r.payer) || !eq(f.token, r.asset) || f.amount !== r.paid || f.recipients.length !== 1 || !eq(f.recipients[0], r.payTo)) return "hold_does_not_match_receipt";
+      return eq(f.order, onEvm ? evmOrderNonce(r.orderHash) : r.orderHash) ? undefined : "hold_not_for_order";
     }
     const transfers = await deps.chain.transfers(r.txHash);
     if (!transfers) return "payment_tx_not_found";

@@ -34,7 +34,8 @@ balance, nonce or lock forbids. Then clearing settles what happens if the order 
   merchant, check a delivery, metered sessions, evidence, disputes.
 - **Standards in, standards out**: mandates export as **AP2** open mandates and as **Verifiable Intent**
   credentials (Mastercard/Google, draft v0.1, ES256), with both verifiers' rules implemented; pay on delivery
-  is **x402 `auth-capture`** with a written Concordium binding (`docs/x402-auth-capture-concordium.md`);
+  is **x402 `auth-capture`** with a written Concordium binding (`docs/x402-auth-capture-concordium.md`), and
+  on EVM it goes through the official `AuthCaptureEscrow` contract, with Signet's arbiter as the operator;
   external agents pay in USDC by **x402 `exact` on Base or XDC** while their mandate and Stop stay on Concordium.
 
 ## Business model
@@ -88,6 +89,9 @@ chargebacks, manual refunds, and agents blocked from paying at all).
   directory served at the Signature-Agent URL) and a Visa TAP signature; signed offers and receipts.
 - **Pay on delivery** (x402 `auth-capture`, escrow flow, bound to devnet locks: `docs/x402-auth-capture-concordium.md`): the agent pays with a lock only the merchant can
   be paid from, then captures exactly the price of what the signed delivery note says arrived.
+  On Base and XDC the hold is the official x402 escrow (`AuthCaptureEscrow` v1.1). Our hashes match the
+  deployed contract's. The operator is the arbiter, who captures only what the payer signs for and voids the
+  rest; if nobody captures, the payer reclaims after the deadline. This runs offline only so far.
 - **Metered** (x402 `upto` on a lock): the agent holds a cap, uses units in a session (each answer signed
   for that call), and pays only for what it used; the rest comes back at once.
 - **Negotiation in code**: up to three counter-offers signed by the agent, never above the first price; an
@@ -149,7 +153,7 @@ chargebacks, manual refunds, and agents blocked from paying at all).
 
 ```bash
 npm install
-npm test               # 446 tests: unit, property, model-based, chaos, end-to-end
+npm test               # 454 tests: unit, property, model-based, chaos, end-to-end
 npm run demo           # 9 scenarios on a local mock of Concordium
 npm run demo:attacks   # "try to break it": 9 published attacks, a compromised agent, all refused
 npm run app            # owner page http://127.0.0.1:4040, merchant console :4041

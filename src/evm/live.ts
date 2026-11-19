@@ -28,6 +28,7 @@ import {
   type EvmWalletReader,
   type TransferAuthorization,
 } from "../core/evm.js";
+import { AUTH_CAPTURE_ESCROW, decodePaymentState, ESCROW_TOPICS, paymentStateCalldata, type EscrowState } from "../core/escrow.js";
 import type { PaymentRail } from "../core/types.js";
 
 export const BASE_SEPOLIA_RPC = "https://sepolia.base.org";
@@ -110,6 +111,36 @@ export class BaseChainReader {
       return mine
         .filter((l) => l.topics[0] === TRANSFER_TOPIC && l.topics.length === 3)
         .map((l) => ({ from: addr(l.topics[1]), to: addr(l.topics[2]), asset: this.token, amount: toBig(l.data).toString(), ...(used ? { authNonce: used.topics[2] } : {}) }));
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * The hold an x402 auth-capture `authorize` funded (core/escrow.ts), from the escrow's PaymentAuthorized
+   * event: the payment-info hash (topic 1), then PaymentInfo's twelve words, the amount and the collector.
+   * The token is this reader's; a hold in another token reads as not found.
+   */
+  async lockFunding(txHash: string): Promise<{ lockId: string; owner: string; token: string; recipients: string[]; amount: string; order: string; operator: string } | undefined> {
+    try {
+      const rc = await this.rpc.call<{ status: string; logs: { address: string; topics: string[]; data: string }[] } | null>("eth_getTransactionReceipt", [txHash]);
+      if (!rc || rc.status !== "0x1") return undefined;
+      const ev = rc.logs.find((l) => sameAddress(l.address, AUTH_CAPTURE_ESCROW) && l.topics[0] === ESCROW_TOPICS.PaymentAuthorized && l.topics.length === 2);
+      if (!ev) return undefined;
+      const w = (i: number) => ev.data.slice(2 + i * 64, 2 + (i + 1) * 64);
+      if (ev.data.length !== 2 + 14 * 64) return undefined;
+      const addr = (i: number) => "0x" + w(i).slice(24);
+      if (!sameAddress(addr(3), this.token)) return undefined;
+      return { lockId: ev.topics[1], operator: addr(0), owner: addr(1), recipients: [addr(2)], token: addr(3), order: "0x" + w(11), amount: BigInt("0x" + w(12)).toString() };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** AuthCaptureEscrow.paymentState(hash): what is still held and what was captured. */
+  async escrowState(hash: string): Promise<EscrowState | undefined> {
+    try {
+      return decodePaymentState(await this.rpc.call<string>("eth_call", [{ to: AUTH_CAPTURE_ESCROW, data: paymentStateCalldata(hash) }, "latest"]));
     } catch {
       return undefined;
     }

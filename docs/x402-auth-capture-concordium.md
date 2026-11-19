@@ -67,3 +67,32 @@ send grant fails as expected (`hold-FALSE.cfg`).
 - **No operator fee fields** (`feeRecipient`, `minFeeBps`, `maxFeeBps`). The merchant pays the transaction
   fees as sponsor. A clearing fee, if any, is a separate line on the merchant's invoice, not a lock field.
 - **`charge` (the `authorization` flow)** is Signet's `exact` payment with an order memo.
+
+## On EVM chains (Base, XDC): the official escrow, with Signet as the operator's rulebook
+
+On EVM, Signet uses the scheme's EVM binding as written: the v1.1 `AuthCaptureEscrow`
+(`0xf96815976523E00e65Be8f34cA5e64b4f41EB19c`), the ERC-3009 token collector, a `ReceiveWithAuthorization`
+signed by the payer whose nonce is the payer-agnostic `getHash`. `src/core/escrow.ts` computes `PaymentInfo`, its
+hash and the signature nonce. They match the deployed contract's own `getHash` and `PAYMENT_INFO_TYPEHASH`,
+read with `eth_call` on Base Sepolia, and that vector is pinned in `test/escrow.test.ts`.
+
+What Signet decides is **who the operator is**. The escrow lets only `PaymentInfo.operator` capture, so a
+merchant-operator could take the whole hold whatever it delivered. In Signet the operator is the arbiter the
+merchant's signed offer names, running `SignetEscrowOperator` (`src/evm/escrow-operator.ts`):
+
+| Operation | Signet's rule |
+| --- | --- |
+| `authorize` | Only a payload that passes the scheme's verification steps 1-13, with this operator, zero fees (`minFeeBps = maxFeeBps = 0`, no fee receiver) and `salt` = the order's nonce, so the hold names the order on chain; always the full amount |
+| `capture` | Only on the payer's own signed instruction (EIP-191, over the payment hash, the amount and the order), for the price of what the merchant's signed delivery note says arrived; then `void` returns the rest to the payer in the same request (the scheme's capture-and-void) |
+| `refund` | Not offered by the operator: it holds no funds of its own |
+| `reclaim` | The payer's own, after `captureDeadline`, as the escrow allows; the operator cannot stop it |
+
+`extra`: `operatorType: "delegated"`, no `receiverAuthorizer`, so the facilitator relays only
+`authorize`. The lifecycle runs out of band under the rules above (`captureMode: "deferred"`), as the scheme
+allows for this operator type. Receipts check an EVM hold like a Concordium lock: the `PaymentAuthorized`
+event names the payer, receiver, token, amount and the order's salt.
+
+Status: offline, the escrow is modelled with the contract's checks (operator-only lifecycle, expiries,
+capturable and refundable amounts, single-use nonce, payer reclaim). The live adapter reads holds and
+escrow state. Submitting `authorize`, `capture` and `void` from a live operator needs an EVM transaction
+signer and the arbiter's funded account, so it has not run on chain.

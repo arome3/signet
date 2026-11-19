@@ -129,3 +129,22 @@ describe("smart-wallet payers (a Safe, as XDC AI wallets are): ERC-1271 checked 
     expect(await isValidContractSignature(node(true), "not-an-address", new Uint8Array(32), "0x00")).toBe(false);
   });
 });
+
+describe("live reads of x402 auth-capture escrow holds (PaymentAuthorized, paymentState)", () => {
+  it("decodes the hold an authorize funded, and the escrow's state; fails closed on anything else", async () => {
+    const { AUTH_CAPTURE_ESCROW, ESCROW_TOPICS, encodePaymentInfo, paymentInfoHash, orderSalt } = await import("../src/core/escrow.js");
+    const info = { operator: "0x" + "a1".repeat(20), payer: AGENT, receiver: SHOP, token: USDC_BASE_SEPOLIA.address, maxAmount: "4300000", preApprovalExpiry: 1795000000, authorizationExpiry: 1795003600, refundExpiry: 1795090000, minFeeBps: 0, maxFeeBps: 0, feeReceiver: "0x" + "00".repeat(20), salt: orderSalt("ab".repeat(32)) };
+    const hash = paymentInfoHash(info, 84532n);
+    const data = "0x" + encodePaymentInfo(info).toString("hex") + (4_300_000n).toString(16).padStart(64, "0") + "00".repeat(12) + "8612dfdc421f80336cd14e8ef9cb1e765db5ab88";
+    const rc = { status: "0x1", logs: [{ address: AUTH_CAPTURE_ESCROW, topics: [ESCROW_TOPICS.PaymentAuthorized, hash], data }] };
+    const state = "0x" + "0".repeat(63) + "1" + (4_300_000n).toString(16).padStart(64, "0") + "0".repeat(64);
+    const reader = (r: unknown) => new BaseChainReader(new BaseRpc("http://node", fakeNode({ eth_getTransactionReceipt: () => r, eth_call: () => state })));
+    expect(await reader(rc).lockFunding("0x01")).toEqual({ lockId: hash, operator: info.operator, owner: AGENT, recipients: [SHOP], token: USDC_BASE_SEPOLIA.address.toLowerCase(), order: info.salt, amount: "4300000" });
+    expect(await reader(rc).escrowState(hash)).toEqual({ hasCollectedPayment: true, capturableAmount: 4_300_000n, refundableAmount: 0n });
+    // A look-alike event from another contract, a failed transaction, or another token: not a hold.
+    expect(await reader({ ...rc, logs: [{ ...rc.logs[0], address: "0x" + "99".repeat(20) }] }).lockFunding("0x01")).toBeUndefined();
+    expect(await reader({ ...rc, status: "0x0" }).lockFunding("0x01")).toBeUndefined();
+    const otherToken = "0x" + encodePaymentInfo({ ...info, token: "0x" + "77".repeat(20) }).toString("hex") + data.slice(2 + 12 * 64);
+    expect(await reader({ ...rc, logs: [{ ...rc.logs[0], data: otherToken }] }).lockFunding("0x01")).toBeUndefined();
+  });
+});

@@ -13,6 +13,20 @@ import {
   type EvmWalletReader,
   type TransferAuthorization,
 } from "../core/evm.js";
+import {
+  AUTH_CAPTURE_ESCROW,
+  EIP3009_TOKEN_COLLECTOR,
+  escrowRequirements,
+  createEscrowPayment,
+  paymentInfoHash,
+  receiveAuthorizationSigner,
+  signatureNonce,
+  type EscrowState,
+  type PaymentInfo,
+  type ReceiveAuthorization,
+} from "../core/escrow.js";
+import type { EscrowChain, SignetEscrowOperator } from "../evm/escrow-operator.js";
+import { HOLD_SCHEME } from "../core/hold.js";
 import type { PaymentRail } from "../core/types.js";
 
 /**
@@ -86,8 +100,156 @@ export class MockBase {
 
   /** Transfers in a transaction (for receipts): the authorization nonce stands in for a memo. */
   transfers(txHash: string) {
-    const l = this.logs.find((x) => x.txHash === txHash);
-    return l ? [{ from: l.from, to: l.to, asset: this.usdc, amount: l.value.toString(), authNonce: l.nonce }] : undefined;
+    const l = this.logs.filter((x) => x.txHash === txHash);
+    return l.length ? l.map((x) => ({ from: x.from, to: x.to, asset: this.usdc, amount: x.value.toString(), authNonce: x.nonce })) : undefined;
+  }
+
+  // ---- AuthCaptureEscrow (base/commerce-payments v1.1), as the contract runs it --------------------------
+  /** Escrowed funds sit in the operator's token store; one address stands for all stores here. */
+  readonly escrowStore = "0x" + "e5".repeat(20);
+  private readonly payments = new Map<string, { info: PaymentInfo; state: EscrowState }>();
+  /** Escrow transactions: what each did, for receipts (authorize funds a hold). */
+  readonly escrowTxs = new Map<string, { op: "authorize" | "capture" | "void" | "reclaim"; hash: string; amount: bigint }>();
+  private chainNow = () => Math.floor(Date.now() / 1000);
+  /** Test hook: the escrow's block time (seconds). */
+  setChainTime(f: () => number) {
+    this.chainNow = f;
+  }
+  private move(txHash: string, from: string, to: string, v: bigint, nonce = "0x" + "00".repeat(32)) {
+    if (this.balance(from) < v) throw new Error("transfer_amount_exceeds_balance");
+    this.balances.set(this.key(from), this.balance(from) - v);
+    this.mint(to, v);
+    this.logs.push({ txHash, from, to, value: v, nonce, time: Date.now() });
+  }
+  private paymentOf(info: PaymentInfo) {
+    return this.payments.get(paymentInfoHash(info, this.domain.chainId).toLowerCase());
+  }
+
+  /** The escrow's chain interface (onlySender checks, expiries, capturable/refundable amounts). */
+  escrow(): EscrowChain {
+    const base = this;
+    const tx = () => "0x" + randomHex(32);
+    return {
+      escrow: AUTH_CAPTURE_ESCROW,
+      chainId: base.domain.chainId,
+      async authorize(sender, info, amount, collectorData) {
+        if (!sameAddress(sender, info.operator)) throw new Error("InvalidSender");
+        if (amount <= 0n || amount > BigInt(info.maxAmount)) throw new Error("ExceedsMaxAmount");
+        const now = base.chainNow();
+        if (now >= info.preApprovalExpiry) throw new Error("AfterPreApprovalExpiry");
+        if (info.preApprovalExpiry > info.authorizationExpiry || info.authorizationExpiry > info.refundExpiry) throw new Error("InvalidExpiries");
+        if (info.maxFeeBps > 10_000 || info.minFeeBps > info.maxFeeBps) throw new Error("InvalidFeeBpsRange");
+        const hash = paymentInfoHash(info, base.domain.chainId).toLowerCase();
+        if (base.payments.get(hash)?.state.hasCollectedPayment) throw new Error("PaymentAlreadyCollected");
+        // ERC3009PaymentCollector: token.receiveWithAuthorization(payer, collector, amount, 0, preApprovalExpiry, payer-agnostic nonce, sig).
+        const a: ReceiveAuthorization = { from: info.payer, to: EIP3009_TOKEN_COLLECTOR, value: amount.toString(), validAfter: "0", validBefore: String(info.preApprovalExpiry), nonce: signatureNonce(info, base.domain.chainId) };
+        if (!base.signedReceive(a, collectorData)) throw new Error("invalid_signature");
+        const n = base.key(a.from) + ":" + a.nonce.toLowerCase();
+        if (base.usedNonces.has(n)) throw new Error("authorization_used");
+        const h = tx();
+        base.move(h, info.payer, base.escrowStore, amount, a.nonce);
+        base.usedNonces.add(n);
+        base.payments.set(hash, { info: { ...info }, state: { hasCollectedPayment: true, capturableAmount: amount, refundableAmount: 0n } });
+        base.escrowTxs.set(h, { op: "authorize", hash, amount });
+        return h;
+      },
+      async capture(sender, info, amount) {
+        if (!sameAddress(sender, info.operator)) throw new Error("InvalidSender");
+        if (amount <= 0n) throw new Error("ZeroAmount");
+        if (base.chainNow() >= info.authorizationExpiry) throw new Error("AfterAuthorizationExpiry");
+        const p = base.paymentOf(info);
+        if (!p || p.state.capturableAmount < amount) throw new Error("InsufficientAuthorization");
+        p.state.capturableAmount -= amount;
+        p.state.refundableAmount += amount;
+        const h = tx();
+        base.move(h, base.escrowStore, info.receiver, amount);
+        base.escrowTxs.set(h, { op: "capture", hash: paymentInfoHash(info, base.domain.chainId).toLowerCase(), amount });
+        return h;
+      },
+      async void(sender, info) {
+        if (!sameAddress(sender, info.operator)) throw new Error("InvalidSender");
+        const p = base.paymentOf(info);
+        const amount = p?.state.capturableAmount ?? 0n;
+        if (!p || amount === 0n) throw new Error("ZeroAuthorization");
+        p.state.capturableAmount = 0n;
+        const h = tx();
+        base.move(h, base.escrowStore, info.payer, amount);
+        base.escrowTxs.set(h, { op: "void", hash: paymentInfoHash(info, base.domain.chainId).toLowerCase(), amount });
+        return h;
+      },
+      async reclaim(sender, info) {
+        if (!sameAddress(sender, info.payer)) throw new Error("InvalidSender");
+        if (base.chainNow() < info.authorizationExpiry) throw new Error("BeforeAuthorizationExpiry");
+        const p = base.paymentOf(info);
+        const amount = p?.state.capturableAmount ?? 0n;
+        if (!p || amount === 0n) throw new Error("ZeroAuthorization");
+        p.state.capturableAmount = 0n;
+        const h = tx();
+        base.move(h, base.escrowStore, info.payer, amount);
+        base.escrowTxs.set(h, { op: "reclaim", hash: paymentInfoHash(info, base.domain.chainId).toLowerCase(), amount });
+        return h;
+      },
+      async state(hash) {
+        const p = base.payments.get(hash.toLowerCase());
+        return p && { ...p.state };
+      },
+    };
+  }
+
+  /** ReceiveWithAuthorization signed by `from`, or by an owner of `from` (1-of-n Safe, ERC-1271). */
+  private signedReceive(a: ReceiveAuthorization, signature: string): boolean {
+    const signer = receiveAuthorizationSigner(a, this.domain, signature);
+    if (!signer) return false;
+    if (sameAddress(signer, a.from)) return true;
+    return !!this.wallets.get(this.key(a.from))?.some((o) => sameAddress(o, signer));
+  }
+
+  /** The hold an escrow authorize funded (receipts check it like a Concordium lock); `order` is the order's salt. */
+  lockFunding(txHash: string) {
+    const t = this.escrowTxs.get(txHash);
+    const p = t?.op === "authorize" ? this.payments.get(t.hash) : undefined;
+    if (!t || !p) return undefined;
+    return { lockId: t.hash, owner: p.info.payer, token: p.info.token, recipients: [p.info.receiver], amount: t.amount.toString(), order: p.info.salt, operator: p.info.operator };
+  }
+
+  /**
+   * x402 auth-capture on EVM with Signet's operator: the merchant's facilitator hands the payer's
+   * authorization to the arbiter's operator, which checks it and submits authorize itself.
+   */
+  escrowRail(operator: SignetEscrowOperator, signerKeyHex?: string, signerAddress?: string): PaymentRail {
+    const base = this;
+    const exact = this.rail(signerKeyHex, signerAddress);
+    return {
+      network: BASE_SEPOLIA,
+      async requirements(i) {
+        if (!i.hold) return exact.requirements(i);
+        if (!sameAddress(i.asset, base.usdc)) throw new Error(`asset ${i.asset} is not USDC`);
+        return escrowRequirements(base.domain, BASE_SEPOLIA, { payTo: i.payTo, amount: i.amount, maxTimeoutSeconds: i.maxTimeoutSeconds, terms: { ...i.hold, operator: operator.address } });
+      },
+      async createPayment(req) {
+        if (req.scheme !== HOLD_SCHEME) return exact.createPayment(req);
+        if (!signerKeyHex || !signerAddress) throw new Error("rail has no signer");
+        return createEscrowPayment(base.domain, req, { privateKeyHex: signerKeyHex, address: signerAddress });
+      },
+      async verify(p, req): Promise<VerifyResponse> {
+        if (req.scheme !== HOLD_SCHEME) return exact.verify(p, req);
+        const c = operator.check(p, req);
+        if (!c.ok) return { isValid: false, invalidReason: c.reason, payer: c.payer };
+        if (base.balance(c.payer) < BigInt(req.amount)) return { isValid: false, invalidReason: "insufficient_funds", payer: c.payer };
+        return { isValid: true, payer: c.payer };
+      },
+      async settle(p, req): Promise<SettleResponse> {
+        if (req.scheme !== HOLD_SCHEME) return exact.settle(p, req);
+        try {
+          const r = await operator.authorize(p, req);
+          return { success: true, transaction: r.tx, network: BASE_SEPOLIA, payer: r.payer, amount: req.amount, extensions: { [HOLD_SCHEME]: { lockId: r.hash } } };
+        } catch (e) {
+          return { success: false, errorReason: (e as Error).message, transaction: "", network: BASE_SEPOLIA, payer: (p.payload?.authorization as { from?: string } | undefined)?.from };
+        }
+      },
+      payerNonce: exact.payerNonce,
+      explorerTx: exact.explorerTx,
+    };
   }
 
   /** x402 exact on EVM. With a signing key, the buyer side; the merchant side needs none. */
