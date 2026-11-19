@@ -115,6 +115,10 @@ chargebacks, manual refunds, and agents blocked from paying at all).
 **For people**
 - **The app**: the owner's page (allowance, approval cards, tasks, orders with trust pills, Stop, evidence)
   and the merchant's console. `npm run app` runs both, offline or (`-- --live`) on testnet.
+- **Refusal-rate alert** (EU AI Act Art. 26(5)): when at least 3 attempts in an hour are refused, and they
+  are at least half of all attempts, the owner page says what is being refused and offers Stop. Refused
+  attempts include merchant refusals, the owner's declines and invoices the agent tried to pay. Repeated
+  refusals mean the agent is being steered or is set up wrong. The thresholds are configurable.
 
 ## How we know it holds
 
@@ -140,7 +144,7 @@ chargebacks, manual refunds, and agents blocked from paying at all).
 
 ```bash
 npm install
-npm test               # 441 tests: unit, property, model-based, chaos, end-to-end
+npm test               # 444 tests: unit, property, model-based, chaos, end-to-end
 npm run demo           # 9 scenarios on a local mock of Concordium
 npm run demo:attacks   # "try to break it": 9 published attacks, a compromised agent, all refused
 npm run app            # owner page http://127.0.0.1:4040, merchant console :4041

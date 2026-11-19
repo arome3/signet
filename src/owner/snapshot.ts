@@ -39,6 +39,30 @@ export interface OwnerOrder {
   receipt?: { hash: string; merchantUrl?: string };
 }
 
+/**
+ * Human oversight (EU AI Act Art. 26(5) and Art. 14(4)(e)): a deployer that has reason to think the system
+ * presents a risk suspends it. A run of refusals is that reason in Signet: merchants refusing the agent again
+ * and again means it is being steered (a hidden prompt, a cloned shop, an inflated price) or misconfigured.
+ * The owner page raises an alert and points to Stop when, inside the window, at least `minRefusals` attempts
+ * were refused and refusals are at least `rate` of all attempts.
+ */
+export interface RefusalAlertPolicy {
+  windowMinutes: number;
+  minRefusals: number;
+  rate: number;
+}
+export const DEFAULT_REFUSAL_ALERT: RefusalAlertPolicy = { windowMinutes: 60, minRefusals: 3, rate: 0.5 };
+
+export interface RefusalAlert {
+  refused: number;
+  attempts: number;
+  windowMinutes: number;
+  /** Most frequent refusal reasons in the window, most frequent first. */
+  reasons: { reason: string; count: number }[];
+  /** The first refusal in the window. */
+  since: string;
+}
+
 export interface OwnerSnapshot {
   agent: string;
   owner: string;
@@ -51,16 +75,46 @@ export interface OwnerSnapshot {
   /** Refusals that happened before any order existed (for example the agent's own credential check). */
   standalone: { at: string; reasons: string[] }[];
   ledger: { entries: number; head?: string };
+  /** Set when refusals in the recent window cross the policy: the owner should consider Stop. */
+  alert?: RefusalAlert;
+}
+
+/**
+ * Refusals against attempts in the window ending `now`: orders by when they started (refused by a merchant or
+ * the agent's own checks, or declined by the owner), plus refused attempts that never became an order.
+ */
+export function refusalAlert(orders: OwnerOrder[], standalone: OwnerSnapshot["standalone"], now: Date, policy: RefusalAlertPolicy = DEFAULT_REFUSAL_ALERT): RefusalAlert | undefined {
+  const from = now.getTime() - policy.windowMinutes * 60_000;
+  const inWindow = (t: string) => {
+    const x = Date.parse(t);
+    return x >= from && x <= now.getTime();
+  };
+  const refusals = [
+    ...orders.filter((o) => inWindow(o.at) && (o.status === "refused" || o.status === "declined")).map((o) => ({ at: o.at, reasons: o.status === "declined" ? ["owner_declined", ...o.reasons] : o.reasons })),
+    ...standalone.filter((x) => inWindow(x.at)),
+  ];
+  const attempts = orders.filter((o) => inWindow(o.at)).length + standalone.filter((x) => inWindow(x.at)).length;
+  if (refusals.length < policy.minRefusals || attempts === 0 || refusals.length / attempts < policy.rate) return undefined;
+  const counts = new Map<string, number>();
+  for (const r of refusals) for (const reason of new Set(r.reasons.length ? r.reasons : ["refused"])) counts.set(reason, (counts.get(reason) ?? 0) + 1);
+  return {
+    refused: refusals.length,
+    attempts,
+    windowMinutes: policy.windowMinutes,
+    reasons: [...counts].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count || a.reason.localeCompare(b.reason)).slice(0, 3),
+    since: refusals.map((r) => r.at).sort()[0],
+  };
 }
 
 const big = (v: unknown) => (typeof v === "string" && /^\d+$/.test(v) ? BigInt(v) : 0n);
 const strs = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
 
-export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMandate, now = new Date()): OwnerSnapshot {
+export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMandate, now = new Date(), alertPolicy: RefusalAlertPolicy = DEFAULT_REFUSAL_ALERT): OwnerSnapshot {
   const m = signed.mandate;
   const day = utcDay(now);
   const orders = new Map<string, OwnerOrder>();
   const standalone: OwnerSnapshot["standalone"] = [];
+  const otherRefusals: OwnerSnapshot["standalone"] = [];
   let spent = 0n;
   let refunded = 0n;
   let reserved = 0n;
@@ -83,6 +137,8 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
     }
     if (!e.orderId) {
       if (e.type === "mandate_check" && d.decision === "deny") standalone.push({ at: e.ts, reasons: strs(d.reasons) });
+      // An invoice the agent tried to pay (never an order): refused, it still counts towards the refusal alert.
+      if (e.type === "agent_action" && d.tool === "pay_invoice" && strs(d.refused).length) otherRefusals.push({ at: e.ts, reasons: strs(d.refused) });
       continue;
     }
     const o = order(e);
@@ -198,6 +254,10 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
       return { day, spent: spent.toString(), refunded: refunded.toString(), remaining: (daily > used ? daily - used : 0n).toString(), ...(reserved ? { reserved: reserved.toString() } : {}) };
     })(),
     orders: [...orders.values()].sort((a, b) => (a.at < b.at ? 1 : -1)),
+    ...(() => {
+      const alert = refusalAlert([...orders.values()], [...standalone, ...otherRefusals], now, alertPolicy);
+      return alert ? { alert } : {};
+    })(),
     standalone: standalone.reverse(),
     ledger: { entries: entries.length, head },
   };

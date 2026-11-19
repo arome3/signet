@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { randomHex } from "../core/canonical.js";
 import { buildDisputeFile, type DisputeFile } from "../core/dispute.js";
 import { trustCardLink } from "../core/trustcard.js";
+import type { RefusalAlertPolicy } from "./snapshot.js";
 import { buildEvidencePack, evidenceMarkdown } from "../core/evidence.js";
 import type { AuditLedger } from "../core/ledger.js";
 import type { SignedMandate } from "../core/mandate.js";
@@ -25,6 +26,8 @@ export interface OwnerBackend {
   /** The agent's ledger, read fresh on every call (a live run may be appending from another process). */
   ledger(): AuditLedger;
   explorer?: (tx: string) => string;
+  /** When the page raises the refusal-rate alert (default: 3 or more refusals, at least half of attempts, in 60 minutes). */
+  refusalAlert?: RefusalAlertPolicy;
   /** The public verifier (e.g. https://signet.arnen.ai): each paid order links to its trust card there. */
   verifierUrl?: string;
   /** The mandate credential's status, read from chain. */
@@ -204,7 +207,7 @@ export class OwnerConsole implements PresentationWallet {
     } catch {
       credential = "unverifiable";
     }
-    const snap = ownerSnapshot(this.b.ledger().all, this.b.mandate);
+    const snap = ownerSnapshot(this.b.ledger().all, this.b.mandate, new Date(), this.b.refusalAlert);
     const explorer = this.b.explorer;
     return {
       ...snap,
@@ -337,6 +340,7 @@ button.primary{background:var(--jasper);border-color:var(--jasper);color:var(--o
 .cblue{color:var(--cblue);border:1px solid var(--cblue);background:transparent}
 #msg{min-height:23px;margin-top:12px}
 .empty{color:var(--muted);margin-top:16px}
+.sheet.alert{border-top-color:var(--danger)}
 .sheet{margin-top:24px;padding:24px;border:1px solid var(--line);border-top:3px solid var(--brass);border-radius:14px;background:var(--raised);box-shadow:var(--shadow)}
 .sheet h2{font-size:19px;margin:6px 0 4px}
 .sheet p{margin:4px 0}
@@ -361,6 +365,7 @@ details p{font:400 13px/20px "Red Hat Mono",ui-monospace,monospace;word-break:br
 <h1 id="title">${esc(agentName)}'s allowance</h1>
 <p class="lead" id="lead">Loading…</p>
 <div id="approvals"></div>
+<div id="alert" role="alert"></div>
 
 <div class="meter"><div class="row" style="justify-content:space-between"><span class="label">Spent today</span><span id="state"></span></div>
 <div class="row" style="align-items:baseline;gap:12px;margin-top:8px"><span class="big" id="spent">–</span><span class="caption" id="of"></span></div>
@@ -452,6 +457,16 @@ function render() {
     ["Pays", L.verifiedBusinessesOnly ? "verified businesses only" : "verified merchants"], ["Until", new Date(L.validUntil).toUTCString().slice(5, 16)],
   ];
   setHTML("limits", dl.map(([k, v]) => '<div><dt class="label">' + esc(k) + '</dt><dd>' + esc(v) + '</dd></div>').join(""));
+
+  // Human oversight (EU AI Act Art. 26(5)): a run of refusals is a reason to suspend; the page says so and points to Stop.
+  const A = S.alert;
+  setHTML("alert", A && S.credentialState !== "revoked"
+    ? '<div class="sheet alert"><div class="label">Check on ' + esc(S.agentName) + '</div><h2>' + A.refused + ' of ' + A.attempts + ' purchase' + (A.attempts === 1 ? "" : "s") + ' refused in the last ' + (A.windowMinutes >= 60 && A.windowMinutes % 60 === 0 ? (A.windowMinutes === 60 ? "hour" : A.windowMinutes / 60 + " hours") : A.windowMinutes + " minutes") + '</h2>' +
+      '<p>Mostly ' + A.reasons.map((r) => say(r.reason) + (r.count > 1 ? " (" + r.count + "×)" : "")).join(", ") + '. Merchants refused each one, so no money moved. But this many refusals can mean ' + esc(S.agentName) + ' is being steered by a hidden instruction, a copycat shop or a fake price, or that its setup is wrong.</p>' +
+      '<p class="caption">You can stop it everywhere now and resume later. The EU AI Act asks whoever deploys an AI system to suspend it when they have reason to think it is a risk (Art. 26(5)).</p>' +
+      ((S.canStop || S.walletStop) && S.credentialState !== "none" ? '<div class="row"><button class="danger" id="alertStop">Review and stop ' + esc(S.agentName) + '</button></div>' : S.credentialState === "none" ? '<p class="caption">This mandate has no Stop switch. Sign a new one with a credential registry to be able to stop it from here.</p>' : "") + '</div>'
+    : "");
+  if ($("alertStop")) $("alertStop").onclick = () => { $("stopbox").scrollIntoView({ behavior: "smooth", block: "center" }); if (!confirming) $("stopBtn").click(); };
 
   if (S.credentialState === "none") {
     $("stopTitle").textContent = "No Stop switch";
