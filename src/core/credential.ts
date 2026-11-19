@@ -36,6 +36,8 @@ export interface CredentialRegistryReader {
   /** The instance's owner (the account that created it, the issuer) and its module reference. */
   registry(address: string): Promise<{ owner: string; module: string } | undefined>;
   status(address: string, holderKey: string): Promise<CredentialState | undefined>;
+  /** The status as of a past block (CIS-4 view invoked at that block): was the credential active when the agent paid? */
+  statusAt?(address: string, holderKey: string, blockHash: string): Promise<CredentialState | undefined>;
   entry(address: string, holderKey: string): Promise<CredentialEntryView | undefined>;
   /** The registry's issuer public key (hex Ed25519): it signs the AP2 open mandates for this credential. */
   issuerKey?(address: string): Promise<string | undefined>;

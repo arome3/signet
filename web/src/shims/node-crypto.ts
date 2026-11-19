@@ -21,3 +21,15 @@ export function createHash(alg: string) {
 export function randomBytes(n: number) {
   return Buffer.from(crypto.getRandomValues(new Uint8Array(n)));
 }
+
+// Signing and synchronous Ed25519 are Node-only. Core modules that import them still load in the browser;
+// calling one throws, and every check that catches the throw fails (fail closed). Browser code verifies
+// Ed25519 with WebCrypto instead (web/src/verify.ts).
+const nodeOnly = (name: string) => () => {
+  throw new Error(`${name} is not available in the browser`);
+};
+export const verify = nodeOnly("crypto.verify");
+export const sign = nodeOnly("crypto.sign");
+export const createPublicKey = nodeOnly("crypto.createPublicKey");
+export const createPrivateKey = nodeOnly("crypto.createPrivateKey");
+export const generateKeyPairSync = nodeOnly("crypto.generateKeyPairSync");

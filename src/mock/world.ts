@@ -119,10 +119,18 @@ export class MockWorld {
   /** Next nonce per account, and sender/block of every account transaction (for spend proofs). */
   nonces = new Map<string, bigint>();
   txIndex = new Map<string, { sender: string; blockHeight: bigint; blockTime: number }>();
+  blockTimes = new Map<bigint, number>();
+  /** A block of its own for a transaction that does not use an account nonce here (e.g. the owner's Stop). */
+  private nextBlock(): bigint {
+    this.height += 1n;
+    this.blockTimes.set(this.height, Date.now());
+    return this.height;
+  }
 
   /** An account transaction lands in a new block and uses the sender's next nonce. */
   recordTx(txHash: string, sender: string) {
     this.height += 1n;
+    this.blockTimes.set(this.height, Date.now());
     this.nonces.set(sender, this.nextNonce(sender) + 1n);
     this.txIndex.set(txHash, { sender, blockHeight: this.height, blockTime: Date.now() });
   }
@@ -230,7 +238,7 @@ export class MockWorld {
   }
 
   /** CIS-4 credential registries (Web3 ID), keyed by contract address "index,subindex". */
-  credentialRegistries = new Map<string, { owner: string; module: string; issuerKey?: string; entries: Map<string, { info: CredentialEntryView; revoked: boolean }> }>();
+  credentialRegistries = new Map<string, { owner: string; module: string; issuerKey?: string; entries: Map<string, { info: CredentialEntryView; revoked: boolean; since: bigint; changes: { height: bigint; revoked: boolean }[] }> }>();
   private nextContract = 9000;
 
   /** Like init_credential_registry: the sender becomes the registry's owner and issuer. */
@@ -250,7 +258,7 @@ export class MockWorld {
   registerCredential(sender: string, registry: string, info: CredentialEntryView) {
     const r = this.issuerRegistry(sender, registry);
     if (r.entries.has(info.holderKey)) throw new Error("CredentialAlreadyExists");
-    r.entries.set(info.holderKey, { info, revoked: false });
+    r.entries.set(info.holderKey, { info, revoked: false, since: this.nextBlock(), changes: [] });
   }
 
   /** revokeCredentialIssuer (the owner's Stop). */
@@ -258,6 +266,7 @@ export class MockWorld {
     const e = this.issuerRegistry(sender, registry).entries.get(holderKey);
     if (!e) throw new Error("CredentialNotFound");
     e.revoked = true;
+    e.changes.push({ height: this.nextBlock(), revoked: true });
   }
 
   /** The template's restoreCredential (issuer only). */
@@ -265,6 +274,7 @@ export class MockWorld {
     const e = this.issuerRegistry(sender, registry).entries.get(holderKey);
     if (!e) throw new Error("CredentialNotFound");
     e.revoked = false;
+    e.changes.push({ height: this.nextBlock(), revoked: false });
   }
 
   credentialReader(): CredentialRegistryReader {
@@ -285,6 +295,18 @@ export class MockWorld {
         return "active";
       },
       entry: async (address, holderKey) => world.credentialRegistries.get(address)?.entries.get(holderKey)?.info,
+      statusAt: async (address, holderKey, blockHash): Promise<CredentialState | undefined> => {
+        const m = /^mock-block-(\d+)$/.exec(blockHash);
+        const e = world.credentialRegistries.get(address)?.entries.get(holderKey);
+        if (!m || !e) return undefined;
+        const h = BigInt(m[1]);
+        if (h < e.since) return undefined;
+        const t = world.blockTimes.get(h) ?? Date.now();
+        if ([...e.changes].reverse().find((c) => c.height <= h)?.revoked) return "revoked";
+        if (t < e.info.validFrom) return "not_activated";
+        if (e.info.validUntil !== undefined && t > e.info.validUntil) return "expired";
+        return "active";
+      },
     };
   }
 
@@ -584,6 +606,10 @@ export class MockWorld {
       lockFunding: async (txHash) => {
         const f = this.lockFundings.get(txHash);
         return f && { ...f, recipients: [...f.recipients] };
+      },
+      txBlock: async (txHash) => {
+        const t = this.txIndex.get(txHash);
+        return t && { hash: `mock-block-${t.blockHeight}`, height: t.blockHeight, time: t.blockTime };
       },
     };
   }

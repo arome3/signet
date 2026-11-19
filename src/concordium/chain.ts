@@ -27,6 +27,17 @@ export class ConcordiumChainReader implements ChainReader {
     }
   }
 
+  async txBlock(txHash: string) {
+    try {
+      const st = await this.grpc.getBlockItemStatus(TransactionHash.fromHexString(txHash));
+      if (st.status !== TransactionStatusEnum.Finalized || !st.outcome) return undefined;
+      const info = await this.grpc.getBlockInfo(st.outcome.blockHash);
+      return { hash: BlockHash.toHexString(st.outcome.blockHash), height: BigInt(info.blockHeight), time: new Date(info.blockSlotTime).getTime() };
+    } catch {
+      return undefined;
+    }
+  }
+
   async registeredData(txHash: string) {
     const s = await this.finalizedSummary(txHash);
     if (s?.transactionType !== TransactionKindString.RegisterData || !s.sender || typeof s.dataRegistered?.data !== "string") return undefined;

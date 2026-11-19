@@ -5,6 +5,7 @@ import { randomHex } from "../core/canonical.js";
 import type { BadgeProof, Challenge } from "../core/challenge.js";
 import { utcDay } from "../core/mandate.js";
 import type { ClearingRecord } from "../core/clearing.js";
+import type { SignedMandate } from "../core/mandate.js";
 import type { Order, Receipt } from "../core/protocol.js";
 
 /**
@@ -29,6 +30,8 @@ export interface Pending {
   /** Negotiation so far on this quote: the round reached, the merchant's current ask, the listed total. */
   negotiation?: { round: number; ask: string; list: string };
   paid?: Receipt;
+  /** The owner-signed (root) mandate checked at payment, served in the receipt's trust bundle. */
+  mandate?: SignedMandate;
 }
 
 /** An order after payment: its clearing record (delivery note, complaint, bond, ruling) and who paid. */

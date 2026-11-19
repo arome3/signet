@@ -6,7 +6,8 @@ import { createRoot } from "react-dom/client";
 import type { ReceiptProof } from "../../src/core/protocol.js";
 import { DISPUTE_CHECK_LABELS, type DisputeFile, type DisputeVerification } from "../../src/core/dispute.js";
 import { formatAmount } from "../../src/core/mandate.js";
-import { NETWORK, verifyDisputeInBrowser, verifyInBrowser, type VerifyResult } from "./verify.js";
+import { isTrustBundle, TRUST_LABELS, type TrustCard, type TrustSection } from "../../src/core/trustcard.js";
+import { fetchTrustBundle, NETWORK, verifyDisputeInBrowser, verifyInBrowser, verifyTrustInBrowser, type VerifyResult } from "./verify.js";
 
 const SAMPLES = ["ord_936ded396b24", "ord_5456e039c4dd", "ord_03eae0ebd2d7"];
 
@@ -42,11 +43,12 @@ function short(s?: string, n = 10) {
   return s ? (s.length > 2 * n ? `${s.slice(0, n)}…${s.slice(-6)}` : s) : "–";
 }
 
-type Parsed = { kind: "receipt"; proof: ReceiptProof } | { kind: "dispute"; file: DisputeFile };
+type Parsed = { kind: "receipt"; proof: ReceiptProof } | { kind: "dispute"; file: DisputeFile } | { kind: "trust"; bundle: unknown };
 
 function parse(json: string): Parsed {
   const v = JSON.parse(json) as Record<string, unknown>;
   if (v?.kind === "signet-dispute-file") return { kind: "dispute", file: v as unknown as DisputeFile };
+  if (isTrustBundle(v)) return { kind: "trust", bundle: v };
   if (v?.receipt && v?.entry && v?.anchor) return { kind: "receipt", proof: v as unknown as ReceiptProof };
   throw new Error("not a Signet receipt proof (receipt, entry, anchor, path) or dispute file (kind: signet-dispute-file)");
 }
@@ -58,11 +60,13 @@ function App() {
   const [result, setResult] = useState<VerifyResult>();
   const [proof, setProof] = useState<ReceiptProof>();
   const [dispute, setDispute] = useState<{ file: DisputeFile; v: DisputeVerification }>();
+  const [trust, setTrust] = useState<{ card: TrustCard; from?: string }>();
 
-  const run = async (json: string) => {
+  const run = async (json: string, expectHash?: string, from?: string) => {
     setError(undefined);
     setResult(undefined);
     setDispute(undefined);
+    setTrust(undefined);
     let p: Parsed;
     try {
       p = parse(json);
@@ -75,6 +79,8 @@ function App() {
       if (p.kind === "receipt") {
         setProof(p.proof);
         setResult(await verifyInBrowser(p.proof));
+      } else if (p.kind === "trust") {
+        setTrust({ card: await verifyTrustInBrowser(p.bundle, expectHash), from });
       } else {
         setDispute({ file: p.file, v: await verifyDisputeInBrowser(p.file) });
       }
@@ -105,8 +111,27 @@ function App() {
     await run(t);
   };
 
+  // signet.arnen.ai/r/<receipt-hash>?m=<merchant origin>: the receipt's trust card, from its merchant.
+  const openLink = async (hash: string, merchant?: string) => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const { bundle, from } = await fetchTrustBundle(hash, merchant);
+      const t = JSON.stringify(bundle, null, 2);
+      setText(t);
+      await run(t, hash, from);
+    } catch (e) {
+      setError(`Could not fetch the trust card for ${hash.slice(0, 12)}…: ${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   useEffect(() => {
-    const u = new URLSearchParams(location.search).get("r");
+    const q = new URLSearchParams(location.search);
+    const link = /^\/r\/([0-9a-fA-F]{64})\/?$/.exec(location.pathname);
+    if (link) return void openLink(link[1].toLowerCase(), q.get("m") ?? undefined);
+    const u = q.get("r");
     if (u && /^https:\/\//.test(u)) void load(u);
   }, []);
 
@@ -200,6 +225,7 @@ function App() {
       )}
 
       {dispute && <DisputeCard file={dispute.file} v={dispute.v} />}
+      {trust && <TrustCardView card={trust.card} from={trust.from} />}
 
       <footer className="muted small">
         Signet · proof of authorization and clearing for AI agent payments ·{" "}
@@ -208,6 +234,92 @@ function App() {
         </a>
       </footer>
     </main>
+  );
+}
+
+const SECTIONS: { key: TrustSection; title: string }[] = [
+  { key: "receipt", title: "Receipt and payment" },
+  { key: "log", title: "Witnessed log" },
+  { key: "authority", title: "Who authorised it" },
+  { key: "clearing", title: "After payment" },
+];
+const STEP: Record<TrustCard["clearing"][number]["step"], string> = {
+  paid: "Paid",
+  held: "Held (pay on delivery)",
+  delivered: "Delivered (merchant's signed note)",
+  captured: "Captured from the hold",
+  released: "Rest released to the payer",
+  disputed: "Complaint filed",
+  refunded: "Refunded",
+  rejected: "Complaint rejected",
+};
+
+function TrustCardView({ card, from }: { card: TrustCard; from?: string }) {
+  const tx = (h?: string) =>
+    h ? (
+      <a href={NETWORK.explorer(h)} target="_blank" rel="noreferrer">
+        {short(h, 10)}
+      </a>
+    ) : null;
+  const failedCount = card.checks.filter((c) => !c.ok).length;
+  return (
+    <section className={`card ${card.ok ? "good" : "bad"}`} aria-live="polite">
+      <div className="verdict">
+        <span className="badge">{card.ok ? "Every check passed" : `${failedCount} of ${card.checks.length} checks not passed`}</span>
+        <span className="muted">
+          trust card for receipt {short(card.receiptHash, 10)}
+          {from ? ` · material from ${from}` : ""}
+        </span>
+      </div>
+      {card.credential && (
+        <p className="muted small">
+          Mandate credential: {card.credential.atPayment ?? "unknown"} when the agent paid{card.credential.now && card.credential.now !== card.credential.atPayment ? `, ${card.credential.now} now` : ""}.
+          {card.finality ? ` Outcome ${card.finality}.` : ""}
+        </p>
+      )}
+      {SECTIONS.map(({ key, title }) => {
+        const rows = card.checks.filter((c) => c.section === key);
+        if (!rows.length && key !== "clearing") return null;
+        return (
+          <div key={key}>
+            <h2>{title}</h2>
+            {key === "clearing" && (
+              <ol className="checks">
+                {card.clearing.map((st, i) => (
+                  <li key={i} className={st.status === "checked" ? "ok" : st.status === "failed" ? "fail" : "warn"}>
+                    <span className="mark" aria-hidden>
+                      {st.status === "checked" ? "✓" : st.status === "failed" ? "✕" : "·"}
+                    </span>
+                    <span className="grow">
+                      {STEP[st.step]} {st.at && <span className="muted">· {st.at}</span>} {tx(st.tx)}
+                    </span>
+                    <span className={`pill${st.status === "checked" ? "" : st.status === "failed" ? " bad" : " warn"}`}>{st.status === "shown" ? "shown, nothing to check" : st.status}</span>
+                  </li>
+                ))}
+              </ol>
+            )}
+            {rows.length > 0 && (
+              <ul className="checks">
+                {rows.map((c) => (
+                  <li key={c.check} className={c.ok ? "ok" : "fail"}>
+                    <span className="mark" aria-hidden>
+                      {c.ok ? "✓" : "✕"}
+                    </span>
+                    <span className="grow">
+                      {TRUST_LABELS[c.check] ?? c.check} {c.tx && tx(c.tx)}
+                      {c.detail && <code className="detail">{c.detail}</code>}
+                    </span>
+                    <span className={`pill${c.ok ? "" : " bad"}`}>{c.ok ? "passed" : "failed"}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        );
+      })}
+      {NETWORK.witnessVkeys.length === 0 && <p className="note">This copy of the verifier pins no witness key, so no checkpoint counts as witnessed here.</p>}
+      <p className="muted small">The merchant only supplies the material; your browser checked it against Concordium and the keys pinned in this page. A check that cannot run counts as failed, never as passed.</p>
+    </section>
   );
 }
 

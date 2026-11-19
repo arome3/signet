@@ -33,6 +33,7 @@ async function liveBackend(): Promise<OwnerBackend> {
     mandate,
     ledger: () => new AuditLedger(existsSync(ledgerFile) ? ledgerFile : undefined),
     explorer: (tx) => explorerTx(cfg, tx),
+    verifierUrl: process.env.SIGNET_VERIFIER_URL,
     credentialStatus: async () => (sw ? sw.status() : ref ? "unverifiable" : "none"),
     stop: sw && owner ? () => sw.stop() : undefined,
     resume: sw && owner ? () => sw.resume() : undefined,

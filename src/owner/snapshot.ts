@@ -35,6 +35,8 @@ export interface OwnerOrder {
   reasons: string[];
   paymentTx?: string;
   refund?: { amount?: string; tx?: string; failed?: string[] };
+  /** The merchant's signed receipt (its hash) and where it was bought: the order's trust card link. */
+  receipt?: { hash: string; merchantUrl?: string };
 }
 
 export interface OwnerSnapshot {
@@ -137,6 +139,12 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
         if (utcDay(new Date(e.ts)) === day && d.asset === m.asset) {
           spent += big(d.amount);
           if (o.delegated) subSpent += big(d.amount);
+        }
+        break;
+      case "delivery":
+        if (typeof d.receiptHash === "string" && /^[0-9a-f]{64}$/.test(d.receiptHash)) {
+          const at = (d.settle as { merchantUrl?: unknown } | undefined)?.merchantUrl;
+          o.receipt = { hash: d.receiptHash, ...(typeof at === "string" ? { merchantUrl: at } : {}) };
         }
         break;
       case "clearing": {

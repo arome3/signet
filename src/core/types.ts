@@ -138,6 +138,8 @@ export interface ChainReader {
   transfers(txHash: string): Promise<{ from: string; to: string; asset: string; amount: string; memo?: string; viaLock?: string; /** EVM: the EIP-3009 nonce, which names the order (core/evm.ts). */ authNonce?: string }[] | undefined>;
   /** The lock a transaction created and funded (pay on delivery), as created. Optional: readers without it cannot verify holds. */
   lockFunding?(txHash: string): Promise<{ lockId: string; owner: string; token: string; recipients: string[]; amount: string; order?: string } | undefined>;
+  /** The finalized block a transaction is in (trust card: the mandate credential's status at that block). */
+  txBlock?(txHash: string): Promise<{ hash: string; height: bigint; time: number } | undefined>;
 }
 
 /**

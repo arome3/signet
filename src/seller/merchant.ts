@@ -30,6 +30,8 @@ import { complaintHash, deliveryShortfall, finality, refundMemo, type ClearingRe
 import type { AnchorSink } from "../core/anchor.js";
 import { H, type DigitalDelivery, type MandateHeader, type Order, type OrderLine, type Receipt, type SignetOffer } from "../core/protocol.js";
 import { buildReceiptProof, signReceipt } from "../core/receipt.js";
+import { inclusionProof as tlogInclusion } from "../core/tlog.js";
+import type { TrustBundle } from "../core/trustcard.js";
 import { MerchantStore } from "./store.js";
 import type { AccountProver, AccountVerifier, AgentRegistry, AttributeProof, AttributeVerifier, BadgeVerdict, ConsentResult, PaymentRail, PresentationChecker, ProofRequester } from "../core/types.js";
 import { checkExternalAuthority, externalAddress, externalAgentId, externalVerdict, isExternalAgentId, keyOf, type ExternalKey, type ExternalKeyReader } from "../core/external-agent.js";
@@ -918,6 +920,7 @@ export function createMerchantApp(cfg: SellerConfig) {
     );
     p.state = "paid";
     p.paid = receipt;
+    if (mandateHeader?.mandate) p.mandate = mandateHeader.mandate;
     store.addReceived(proof.badge, receipt.asset, BigInt(receipt.paid));
     store.save();
     cfg.ledger.append({ type: "payment_settled", actor: cfg.badge, orderId, data: { amount: receipt.paid, asset: receipt.asset, txHash: s.transaction, buyer: proof.badge, direction: "in", ...(holdInfo ? { held: true, lockId: holdInfo.lockId } : {}) } });
@@ -954,6 +957,42 @@ export function createMerchantApp(cfg: SellerConfig) {
     const proof = buildReceiptProof(cfg.ledger, p.paid);
     if (!proof) return res.status(202).json({ status: "pending_anchor", receipt: p.paid });
     res.json(proof);
+  });
+
+  /**
+   * The receipt's trust bundle (core/trustcard.ts), addressed by the receipt's hash: the receipt proof, the
+   * mandate it names, a witnessed checkpoint covering it with the inclusion proof, and the clearing record.
+   * Public by design (it is evidence), so any origin may read it: the verifier runs in the reader's browser.
+   */
+  app.get("/r/:receiptHash", async (req: Request, res: Response) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    const want = String(req.params.receiptHash).toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(want)) return res.status(400).json({ error: "bad_receipt_hash" });
+    const p = [...pending.values()].find((x) => x.paid && hashOf(x.paid) === want);
+    if (!p?.paid) return res.status(404).json({ error: "unknown_receipt" });
+    const proof = buildReceiptProof(cfg.ledger, p.paid);
+    if (!proof) return res.status(202).json({ status: "pending_anchor" });
+    let log: TrustBundle["log"];
+    const l = cfg.log;
+    if (l) {
+      if (!l.publisher.latest || l.publisher.latest.checkpoint.size <= proof.entry.seq) await publishLog();
+      await logChain;
+      const latest = l.publisher.latest;
+      if (latest && latest.checkpoint.size > proof.entry.seq) {
+        const inclusion = tlogInclusion(l.publisher.leaves(latest.checkpoint.size), proof.entry.seq).map((b) => b.toString("base64"));
+        log = { vkey: l.publisher.vkey, note: latest.note, inclusion, ...(latest.anchorTx ? { anchorTx: latest.anchorTx } : {}) };
+      }
+    }
+    const c = clearing.get(p.order.id);
+    const bundle: TrustBundle = {
+      v: 1,
+      kind: "signet-trust-bundle",
+      proof,
+      ...(p.mandate ? { mandate: p.mandate } : {}),
+      ...(log ? { log } : {}),
+      ...(c ? { clearing: { ...structuredClone(c.rec), finality: finality(c.rec) } } : {}),
+    };
+    res.json(bundle);
   });
 
   const view: MerchantView = {

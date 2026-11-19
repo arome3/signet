@@ -1,4 +1,4 @@
-import { AccountAddress, CIS4, CIS4Contract, ContractAddress, ModuleReference, Timestamp, type ConcordiumGRPCClient } from "@concordium/web-sdk";
+import { AccountAddress, BlockHash, CIS4, CIS4Contract, ContractAddress, ModuleReference, Timestamp, type ConcordiumGRPCClient } from "@concordium/web-sdk";
 import type { CredentialEntryView, CredentialRegistryReader, CredentialState } from "../core/credential.js";
 
 /** "index,subindex" -> ContractAddress. */
@@ -36,19 +36,12 @@ export class ConcordiumCredentialReader implements CredentialRegistryReader {
   }
 
   async status(address: string, holderKey: string): Promise<CredentialState | undefined> {
-    const s = await (await this.contract(address)).credentialStatus(holderKey);
-    switch (s) {
-      case CIS4.CredentialStatus.Active:
-        return "active";
-      case CIS4.CredentialStatus.Revoked:
-        return "revoked";
-      case CIS4.CredentialStatus.Expired:
-        return "expired";
-      case CIS4.CredentialStatus.NotActivated:
-        return "not_activated";
-      default:
-        return undefined;
-    }
+    return toState(await (await this.contract(address)).credentialStatus(holderKey));
+  }
+
+  /** The registry's own credentialStatus view, invoked at a past block. */
+  async statusAt(address: string, holderKey: string, blockHash: string): Promise<CredentialState | undefined> {
+    return toState(await (await this.contract(address)).credentialStatus(holderKey, BlockHash.fromHexString(blockHash)));
   }
 
   async entry(address: string, holderKey: string): Promise<CredentialEntryView | undefined> {
@@ -62,5 +55,20 @@ export class ConcordiumCredentialReader implements CredentialRegistryReader {
       metadataUrl: i.metadataUrl.url,
       metadataHash: i.metadataUrl.hash,
     };
+  }
+}
+
+function toState(s: CIS4.CredentialStatus): CredentialState | undefined {
+  switch (s) {
+    case CIS4.CredentialStatus.Active:
+      return "active";
+    case CIS4.CredentialStatus.Revoked:
+      return "revoked";
+    case CIS4.CredentialStatus.Expired:
+      return "expired";
+    case CIS4.CredentialStatus.NotActivated:
+      return "not_activated";
+    default:
+      return undefined;
   }
 }

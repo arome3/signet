@@ -4,6 +4,7 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { randomHex } from "../core/canonical.js";
 import { buildDisputeFile, type DisputeFile } from "../core/dispute.js";
+import { trustCardLink } from "../core/trustcard.js";
 import { buildEvidencePack, evidenceMarkdown } from "../core/evidence.js";
 import type { AuditLedger } from "../core/ledger.js";
 import type { SignedMandate } from "../core/mandate.js";
@@ -24,6 +25,8 @@ export interface OwnerBackend {
   /** The agent's ledger, read fresh on every call (a live run may be appending from another process). */
   ledger(): AuditLedger;
   explorer?: (tx: string) => string;
+  /** The public verifier (e.g. https://signet.arnen.ai): each paid order links to its trust card there. */
+  verifierUrl?: string;
   /** The mandate credential's status, read from chain. */
   credentialStatus(): Promise<StopState>;
   /** Stop: revoke the mandate credential. Resume: restore it. Return the transaction hash, if any. */
@@ -217,6 +220,14 @@ export class OwnerConsole implements PresentationWallet {
       activity: this.activity.slice(-12).reverse(),
       links: explorer
         ? Object.fromEntries(snap.orders.flatMap((o) => [o.paymentTx && [o.paymentTx, explorer(o.paymentTx)], o.refund?.tx && [o.refund.tx, explorer(o.refund.tx)]].filter(Boolean) as [string, string][]))
+        : {},
+      trustLinks: this.b.verifierUrl
+        ? Object.fromEntries(
+            snap.orders.flatMap((o) => {
+              const origin = o.receipt?.merchantUrl && /^https:\/\//.test(o.receipt.merchantUrl) ? new URL(o.receipt.merchantUrl).origin : undefined;
+              return o.receipt ? [[o.orderId, trustCardLink(this.b.verifierUrl!, o.receipt.hash, origin)]] : [];
+            }),
+          )
         : {},
     };
   }
@@ -488,7 +499,7 @@ function render() {
     if (o.negotiatedFrom && o.total) facts.push("Negotiated by " + esc(S.agentName) + ": " + amt(o.negotiatedFrom) + " asked, " + amt(o.total) + " agreed.");
     if (o.paymentTx) facts.push(link(o.paymentTx, o.hold ? "Hold" : "Payment"));
     if (o.refund) facts.push((o.refund.failed?.length ? "Short delivery: " + o.refund.failed.map((f) => { const [k, sku, n] = f.split(":"); return k === "missing" ? esc(n + " × " + sku + " missing") : esc(f); }).join(", ") + ". " : "") + (o.refund.tx ? amt(o.refund.amount) + " refunded · " + link(o.refund.tx, "Refund") : "Refund of " + amt(o.refund.amount) + " requested."));
-    facts.push('<a href="/evidence/' + encodeURIComponent(o.orderId) + '" target="_blank" rel="noopener">Evidence pack</a> <span class="caption">EU AI Act Art. 12, 14, 26</span> · <a href="/dispute/' + encodeURIComponent(o.orderId) + '" download>Dispute file</a> <span class="caption">signed JSON, for an issuer or arbiter</span>');
+    facts.push('<a href="/evidence/' + encodeURIComponent(o.orderId) + '" target="_blank" rel="noopener">Evidence pack</a> <span class="caption">EU AI Act Art. 12, 14, 26</span> · <a href="/dispute/' + encodeURIComponent(o.orderId) + '" download>Dispute file</a> <span class="caption">signed JSON, for an issuer or arbiter</span>' + (S.trustLinks && S.trustLinks[o.orderId] ? ' · <a href="' + esc(S.trustLinks[o.orderId]) + '" target="_blank" rel="noopener">Trust card</a> <span class="caption">anyone can check it against the chain</span>' : ""));
     return [o.at, '<div class="card"><div class="top"><div><h2>' + esc(name) + ' <span class="amount">' + amt(o.total) + '</span></h2><div class="caption">' + esc(new Date(o.at).toLocaleString()) + (o.categories.length ? " · " + esc(o.categories.join(", ")) : "") + '</div></div>' + (STATUS[o.status] || STATUS.waiting)() + '</div>' + (trust ? '<div class="trust">' + trust + '</div>' : "") + '<div class="facts">' + facts.map((f) => "<span>" + f + "</span>").join("") + '</div></div>'];
   });
   const all = standalone.concat(orders).filter((x) => filter === "all" || isToday(x[0])).sort((a, b) => (a[0] < b[0] ? 1 : -1)).map((x) => x[1]);

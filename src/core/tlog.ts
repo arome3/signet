@@ -145,7 +145,7 @@ export function signNoteLine(text: string, name: string, seedHex: string): strin
   return sigLine(name, Buffer.concat([keyId(name, SIG_ED25519, pub), edSign(null, Buffer.from(text, "utf8"), edPrivateKey(seedHex))]));
 }
 
-const cosignMessage = (c: Checkpoint, time: number) => `cosignature/v1\ntime ${time}\n${checkpointBody(c)}`;
+export const cosignMessage = (c: Checkpoint, time: number) => `cosignature/v1\ntime ${time}\n${checkpointBody(c)}`;
 
 export function cosignLine(c: Checkpoint, name: string, seedHex: string, time: number): string {
   const pub = holderPublicKey(seedHex);
@@ -194,6 +194,34 @@ export function verifyCosignature(n: SignedNote, witnessVkey: string): number | 
     if (s.name !== k.name || s.bytes.length !== 76 || !s.bytes.subarray(0, 4).equals(k.id)) continue;
     const time = Number(s.bytes.readBigUInt64BE(4));
     if (edVerify(null, Buffer.from(cosignMessage(c, time), "utf8"), edPublicKey(k.pubHex), s.bytes.subarray(12))) return time;
+  }
+  return undefined;
+}
+
+/** Ed25519 verification as a promise, so browsers can use WebCrypto (web/src/verify.ts) and Node its own. */
+export type Ed25519Verify = (pubHex: string, message: Uint8Array, signature: Uint8Array) => Promise<boolean>;
+export const nodeEd25519: Ed25519Verify = async (pubHex, message, signature) => edVerify(null, message, edPublicKey(pubHex), signature);
+
+/** verifyLogSignature with a pluggable Ed25519 check. */
+export async function logSignatureValid(n: SignedNote, logVkey: string, ed: Ed25519Verify): Promise<boolean> {
+  const k = parseVkey(logVkey);
+  if (k.type !== SIG_ED25519) return false;
+  for (const s of n.sigs) {
+    if (s.name !== k.name || s.bytes.length !== 68 || !s.bytes.subarray(0, 4).equals(k.id)) continue;
+    if (await ed(k.pubHex, Buffer.from(n.text, "utf8"), s.bytes.subarray(4))) return true;
+  }
+  return false;
+}
+
+/** verifyCosignature with a pluggable Ed25519 check: the cosignature time, or undefined. */
+export async function cosignatureTime(n: SignedNote, witnessVkey: string, ed: Ed25519Verify): Promise<number | undefined> {
+  const k = parseVkey(witnessVkey);
+  if (k.type !== SIG_COSIGNATURE_V1) return undefined;
+  const c = parseCheckpointBody(n.text);
+  for (const s of n.sigs) {
+    if (s.name !== k.name || s.bytes.length !== 76 || !s.bytes.subarray(0, 4).equals(k.id)) continue;
+    const time = Number(s.bytes.readBigUInt64BE(4));
+    if (await ed(k.pubHex, Buffer.from(cosignMessage(c, time), "utf8"), s.bytes.subarray(12))) return time;
   }
   return undefined;
 }

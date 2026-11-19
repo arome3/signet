@@ -100,6 +100,11 @@ chargebacks, manual refunds, and agents blocked from paying at all).
   the buyer paid, payable only by the arbiter. Outcomes are provisional until the appeal window passes.
 - **Evidence pack** per order (EU AI Act Art. 12, 14, 26) and a signed, portable **dispute file**,
   verifiable in the public verifier. No personal data.
+- **Trust card** per receipt at `<verifier>/r/<receipt-hash>`: the browser fetches the merchant's bundle
+  and checks it against Concordium alone. It checks the receipt and payment; the merchant's log checkpoint,
+  which must contain the receipt, carry a pinned witness's cosignature and be anchored on chain; whether the
+  mandate credential was active in the block the payment finalized in, so a later Stop does not rewrite the
+  past; and every clearing step (hold, delivery, capture, refund), each with its transaction.
 
 **For agent builders**
 - An MCP server (stdio or hosted HTTP with a token) gives any agent framework Signet's tools: limits,
@@ -135,7 +140,7 @@ chargebacks, manual refunds, and agents blocked from paying at all).
 
 ```bash
 npm install
-npm test               # 432 tests: unit, property, model-based, chaos, end-to-end
+npm test               # 441 tests: unit, property, model-based, chaos, end-to-end
 npm run demo           # 9 scenarios on a local mock of Concordium
 npm run demo:attacks   # "try to break it": 9 published attacks, a compromised agent, all refused
 npm run app            # owner page http://127.0.0.1:4040, merchant console :4041

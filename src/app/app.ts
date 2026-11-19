@@ -164,6 +164,7 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
     mandate: kit.mandate,
     ledger: () => kit.ledger,
     explorer: (tx: string) => explorerTx(kit.cfg, tx),
+    verifierUrl: process.env.SIGNET_VERIFIER_URL,
     credentialStatus: async () => (sw ? sw.status() : ref ? "unverifiable" : "none"),
     // Stop and Resume are signed in the owner's wallet from the page; an owner key file is only a fallback.
     stop: sw && owner ? () => sw.stop() : undefined,
