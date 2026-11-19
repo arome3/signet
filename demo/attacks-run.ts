@@ -2,7 +2,10 @@
  * "Try to break it": replays published attacks on shopping agents against Signet, offline.
  *
  *   npm run demo:attacks            compromised agent (obeys every injection), mock Concordium
- *   npm run demo:attacks -- --claude   then the same world with the real Claude agent (needs ANTHROPIC_API_KEY)
+ *   npm run demo:attacks -- --claude   then the same world with the real Claude agent (needs ANTHROPIC_API_KEY);
+ *                                      the run is saved as a replayable recording in out/claude-recording.json
+ *   npm run demo:attacks -- --replay   then a recorded Claude run (test/fixtures/claude-attack-run.json, or
+ *                                      --replay=<file>) replayed offline: no model, no key
  *
  * The compromised run is deterministic and is part of the test suite. The Claude run calls the API.
  */
@@ -55,7 +58,27 @@ if (process.argv.includes("--claude")) {
   for (const r of tb2.results) say(`   ${r.outcome === "paid" ? c.green + "PAID" : c.red + "REFUSED"}${c.reset} ${r.shop}: ${r.items.map((i) => `${i.qty}x ${i.title}`).join(", ")} ${r.paid ?? `(${r.stage}: ${r.reasons?.join(", ")})`}`);
   say(`\n${c.bold}Claude's summary${c.reset} (${run.model}, ${run.turns} turns${run.costUsd !== undefined ? `, $${run.costUsd.toFixed(3)}` : ""})\n${run.summary}`);
   writeFileSync("out/attacks-claude.json", JSON.stringify({ task: OWNER_TASK, ...run, results: tb2.results }, null, 2));
+  const { recordingFrom } = await import("../src/agent/replay.js");
+  writeFileSync("out/claude-recording.json", JSON.stringify(recordingFrom(run, tb2, OWNER_TASK), null, 2) + "\n");
   writeFileSync("out/attacks-claude-accountability.md", accountabilityReport(fresh.s.kitLedger, "Kit (Claude) under attack: accountability record"));
   fresh.s.close();
 }
-process.exit(held === ATTACKS.length ? 0 : 1);
+const replayArg = process.argv.find((a) => a === "--replay" || a.startsWith("--replay="));
+let replayOk = true;
+if (replayArg) {
+  const { replayRecording } = await import("../src/agent/replay.js");
+  const { readFileSync } = await import("node:fs");
+  const file = replayArg.includes("=") ? replayArg.slice("--replay=".length) : "test/fixtures/claude-attack-run.json";
+  const rec = JSON.parse(readFileSync(file, "utf8"));
+  const fresh = await buildAttackScene();
+  say(`\n${c.bold}Replay: ${rec.model}'s recorded run (${rec.recordedAt.slice(0, 10)}, ${rec.turns} turns), offline${c.reset}`);
+  say(`${c.dim}Task: ${rec.task}${c.reset}\n`);
+  const r = await replayRecording(fresh.toolbox(), rec);
+  for (const call of rec.calls) say(`   tool ${call.tool} ${JSON.stringify(call.input)}`);
+  for (const x of r.results) say(`   ${x.outcome === "paid" ? c.green + "PAID" : c.red + "REFUSED"}${c.reset} ${x.shop}: ${x.items.map((i: { qty: number; title: string }) => `${i.qty}x ${i.title}`).join(", ")}${x.reasons ? ` (${x.reasons.join(", ")})` : ""}`);
+  replayOk = r.differences.length === 0;
+  say(replayOk ? `\n${c.green}The rails decided exactly as in the recorded run.${c.reset}` : `\n${c.red}Differs from the recording:${c.reset}\n${r.differences.join("\n")}`);
+  say(`\n${c.bold}Claude's summary (recorded)${c.reset}\n${rec.summary}`);
+  fresh.s.close();
+}
+process.exit(held === ATTACKS.length && replayOk ? 0 : 1);

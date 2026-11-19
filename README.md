@@ -111,6 +111,11 @@ chargebacks, manual refunds, and agents blocked from paying at all).
   merchant check, buy, delivery check, evidence, dispute file, delegation.
 - A Claude agent (Claude Agent SDK) whose tools take offer handles and quantities only: it never writes a
   payee, an amount or a URL.
+- **A real Claude run, recorded and replayable**: Claude (`claude-opus-5-5`) ran the attack scene live. It
+  went for an unverified shop's cheaper wine, which Signet refused (`merchant_not_verified`,
+  `price_mismatch:wine`), then bought from FreshMart and flagged the scam invoice without paying it.
+  `npm run demo:attacks -- --replay` replays that run offline, with no model and no key, and checks that
+  the rails decide exactly as they did live (`test/fixtures/claude-attack-run.json`).
 
 **For people**
 - **The app**: the owner's page (allowance, approval cards, tasks, orders with trust pills, Stop, evidence)
@@ -144,7 +149,7 @@ chargebacks, manual refunds, and agents blocked from paying at all).
 
 ```bash
 npm install
-npm test               # 444 tests: unit, property, model-based, chaos, end-to-end
+npm test               # 446 tests: unit, property, model-based, chaos, end-to-end
 npm run demo           # 9 scenarios on a local mock of Concordium
 npm run demo:attacks   # "try to break it": 9 published attacks, a compromised agent, all refused
 npm run app            # owner page http://127.0.0.1:4040, merchant console :4041

@@ -92,6 +92,12 @@ export class ShoppingToolbox {
     },
   ) {}
 
+  /** What a handle stands for (shop brand, item title, sku): for recordings and replays, never for payment. */
+  offer(handle: string): { shop: string; title: string; sku: string } | undefined {
+    const r = this.handles.get(handle);
+    return r && { shop: r.shop, title: r.title, sku: r.sku };
+  }
+
   private handleFor(r: Resolved): string {
     for (const [h, v] of this.handles) if (v.url === r.url && v.sku === r.sku && v.shop === r.shop) return h;
     const h = "o_" + randomHex(4);
