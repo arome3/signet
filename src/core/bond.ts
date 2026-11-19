@@ -38,6 +38,8 @@ export interface LockBook {
   release(lockId: string, sender: string, amount: bigint): Promise<string>;
   cancel(lockId: string, sender: string): Promise<string>;
   info(lockId: string): Promise<LockView | undefined>;
+  /** What the merchant has been paid from the hold so far, where the lock records it (the EVM escrow does). */
+  captured?(lockId: string): Promise<bigint | undefined>;
 }
 
 export interface BondSpec {

@@ -224,7 +224,7 @@ export class MockBase {
       async requirements(i) {
         if (!i.hold) return exact.requirements(i);
         if (!sameAddress(i.asset, base.usdc)) throw new Error(`asset ${i.asset} is not USDC`);
-        return escrowRequirements(base.domain, BASE_SEPOLIA, { payTo: i.payTo, amount: i.amount, maxTimeoutSeconds: i.maxTimeoutSeconds, terms: { ...i.hold, operator: operator.address } });
+        return escrowRequirements(base.domain, BASE_SEPOLIA, { payTo: i.payTo, amount: i.amount, maxTimeoutSeconds: i.maxTimeoutSeconds, memo: i.memo, terms: { ...i.hold, operator: operator.address } });
       },
       async createPayment(req) {
         if (req.scheme !== HOLD_SCHEME) return exact.createPayment(req);

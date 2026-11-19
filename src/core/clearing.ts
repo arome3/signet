@@ -33,6 +33,11 @@ export interface OrderPromise {
   /** Pay on delivery: the agent pays with a lock it captures from after delivery (core/hold.ts). Needs `arbiter`. */
   payOnDelivery?: boolean;
   /**
+   * Pay on delivery on an EVM chain: the arbiter's escrow operator address (x402 auth-capture
+   * `captureAuthorizer`, core/escrow.ts). In the order hash, so the agent pays only into that operator's escrow.
+   */
+  operator?: string;
+  /**
    * Metered (x402 `upto` on a lock; needs payOnDelivery): the order quantity is a cap; the agent uses units in
    * a session, the merchant's signed note at close says how many, and the agent captures only those.
    */

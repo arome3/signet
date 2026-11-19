@@ -113,6 +113,14 @@ export interface BuyerConfig {
   ap2?: { openPayment: () => string | undefined; decimals?: number };
   /** Reads locks from chain, to check a bonded merchant's refund bond for each order (core/bond.ts). */
   locks?: Pick<LockBook, "info"> & Partial<Pick<LockBook, "send">>;
+  /**
+   * Pay on delivery on an EVM chain (core/escrow.ts): checks the escrow hold is exactly the one paid into,
+   * and has the arbiter's operator capture what arrived (signed by this agent) and void the rest.
+   */
+  escrow?: {
+    check(hash: string, expected: { payTo: string; token: string; amount: bigint; operator?: string; orderHash: string; until: number }): Promise<string[]>;
+    capture(hash: string, amount: bigint, orderHash: string): Promise<{ captureTx?: string; voidTx?: string }>;
+  };
   /** This agent's own log: C2SP checkpoints of its ledger, cosigned by a witness after each payment. */
   log?: { publisher: LogPublisher; witness?: (body: string) => Promise<WitnessResponse>; anchor?: AnchorSink };
   /** Refuse merchants whose 402 has no x402 offer signed by a key their domain authorises. */
@@ -476,6 +484,7 @@ export class SignetBuyer {
     const p = o.order.promise!;
     if (h?.captured !== undefined) return { status: "paid_on_delivery", failed, capture: { captured: h.captured, captureTx: h.captureTx, lockId: h.lockId }, record: rec };
     const account = this.cfg.prover.account;
+    if (p.operator) return this.captureEscrow(o, rec, failed, shortfall);
     const issues =
       !this.cfg.locks || !h || !p.arbiter
         ? [!h ? "hold_missing" : "hold_unverifiable"]
@@ -502,6 +511,35 @@ export class SignetBuyer {
     const released = after?.hold?.captured !== undefined ? (BigInt(o.order.total) - amount).toString() : undefined;
     ledger.append({ type: "clearing", actor: badge, orderId, data: { event: "capture_acknowledged", ok: !!r?.ok, released, reasons: after?.reasons } });
     return { status: "paid_on_delivery", failed, capture: { captured: amount.toString(), ...(released ? { released } : {}), ...(captureTx ? { captureTx } : {}), lockId: h!.lockId }, ...(r?.ok ? {} : { reasons: after?.reasons ?? ["merchant_unreachable"] }), record: after ?? rec };
+  }
+
+  /** Pay on delivery on EVM: the same steps, with the escrow's operator executing the capture this agent signs. */
+  private async captureEscrow(o: NonNullable<ReturnType<SignetBuyer["recoverPaidOrder"]>>, rec: ClearingRecord, failed: string[], shortfall: bigint): Promise<DeliveryOutcome> {
+    const { ledger, badge } = this.cfg;
+    const orderId = rec.orderId;
+    const h = rec.hold;
+    const p = o.order.promise!;
+    const issues = !this.cfg.escrow || !h
+      ? [!h ? "hold_missing" : "hold_unverifiable"]
+      : await this.cfg.escrow.check(h.lockId, { payTo: o.payTo, token: o.order.asset, amount: BigInt(o.order.total), operator: p.operator, orderHash: o.orderHash, until: Date.parse(p.deliverBy) + p.appealSeconds * 1000 });
+    if (issues.length) {
+      ledger.append({ type: "clearing", actor: badge, orderId, data: { event: "capture_refused", issues } });
+      return { status: "capture_failed", failed, reasons: issues, record: rec };
+    }
+    const amount = captureAmount(BigInt(o.order.total), shortfall);
+    let r: { captureTx?: string; voidTx?: string };
+    try {
+      r = await this.cfg.escrow!.capture(h!.lockId, amount, o.orderHash);
+    } catch (e) {
+      ledger.append({ type: "clearing", actor: badge, orderId, data: { event: "capture_failed", error: String((e as Error).message).slice(0, 120) } });
+      return { status: "capture_failed", failed, reasons: ["capture_not_sent"], record: rec };
+    }
+    ledger.append({ type: "clearing", actor: badge, orderId, data: { event: "captured", captured: amount.toString(), captureTx: r.captureTx, voidTx: r.voidTx, failed, lockId: h!.lockId } });
+    const res = await this.f(new URL(`/orders/${orderId}/capture`, o.merchantUrl), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(r.captureTx ? { captureTx: r.captureTx } : {}) }).catch(() => undefined);
+    const after = (await res?.json().catch(() => undefined)) as (ClearingRecord & { reasons?: string[] }) | undefined;
+    const released = (BigInt(o.order.total) - amount).toString();
+    ledger.append({ type: "clearing", actor: badge, orderId, data: { event: "capture_acknowledged", ok: !!res?.ok, released, reasons: after?.reasons } });
+    return { status: "paid_on_delivery", failed, capture: { captured: amount.toString(), released, ...(r.captureTx ? { captureTx: r.captureTx } : {}), lockId: h!.lockId }, ...(res?.ok ? {} : { reasons: after?.reasons ?? ["merchant_unreachable"] }), record: after ?? rec };
   }
 
   private async trackRecordOf(merchantUrl: string, merchant: { badge: string; owner?: string; agentWallet?: string }) {
@@ -642,6 +680,8 @@ export class SignetBuyer {
       const pr = offer.order.promise!;
       if (!pr.arbiter || ht?.arbiter !== pr.arbiter || ht.orderHash !== offer.orderHash || typeof ht.until !== "number" || ht.until < Date.parse(pr.deliverBy) + pr.appealSeconds * 1000) merchantIssues.push("hold_terms_not_promised");
       merchantIssues.push(...holdExtraIssues(req.extra));
+      // On EVM the escrow's operator captures, so it must be the one the signed offer names (the arbiter's).
+      if (req.network.startsWith("eip155:") && (!pr.operator || String(req.extra?.captureAuthorizer ?? "").toLowerCase() !== pr.operator.toLowerCase())) merchantIssues.push("hold_operator_not_promised");
     }
     if (offer.merchantProof.badge !== offer.merchant.badge) merchantIssues.push("merchant_proof_badge_mismatch");
     // The challenge we are asked to sign must be for this merchant, this session and this order;

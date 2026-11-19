@@ -1,5 +1,6 @@
 import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
-import { captureInstructionSigner, checkEscrowPayment, paymentInfoHash, type EscrowState, type PaymentInfo } from "../core/escrow.js";
+import type { LockBook, LockView } from "../core/bond.js";
+import { captureInstructionSigner, checkEscrowPayment, orderSalt, paymentInfoHash, signCaptureInstruction, type EscrowState, type PaymentInfo } from "../core/escrow.js";
 import { sameAddress, type Eip712Domain, type EvmWalletReader } from "../core/evm.js";
 import type { HoldTerms } from "../core/hold.js";
 
@@ -73,5 +74,70 @@ export class SignetEscrowOperator {
     const left = (await this.chain.state(hash))?.capturableAmount ?? 0n;
     const voidTx = left > 0n ? await this.chain.void(this.address, h.info) : undefined;
     return { ...(captureTx ? { captureTx } : {}), ...(voidTx ? { voidTx } : {}) };
+  }
+}
+
+/**
+ * The merchant's view of an EVM hold as a lock (core/bond.ts LockBook): what is still held, and what it has
+ * been paid. Only the operator voids, and Signet's operator voids the rest as it captures, so `release`
+ * has nothing to do here and refuses.
+ */
+export function escrowHolds(chain: Pick<EscrowChain, "state">): LockBook {
+  const refuse = async (): Promise<never> => {
+    throw new Error("escrow_lifecycle_is_the_operators");
+  };
+  return {
+    create: refuse,
+    send: refuse,
+    release: refuse,
+    cancel: refuse,
+    async info(lockId) {
+      const st = await chain.state(lockId);
+      if (!st?.hasCollectedPayment) return undefined;
+      return { id: lockId, owner: "", token: "", recipients: [], amount: st.capturableAmount, expiry: 0, grants: [], metadata: { name: "x402 auth-capture escrow", signet: { order: "", v: 1 } } } as LockView;
+    },
+    async captured(lockId) {
+      const st = await chain.state(lockId);
+      return st?.hasCollectedPayment ? st.refundableAmount : undefined;
+    },
+  };
+}
+
+/**
+ * The agent's side: before capturing, check the hold is exactly what it paid into (re-deriving the payment
+ * hash from the operator's PaymentInfo, so nothing the operator says is taken on trust), then sign the
+ * capture instruction for the price of what arrived. The operator captures that and voids the rest.
+ */
+export class EscrowPayer {
+  constructor(
+    /** The payer address (an EOA, or a Safe) and the key that signs for it. */
+    private readonly payer: { address: string; privateKeyHex: string },
+    private readonly operator: Pick<SignetEscrowOperator, "info" | "capture">,
+    private readonly chain: Pick<EscrowChain, "state" | "chainId" | "escrow">,
+  ) {}
+
+  async check(hash: string, e: { payTo: string; token: string; amount: bigint; operator?: string; orderHash: string; until: number }): Promise<string[]> {
+    try {
+      const info = this.operator.info(hash);
+      if (!info || paymentInfoHash(info, this.chain.chainId, this.chain.escrow).toLowerCase() !== hash.toLowerCase()) return ["hold_missing"];
+      const issues: string[] = [];
+      if (!sameAddress(info.payer, this.payer.address)) issues.push("hold_not_payers");
+      if (!sameAddress(info.receiver, e.payTo)) issues.push("hold_wrong_recipient");
+      if (!sameAddress(info.token, e.token)) issues.push("hold_wrong_token");
+      if (!e.operator || !sameAddress(info.operator, e.operator)) issues.push("hold_operator_not_promised");
+      if (info.salt.toLowerCase() !== orderSalt(e.orderHash).toLowerCase()) issues.push("hold_other_order");
+      if (info.authorizationExpiry < Math.floor(e.until / 1000)) issues.push("hold_expires_too_soon");
+      if (Number(info.maxFeeBps) !== 0) issues.push("hold_has_fees");
+      const st = await this.chain.state(hash);
+      if (!st?.hasCollectedPayment) issues.push("hold_missing");
+      else if (st.capturableAmount !== e.amount) issues.push("hold_wrong_amount");
+      return issues;
+    } catch {
+      return ["hold_unverifiable"];
+    }
+  }
+
+  capture(hash: string, amount: bigint, orderHash: string): Promise<{ captureTx?: string; voidTx?: string }> {
+    return this.operator.capture(hash, amount, signCaptureInstruction(hash, amount, orderHash, this.payer.privateKeyHex));
   }
 }

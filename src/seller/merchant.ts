@@ -138,6 +138,11 @@ export interface SellerConfig {
      * (core/hold.ts). This book reads the agent's lock and releases what was not captured back to it.
      */
     holds?: LockBook;
+    /**
+     * Pay on delivery on an EVM chain (core/escrow.ts): the arbiter's escrow operator, named in every offer.
+     * `holds` is then escrowHolds(...) and the rail asks for x402 auth-capture with this operator.
+     */
+    escrowOperator?: string;
   };
   /**
    * x402 offer-and-receipt: signs offers (402) and receipts (settlement) with this Ed25519 key. Publish
@@ -293,7 +298,7 @@ export function createMerchantApp(cfg: SellerConfig) {
               appealSeconds: cfg.clearing.appealSeconds ?? 7 * 86400,
               acceptance: "lines_and_quantities" as const,
               ...(cfg.clearing.arbiter ? { arbiter: cfg.clearing.arbiter } : {}),
-              ...(cfg.clearing.holds && cfg.clearing.arbiter ? { payOnDelivery: true, ...(metered ? { metered: true } : {}) } : cfg.clearing.bond && cfg.clearing.arbiter ? { bonded: true } : {}),
+              ...(cfg.clearing.holds && cfg.clearing.arbiter ? { payOnDelivery: true, ...(metered ? { metered: true } : {}), ...(cfg.clearing.escrowOperator ? { operator: cfg.clearing.escrowOperator } : {}) } : cfg.clearing.bond && cfg.clearing.arbiter ? { bonded: true } : {}),
             },
           }
         : {}),
@@ -507,10 +512,12 @@ export function createMerchantApp(cfg: SellerConfig) {
     if (h.captured !== undefined) return res.json({ ...c.rec, finality: finality(c.rec) });
     if (c.rec.state !== "delivered" || !c.rec.delivery) return reject(res, 409, [`not_delivered:${c.rec.state}`]);
     const captureTx = req.body?.captureTx;
-    if (captureTx !== undefined && (typeof captureTx !== "string" || !/^[0-9a-f]{64}$/i.test(captureTx))) return reject(res, 400, ["capture_malformed"]);
+    if (captureTx !== undefined && (typeof captureTx !== "string" || !/^(0x)?[0-9a-f]{64}$/i.test(captureTx))) return reject(res, 400, ["capture_malformed"]);
     const lock = await cfg.clearing.holds.info(h.lockId).catch(() => undefined);
     if (!lock) return reject(res, 502, ["hold_unverifiable"]);
-    const captured = BigInt(h.held) - lock.amount;
+    // A Concordium lock pays out by sends, so what left it was captured; the EVM escrow says so itself.
+    const captured = cfg.clearing.holds.captured ? await cfg.clearing.holds.captured(h.lockId).catch(() => undefined) : BigInt(h.held) - lock.amount;
+    if (captured === undefined) return reject(res, 502, ["hold_unverifiable"]);
     const owed = BigInt(c.order.total) - deliveryShortfall(c.order, c.rec.delivery.note).refund;
     if (captured < owed) {
       cfg.ledger.append({ type: "clearing", actor: cfg.badge, orderId: c.rec.orderId, data: { event: "capture_short", captured: captured.toString(), owed: owed.toString(), lockId: h.lockId } });

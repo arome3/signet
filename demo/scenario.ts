@@ -11,6 +11,8 @@ import type { ConsentProvider, ConsentRequest, PaymentRail, PresentationWallet }
 import type { EvmSpendReader, EvmWalletReader } from "../src/core/evm.js";
 import { USDC_BASE_SEPOLIA } from "../src/core/evm.js";
 import { MockBase } from "../src/mock/base.js";
+import { EscrowPayer, escrowHolds, type SignetEscrowOperator } from "../src/evm/escrow-operator.js";
+import type { LockBook } from "../src/core/bond.js";
 import type { Order } from "../src/core/protocol.js";
 import { exportAp2 } from "../src/core/ap2.js";
 import { SignetBuyer, type DeliveryOutcome, type PurchaseOutcome } from "../src/buyer/agent.js";
@@ -74,6 +76,15 @@ export const baseCafe = (chain: MockBase, payTo = "0x" + "ca".repeat(20)) => ({
   evm: { rail: chain.rail(), asset: USDC_BASE_SEPOLIA.address, payTo, network: chain.network, spend: chain.spendReader(), wallets: chain.walletReader() },
 });
 
+/**
+ * BaseCafe taking payment on delivery on Base: the x402 auth-capture escrow, the arbiter's operator named in
+ * every offer (core/escrow.ts). `short()` lists skus it hands over one short.
+ */
+export const baseCafeOnDelivery = (chain: MockBase, operator: SignetEscrowOperator, short?: () => string[]) => {
+  const cafe = baseCafe(chain);
+  return { ...cafe, evm: { ...cafe.evm, rail: chain.escrowRail(operator), escrow: { operator: operator.address, holds: escrowHolds(chain.escrow()) } }, payOnDelivery: { short } };
+};
+
 /** A grocer that takes payment on delivery: Kit's money is held in a lock and captured for what arrives. */
 export const FARM_BOX = {
   key: "farmbox",
@@ -134,7 +145,7 @@ export async function buildMockScenario(
      * keeps one out of the directory; `listedCatalog` is what its signed listing shows when the server
      * charges something else.
      */
-    extraShops?: { key: string; name: string; domain: string; catalog: CatalogItem[]; listedCatalog?: CatalogItem[]; listed?: boolean; digital?: (order: Order, call?: number) => unknown; /** Pay on delivery (core/hold.ts); `short()` lists skus it hands over one short right now. */ payOnDelivery?: { short?: () => string[] }; /** Takes counter-offers down to floorBps of list (core/negotiation.ts). */ negotiation?: { floorBps: number }; /** Paid on another chain (e.g. Base): its rail, asset, payee address there, and the chain's spend reader. */ evm?: { rail: PaymentRail; asset: string; payTo: string; network: string; spend: EvmSpendReader; wallets?: EvmWalletReader }; /** Mount the shop's own routes (e.g. behind paywall(sku)) before it starts. */ routes?: (app: ReturnType<typeof createMerchantApp>) => void }[];
+    extraShops?: { key: string; name: string; domain: string; catalog: CatalogItem[]; listedCatalog?: CatalogItem[]; listed?: boolean; digital?: (order: Order, call?: number) => unknown; /** Pay on delivery (core/hold.ts); `short()` lists skus it hands over one short right now. */ payOnDelivery?: { short?: () => string[] }; /** Takes counter-offers down to floorBps of list (core/negotiation.ts). */ negotiation?: { floorBps: number }; /** Paid on another chain (e.g. Base): its rail, asset, payee address there, and the chain's spend reader. */ evm?: { rail: PaymentRail; asset: string; payTo: string; network: string; spend: EvmSpendReader; wallets?: EvmWalletReader; /** Pay on delivery through the x402 auth-capture escrow: the arbiter's operator and the escrow as a lock book. */ escrow?: { operator: string; holds: LockBook } }; /** Mount the shop's own routes (e.g. behind paywall(sku)) before it starts. */ routes?: (app: ReturnType<typeof createMerchantApp>) => void }[];
     /** Kit's HTTP client (tests and the attack scene wrap it to capture requests). */
     kitFetch?: typeof fetch;
     /**
@@ -176,7 +187,7 @@ export async function buildMockScenario(
      * External (EVM-key) agent. With `onBase`, its mandate is in USDC on Base and it pays there with its own
      * key; a Base merchant (BaseCafe) joins the directory with its Base address in its signed listing.
      */
-    externalAgent?: { badge?: boolean; merchantAccepts?: boolean; onBase?: MockBase; /** On Base, pay from a 1-of-1 smart wallet (Safe) owned by the agent's key, as XDC AI wallets are. */ smartWallet?: boolean };
+    externalAgent?: { badge?: boolean; merchantAccepts?: boolean; onBase?: MockBase; /** On Base, pay from a 1-of-1 smart wallet (Safe) owned by the agent's key, as XDC AI wallets are. */ smartWallet?: boolean; /** Pay on delivery on Base through this escrow operator (the arbiter's). */ escrow?: SignetEscrowOperator };
   } = {},
 ) {
   const world = new MockWorld();
@@ -320,7 +331,8 @@ export async function buildMockScenario(
             arbiter: arbiter.address,
             appealSeconds: opts.clearing?.appealSeconds ?? 600,
             deliver: (order) => order.lines.map((l) => ({ sku: l.sku, qty: e.payOnDelivery?.short?.().includes(l.sku) && l.qty >= 2 ? l.qty - 1 : l.qty })),
-            holds: world.lockBook(),
+            holds: e.evm?.escrow?.holds ?? world.lockBook(),
+            ...(e.evm?.escrow ? { escrowOperator: e.evm.escrow.operator } : {}),
           }
         : undefined,
     });
@@ -453,7 +465,8 @@ export async function buildMockScenario(
       mandate: signedBase,
       prover: world.prover(baseAccount.address),
       attributes: world.attributeProver(baseAccount.address),
-      rail: onBase ? onBase.rail(privateKey, wallet ?? externalAddress(key)) : world.rail(baseAccount.address),
+      rail: onBase ? (opts.externalAgent.escrow ? onBase.escrowRail(opts.externalAgent.escrow, privateKey, wallet ?? externalAddress(key)) : onBase.rail(privateKey, wallet ?? externalAddress(key))) : world.rail(baseAccount.address),
+      ...(onBase && opts.externalAgent.escrow ? { escrow: new EscrowPayer({ address: wallet ?? externalAddress(key), privateKeyHex: privateKey }, opts.externalAgent.escrow, onBase.escrow()) } : {}),
       registry: world.registry(),
       verifier: world.verifier(),
       consent: new AutoConsent(typeof opts.approve === "boolean" ? opts.approve : true, world.prover(ada.address)),

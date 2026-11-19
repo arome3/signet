@@ -92,7 +92,14 @@ merchant's signed offer names, running `SignetEscrowOperator` (`src/evm/escrow-o
 allows for this operator type. Receipts check an EVM hold like a Concordium lock: the `PaymentAuthorized`
 event names the payer, receiver, token, amount and the order's salt.
 
+In the purchase flow, the merchant's signed offer names the operator (`promise.operator`, in the order hash),
+and the agent refuses an escrow whose `captureAuthorizer` is anyone else. At delivery the agent re-derives
+the payment hash from the operator's `PaymentInfo`. It checks payer, receiver, token, order salt, deadline
+and the amount held, then signs the capture for the price of what arrived. The merchant reads what it was
+paid from the escrow (`refundableAmount`).
+
 Status: offline, the escrow is modelled with the contract's checks (operator-only lifecycle, expiries,
-capturable and refundable amounts, single-use nonce, payer reclaim). The live adapter reads holds and
-escrow state. Submitting `authorize`, `capture` and `void` from a live operator needs an EVM transaction
+capturable and refundable amounts, single-use nonce, payer reclaim). An agent governed from Concordium
+pays BaseCafe on delivery end to end (`test/escrow.test.ts`). The live adapter reads holds and escrow
+state. Submitting `authorize`, `capture` and `void` from a live operator needs an EVM transaction
 signer and the arbiter's funded account, so it has not run on chain.

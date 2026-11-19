@@ -191,3 +191,67 @@ describe("pay on delivery on Base through the escrow, Signet's operator run by t
     expect(base.balance("0x" + "ca".repeat(20))).toBe(2_000_000n);
   });
 });
+
+describe("end to end: a Concordium-governed agent pays BaseCafe on delivery through the escrow", () => {
+  const run = async (o: { short?: string[]; operatorInOffer?: "same" | "other" } = {}) => {
+    const { buildMockScenario, baseCafeOnDelivery } = await import("../demo/scenario.js");
+    const { externalAddress } = await import("../src/core/external-agent.js");
+    const chain = new MockBase();
+    const arbiter = key();
+    const operator = new SignetEscrowOperator(arbiter.address, chain.escrow(), chain.domain, chain.walletReader());
+    const cafe = baseCafeOnDelivery(chain, operator, () => o.short ?? []);
+    // A merchant naming another operator in its offers than the one its escrow requirements ask for.
+    if (o.operatorInOffer === "other") cafe.evm.escrow.operator = key().address;
+    const s = await buildMockScenario({ externalAgent: { onBase: chain, escrow: operator }, extraShops: [cafe] });
+    return { s, chain, operator, payer: externalAddress(s.base!.key), cafeUrl: s.extra.basecafe.url, shop: "0x" + "ca".repeat(20) };
+  };
+
+  it("full delivery: held at purchase, captured in full on delivery, every step checked", async () => {
+    const t = await run();
+    try {
+      const before = t.chain.balance(t.payer);
+      const o = await t.s.base!.buyer.purchase(t.cafeUrl, [{ sku: "coffee", qty: 2 }]);
+      if (o.status !== "paid") throw new Error(`${o.status}: ${(o as { reasons?: string[] }).reasons?.join(",")}`);
+      expect(o.receipt.hold?.lockId).toMatch(/^0x[0-9a-f]{64}$/);
+      expect(t.chain.balance(t.payer)).toBe(before - 7_000_000n);
+      expect(t.chain.balance(t.shop)).toBe(0n);
+      const d = await t.s.base!.buyer.settleDelivery(o.receipt.orderId);
+      expect(d.reasons ?? []).toEqual([]);
+      expect(d).toMatchObject({ status: "paid_on_delivery", failed: [], capture: { captured: "7000000", released: "0" } });
+      expect(t.chain.balance(t.shop)).toBe(7_000_000n);
+      expect(d.record?.hold).toMatchObject({ captured: "7000000" });
+    } finally {
+      t.s.close();
+    }
+  }, 30_000);
+
+  it("short delivery: the agent signs for what arrived; the rest is back at once, no complaint needed", async () => {
+    const t = await run({ short: ["coffee"] });
+    try {
+      const before = t.chain.balance(t.payer);
+      const o = await t.s.base!.buyer.purchase(t.cafeUrl, [{ sku: "coffee", qty: 2 }]);
+      if (o.status !== "paid") throw new Error(`${o.status}: ${(o as { reasons?: string[] }).reasons?.join(",")}`);
+      const d = await t.s.base!.buyer.settleDelivery(o.receipt.orderId);
+      expect(d).toMatchObject({ status: "paid_on_delivery", failed: ["missing:coffee:1"], capture: { captured: "3500000", released: "3500000" } });
+      expect(t.chain.balance(t.shop)).toBe(3_500_000n);
+      expect(t.chain.balance(t.payer)).toBe(before - 3_500_000n);
+      expect(d.record?.hold).toMatchObject({ captured: "3500000" });
+      expect(await t.chain.escrow().state(o.receipt.hold!.lockId)).toEqual({ hasCollectedPayment: true, capturableAmount: 0n, refundableAmount: 3_500_000n });
+    } finally {
+      t.s.close();
+    }
+  }, 30_000);
+
+  it("the agent refuses to pay into an escrow whose operator is not the one the signed offer names", async () => {
+    const t = await run({ operatorInOffer: "other" });
+    try {
+      const before = t.chain.balance(t.payer);
+      const o = await t.s.base!.buyer.purchase(t.cafeUrl, [{ sku: "coffee", qty: 1 }]);
+      expect(o.status).toBe("denied");
+      expect((o as { reasons: string[] }).reasons).toContain("hold_operator_not_promised");
+      expect(t.chain.balance(t.payer)).toBe(before);
+    } finally {
+      t.s.close();
+    }
+  }, 30_000);
+});

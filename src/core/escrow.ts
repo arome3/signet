@@ -158,7 +158,7 @@ export interface EscrowTerms extends HoldTerms {
 }
 
 /** x402 `auth-capture` requirements on EVM, escrow flow, Signet's operator, zero fees, plus Signet's hold terms. */
-export function escrowRequirements(d: Eip712Domain, network: string, i: { payTo: string; amount: bigint; maxTimeoutSeconds?: number; terms: EscrowTerms }): PaymentRequirements {
+export function escrowRequirements(d: Eip712Domain, network: string, i: { payTo: string; amount: bigint; maxTimeoutSeconds?: number; memo?: string; terms: EscrowTerms }): PaymentRequirements {
   const captureDeadline = Math.floor(i.terms.until / 1000);
   return {
     scheme: HOLD_SCHEME,
@@ -182,6 +182,8 @@ export function escrowRequirements(d: Eip712Domain, network: string, i: { payTo:
       feeRecipient: ZERO_ADDRESS,
       assetTransferMethod: "eip3009",
       hold: i.terms,
+      // Signet's order memo, as on every payment; on chain the salt names the order (orderSalt).
+      ...(i.memo ? { memo: i.memo } : {}),
     },
   } as PaymentRequirements;
 }
