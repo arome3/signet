@@ -2,10 +2,12 @@ import type { PaymentPayload, PaymentRequirements, SettleResponse, VerifyRespons
 import { toConcordiumFacilitatorSigner } from "@x402/concordium";
 import { ExactConcordiumScheme as ClientScheme } from "@x402/concordium/exact/client";
 import { ExactConcordiumScheme as FacilitatorScheme } from "@x402/concordium/exact/facilitator";
-import { AccountAddress, Cbor, CborAccountAddress, CborMemo, CcdAmount, DataBlob, TokenAmount, TokenId, TokenOperationType } from "@concordium/web-sdk";
+import { AccountAddress, Cbor, CborAccountAddress, CborMemo, CcdAmount, DataBlob, TokenAmount, TokenId, TokenOperationType, TransactionHash, TransactionStatusEnum } from "@concordium/web-sdk";
 import { Transaction } from "@concordium/web-sdk/transactions";
 import { decodeMemo, encodeMemo } from "../core/memo.js";
+import { confirmSettlement } from "../core/settlement.js";
 import type { PaymentRail } from "../core/types.js";
+import { ConcordiumChainReader } from "./chain.js";
 import { transferIssue } from "./asset.js";
 import { explorerTx, grpcClient, type LiveConfig, type LoadedAccount } from "./config.js";
 
@@ -88,7 +90,13 @@ export class ConcordiumRail implements PaymentRail {
 
   async settle(p: PaymentPayload, req: PaymentRequirements): Promise<SettleResponse> {
     if (!this.facilitator) throw new Error("no facilitator configured");
-    return this.facilitator.settle(p, req);
+    // A failed wait for finality is not a failed payment: ask the chain before deciding (core/settlement.ts).
+    return confirmSettlement(await this.facilitator.settle(p, req), req, async (tx) => {
+      this.reader ??= grpcClient(this.cfg);
+      const st = await this.reader.getBlockItemStatus(TransactionHash.fromHexString(tx));
+      if (st.status !== TransactionStatusEnum.Finalized) return { finalized: false };
+      return { finalized: true, transfers: (await new ConcordiumChainReader(this.cfg, this.reader).transfers(tx)) ?? [] };
+    });
   }
 
   /** header.nonce of the signed transaction (signed by the payer, so it cannot be changed in transit). */

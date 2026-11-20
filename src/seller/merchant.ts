@@ -1,6 +1,6 @@
 import express, { type Request, type Response } from "express";
 import { decodePaymentSignatureHeader, encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/core/http";
-import type { PaymentPayload, PaymentRequired, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayload, PaymentRequired, PaymentRequirements, SettleResponse } from "@x402/core/types";
 import { hashOf, randomHex } from "../core/canonical.js";
 import { orderMemo } from "../core/memo.js";
 import { type BadgeProof, type Challenge, checkBadgeProof, decodeHeader, encodeHeader, newChallenge, proveBadge } from "../core/challenge.js";
@@ -16,6 +16,7 @@ import { checkDelegationChain, delegationHash, evaluateChain, reservations } fro
 import { computeTrackRecord, signTrackRecord } from "../core/trackrecord.js";
 import { bondSpec, type LockBook } from "../core/bond.js";
 import { HOLD_SCHEME } from "../core/hold.js";
+import { isSettlementUnknown, SETTLEMENT_UNKNOWN } from "../core/settlement.js";
 import { evmSpend, sameAddress, type EvmSpendReader, type EvmWalletReader } from "../core/evm.js";
 import { MAX_ROUNDS, merchantAnswer, type SignedCounter } from "../core/negotiation.js";
 import type { OrderPromise } from "../core/clearing.js";
@@ -32,8 +33,8 @@ import { H, type DigitalDelivery, type MandateHeader, type Order, type OrderLine
 import { buildReceiptProof, signReceipt } from "../core/receipt.js";
 import { inclusionProof as tlogInclusion } from "../core/tlog.js";
 import type { TrustBundle } from "../core/trustcard.js";
-import { MerchantStore } from "./store.js";
-import type { AccountProver, AccountVerifier, AgentRegistry, AttributeProof, AttributeVerifier, BadgeVerdict, ConsentResult, PaymentRail, PresentationChecker, ProofRequester } from "../core/types.js";
+import { MerchantStore, type Pending } from "./store.js";
+import type { AccountProver, AccountVerifier, AgentRegistry, AttributeProof, AttributeVerifier, BadgeVerdict, ChainReader, ConsentResult, PaymentRail, PresentationChecker, ProofRequester } from "../core/types.js";
 import { checkExternalAuthority, externalAddress, externalAgentId, externalVerdict, isExternalAgentId, keyOf, type ExternalKey, type ExternalKeyReader } from "../core/external-agent.js";
 
 export interface CatalogItem {
@@ -113,6 +114,8 @@ export interface SellerConfig {
    * Buyers fetch it at /.well-known/signet/checkpoint and check consistency with what they saw before.
    */
   log?: { publisher: LogPublisher; witness?: (body: string) => Promise<WitnessResponse>; anchor?: AnchorSink };
+  /** Finalized-chain reads, to complete a payment whose settlement outcome was unknown (POST /orders/:id/reconcile). */
+  chain?: ChainReader;
   /**
    * Clearing after payment (core/clearing.ts): each offer carries a promise; after capture the merchant
    * signs a delivery note; owner-approved complaints are refunded (when the merchant's own note shows the
@@ -604,6 +607,78 @@ export function createMerchantApp(cfg: SellerConfig) {
     return false;
   };
 
+  /**
+   * A settled payment: sign the receipt, record it, open clearing. Used by /pay, and by /reconcile when the
+   * chain confirms a payment whose settlement outcome was unknown.
+   */
+  const completePaid = async (p: Pending, s: SettleResponse, who: NonNullable<Pending["verified"]>, holdInfo?: { lockId: string; until: string }) => {
+    const orderId = p.order.id;
+    const receipt: Receipt = await signReceipt(
+      {
+        v: 1,
+        orderId,
+        orderHash: p.orderHash,
+        paid: p.requirements.amount,
+        asset: p.requirements.asset,
+        network: s.network ?? cfg.rail.network,
+        txHash: s.transaction,
+        explorer: cfg.rail.explorerTx?.(s.transaction),
+        buyer: who.buyer,
+        payer: who.payer,
+        merchant: cfg.badge,
+        payTo: p.requirements.payTo,
+        mandateHash: who.mandateHash,
+        settledAt: new Date().toISOString(),
+        ...(holdInfo ? { hold: holdInfo } : {}),
+      },
+      cfg.prover,
+    );
+    p.state = "paid";
+    p.paid = receipt;
+    delete p.unsettledTx;
+    store.addReceived(who.buyer, receipt.asset, BigInt(receipt.paid));
+    store.save();
+    cfg.ledger.append({ type: "payment_settled", actor: cfg.badge, orderId, data: { amount: receipt.paid, asset: receipt.asset, txHash: s.transaction, buyer: who.buyer, direction: "in", ...(holdInfo ? { held: true, lockId: holdInfo.lockId } : {}) } });
+    let digital: DigitalDelivery | undefined;
+    if (cfg.digital && !p.order.promise?.metered) {
+      const content = await cfg.digital(p.order);
+      digital = { v: 1, orderId, orderHash: p.orderHash, content, signature: await signAs(cfg.prover, "signet-content", { orderId, orderHash: p.orderHash, contentHash: hashOf(content) }) };
+    }
+    cfg.ledger.append({ type: "delivery", actor: cfg.badge, orderId, data: { receiptHash: hashOf(receipt), ...(digital ? { contentHash: hashOf(digital.content) } : {}) }, privateRecord: receipt });
+    if (cfg.clearing && who.mandateOwner) await openClearing(p.order, p.orderHash, { owner: who.mandateOwner, buyer: who.buyer, payer: receipt.payer, paid: BigInt(receipt.paid), asset: receipt.asset }, holdInfo && { ...holdInfo, tx: s.transaction });
+    void publishLog();
+    return { receipt, digital };
+  };
+
+  /**
+   * A payment whose settlement outcome was unknown, completed once the chain decides: the named transaction
+   * must be finalized and carry exactly this order's transfer (payer, payee, token, amount, order memo).
+   * Then the receipt is issued as on /pay. Each order completes once. Anyone may ask: the chain decides.
+   */
+  app.post("/orders/:id/reconcile", guarded(async (req: Request, res: Response) => {
+    const p = pending.get(req.params.id);
+    if (!p) return res.status(404).json({ error: "unknown_order" });
+    if (p.state === "paid" && p.paid) return res.json(p.paid);
+    const txHash = req.body?.txHash;
+    if (typeof txHash !== "string" || !/^(0x)?[0-9a-f]{64}$/i.test(txHash)) return res.status(400).json({ error: "signet_rejected", reasons: ["tx_malformed"] });
+    if (p.state === "quoted") return res.status(409).json({ error: "signet_rejected", reasons: ["order_not_paid_for"] });
+    if (p.unsettledTx && p.unsettledTx !== txHash) return res.status(409).json({ error: "signet_rejected", reasons: ["not_the_submitted_transaction"] });
+    if (p.order.promise?.payOnDelivery) return res.status(409).json({ error: "signet_rejected", reasons: ["reconcile_hold_unsupported"] });
+    if (!cfg.chain) return res.status(501).json({ error: "signet_rejected", reasons: ["reconcile_unavailable"] });
+    // Who verification found paying: kept on the order since this change; from the ledger for older orders.
+    const verifiedEntry = [...cfg.ledger.all].reverse().find((e) => e.type === "payment_verified" && e.orderId === p.order.id);
+    const who = p.verified ?? (verifiedEntry && typeof verifiedEntry.data.payer === "string" ? { buyer: String(verifiedEntry.data.buyer ?? p.buyerBadge), payer: verifiedEntry.data.payer, mandateHash: verifiedEntry.data.mandate as string | undefined, mandateOwner: (await cfg.registry.check(p.buyerBadge).catch(() => undefined))?.owner } : undefined);
+    if (!who) return res.status(409).json({ error: "signet_rejected", reasons: ["payment_never_verified"] });
+    const transfers = await cfg.chain.transfers(txHash).catch(() => undefined);
+    if (!transfers) return res.status(409).json({ error: "signet_rejected", reasons: ["payment_not_final"] });
+    const memo = orderMemo(p.orderHash);
+    if (!transfers.some((t) => t.from === who.payer && t.to === p.requirements.payTo && t.asset === p.requirements.asset && t.amount === p.requirements.amount && t.memo === memo)) return res.status(409).json({ error: "signet_rejected", reasons: ["payment_does_not_match_order"] });
+    p.verified = who;
+    const { receipt } = await completePaid(p, { success: true, transaction: txHash, network: cfg.rail.network, payer: who.payer } as SettleResponse, who);
+    cfg.ledger.append({ type: "clearing", actor: cfg.badge, orderId: p.order.id, data: { event: "settlement_reconciled", txHash } });
+    res.json(receipt);
+  }));
+
   app.post("/orders/:id/pay", guarded(async (req: Request, res: Response) => {
     const p = pending.get(req.params.id);
     if (!p) return reject(res, 404, ["unknown_order"]);
@@ -899,46 +974,23 @@ export function createMerchantApp(cfg: SellerConfig) {
       privateRecord: { mandate: mandateHeader?.mandate, delegation: mandateHeader?.delegation?.chain, approval: consent, merchantProof: p.merchantProof, session: p.session },
     });
 
+    // Kept before settling, so a payment the chain confirms only later can still be completed (reconcile).
+    p.verified = { buyer: proof.badge, payer: v.payer!, mandateHash: mandateCheck.hash, mandateOwner };
+    if (mandateHeader?.mandate) p.mandate = mandateHeader.mandate;
     const s = await cfg.rail.settle(payment, p.requirements);
+    // Submitted but not decided: never "not paid". The order stays in flight with its transaction (core/settlement.ts).
+    if (!s.success && isSettlementUnknown(s.errorReason)) {
+      p.unsettledTx = s.transaction;
+      store.save();
+      cfg.ledger.append({ type: "payment_unknown", actor: cfg.badge, orderId, data: { txHash: s.transaction, buyer: proof.badge, amount: p.requirements.amount, asset: p.requirements.asset } });
+      return res.status(502).json({ error: "signet_rejected", reasons: [SETTLEMENT_UNKNOWN], txHash: s.transaction });
+    }
     if (!s.success) return refuse(402, [`settlement_failed:${s.errorReason}`], proof.badge);
     // Pay on delivery: the settled transaction funded the agent's lock; the receipt names it.
     const heldIn = p.order.promise?.payOnDelivery ? (s.extensions?.[HOLD_SCHEME] as { lockId?: string } | undefined)?.lockId : undefined;
     if (p.order.promise?.payOnDelivery && !heldIn) return refuse(502, ["hold_lock_unknown"], proof.badge);
     const holdInfo = heldIn ? { lockId: heldIn, until: new Date(holdUntil(p.order.promise!)).toISOString() } : undefined;
-    const receipt: Receipt = await signReceipt(
-      {
-        v: 1,
-        orderId,
-        orderHash: p.orderHash,
-        paid: p.requirements.amount,
-        asset: p.requirements.asset,
-        network: s.network ?? cfg.rail.network,
-        txHash: s.transaction,
-        explorer: cfg.rail.explorerTx?.(s.transaction),
-        buyer: proof.badge,
-        payer: v.payer!,
-        merchant: cfg.badge,
-        payTo: p.requirements.payTo,
-        mandateHash: mandateCheck.hash,
-        settledAt: new Date().toISOString(),
-        ...(holdInfo ? { hold: holdInfo } : {}),
-      },
-      cfg.prover,
-    );
-    p.state = "paid";
-    p.paid = receipt;
-    if (mandateHeader?.mandate) p.mandate = mandateHeader.mandate;
-    store.addReceived(proof.badge, receipt.asset, BigInt(receipt.paid));
-    store.save();
-    cfg.ledger.append({ type: "payment_settled", actor: cfg.badge, orderId, data: { amount: receipt.paid, asset: receipt.asset, txHash: s.transaction, buyer: proof.badge, direction: "in", ...(holdInfo ? { held: true, lockId: holdInfo.lockId } : {}) } });
-    let digital: DigitalDelivery | undefined;
-    if (cfg.digital && !p.order.promise?.metered) {
-      const content = await cfg.digital(p.order);
-      digital = { v: 1, orderId, orderHash: p.orderHash, content, signature: await signAs(cfg.prover, "signet-content", { orderId, orderHash: p.orderHash, contentHash: hashOf(content) }) };
-    }
-    cfg.ledger.append({ type: "delivery", actor: cfg.badge, orderId, data: { receiptHash: hashOf(receipt), ...(digital ? { contentHash: hashOf(digital.content) } : {}) }, privateRecord: receipt });
-    if (cfg.clearing && mandateOwner) await openClearing(p.order, p.orderHash, { owner: mandateOwner, buyer: proof.badge, payer: receipt.payer, paid: BigInt(receipt.paid), asset: receipt.asset }, holdInfo && { ...holdInfo, tx: s.transaction });
-    void publishLog();
+    const { receipt, digital } = await completePaid(p, s, p.verified, holdInfo);
     if (cfg.offerKey)
       s.extensions = { ...(s.extensions ?? {}), [OFFER_RECEIPT]: { info: { receipt: signReceiptArtifact({ version: 1, network: s.network, resourceUrl: resourceUrlOf(orderId), payer: receipt.payer, issuedAt: Math.floor(Date.now() / 1000) }, cfg.offerKey.privateKey, cfg.offerKey.publicKey) } } };
     if (digital) res.setHeader(H.content, encodeHeader(digital));

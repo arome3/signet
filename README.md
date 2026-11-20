@@ -120,6 +120,8 @@ chargebacks, manual refunds, and agents blocked from paying at all).
   `price_mismatch:wine`), then bought from FreshMart and flagged the scam invoice without paying it.
   `npm run demo:attacks -- --replay` replays that run offline, with no model and no key, and checks that
   the rails decide exactly as they did live (`test/fixtures/claude-attack-run.json`).
+- **Claude on testnet**: `npm run agent:live -- "<task>"` runs the same agent against live FreshMart on
+  Concordium testnet. While it runs, approvals are declined and spending is capped (AGENT_RUN_CAP, default 10).
 
 **For people**
 - **The app**: the owner's page (allowance, approval cards, tasks, orders with trust pills, Stop, evidence)
@@ -153,7 +155,7 @@ chargebacks, manual refunds, and agents blocked from paying at all).
 
 ```bash
 npm install
-npm test               # 457 tests: unit, property, model-based, chaos, end-to-end
+npm test               # 462 tests: unit, property, model-based, chaos, end-to-end
 npm run demo           # 9 scenarios on a local mock of Concordium
 npm run demo:attacks   # "try to break it": 9 published attacks, a compromised agent, all refused
 npm run app            # owner page http://127.0.0.1:4040, merchant console :4041

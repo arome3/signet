@@ -32,6 +32,10 @@ export interface Pending {
   paid?: Receipt;
   /** The owner-signed (root) mandate checked at payment, served in the receipt's trust bundle. */
   mandate?: SignedMandate;
+  /** What payment verification established, kept so a payment the chain confirms later can be completed. */
+  verified?: { buyer: string; payer: string; mandateHash?: string; mandateOwner?: string };
+  /** Submitted, outcome not yet known (core/settlement.ts): the order stays in flight until the chain decides. */
+  unsettledTx?: string;
 }
 
 /** An order after payment: its clearing record (delivery note, complaint, bond, ruling) and who paid. */

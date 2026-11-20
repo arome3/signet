@@ -127,7 +127,7 @@ export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string
     anchor: new ConcordiumAnchorSink(cfg, grpc, agent, sponsor),
     logs: process.env.WITNESS_VKEYS ? { witnessVkeys: process.env.WITNESS_VKEYS.split(",").map((v) => v.trim()), requireWitness: process.env.SIGNET_REQUIRE_WITNESS === "1" } : undefined,
   });
-  return { cfg, grpc, buyer, ledger, badge, mandate, prover: agentProver, ownerPage, anchorSink: new ConcordiumAnchorSink(cfg, grpc, agent, sponsor), chain: new ConcordiumChainReader(cfg, grpc), registry: new ConcordiumRegistry(cfg, grpc), verifier: new ConcordiumAccountVerifier(grpc) };
+  return { cfg, grpc, buyer, ledger, badge, mandate, directory: directory.listings, prover: agentProver, ownerPage, anchorSink: new ConcordiumAnchorSink(cfg, grpc, agent, sponsor), chain: new ConcordiumChainReader(cfg, grpc), registry: new ConcordiumRegistry(cfg, grpc), verifier: new ConcordiumAccountVerifier(grpc) };
 }
 
 export function liveMerchant(catalog: CatalogItem[], opts: { ledgerFile?: string; deliver?: (order: Order) => { sku: string; qty: number }[] } = {}) {
@@ -170,6 +170,8 @@ export function liveMerchant(catalog: CatalogItem[], opts: { ledgerFile?: string
     ap2: process.env.SIGNET_AP2 === "1" ? { require: process.env.SIGNET_AP2_REQUIRE === "1" } : undefined,
     clearing: process.env.SIGNET_CLEARING === "1" ? { refund: liveRefund(cfg, grpc, pay), arbiter: process.env.CLEARING_ARBITER || undefined, deliver: opts.deliver ?? demoShortDelivery(process.env.SIGNET_DEMO_SHORT_SKU) } : undefined,
     ledger,
+    // A payment whose settlement outcome was unknown is completed once the chain shows it (reconcile).
+    chain: new ConcordiumChainReader(cfg, grpc),
   });
   const name = process.env.MERCHANT_NAME ?? "FreshMart";
   const domain = process.env.MERCHANT_DOMAIN;

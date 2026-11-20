@@ -146,6 +146,8 @@ export async function buildMockScenario(
      * charges something else.
      */
     extraShops?: { key: string; name: string; domain: string; catalog: CatalogItem[]; listedCatalog?: CatalogItem[]; listed?: boolean; digital?: (order: Order, call?: number) => unknown; /** Pay on delivery (core/hold.ts); `short()` lists skus it hands over one short right now. */ payOnDelivery?: { short?: () => string[] }; /** Takes counter-offers down to floorBps of list (core/negotiation.ts). */ negotiation?: { floorBps: number }; /** Paid on another chain (e.g. Base): its rail, asset, payee address there, and the chain's spend reader. */ evm?: { rail: PaymentRail; asset: string; payTo: string; network: string; spend: EvmSpendReader; wallets?: EvmWalletReader; /** Pay on delivery through the x402 auth-capture escrow: the arbiter's operator and the escrow as a lock book. */ escrow?: { operator: string; holds: LockBook } }; /** Mount the shop's own routes (e.g. behind paywall(sku)) before it starts. */ routes?: (app: ReturnType<typeof createMerchantApp>) => void }[];
+    /** Wrap FreshMart's payment rail (tests: a settlement whose outcome comes back unknown). */
+    shopRail?: (rail: PaymentRail) => PaymentRail;
     /** Kit's HTTP client (tests and the attack scene wrap it to capture requests). */
     kitFetch?: typeof fetch;
     /**
@@ -245,7 +247,8 @@ export async function buildMockScenario(
       asset: "USDR",
       catalog: opts.shopCatalog ?? CATALOG,
       prover: world.prover(shop.address),
-      rail: world.rail(),
+      rail: opts.shopRail ? opts.shopRail(world.rail()) : world.rail(),
+      chain: world.chainReader(),
       registry: world.registry(),
       verifier: world.verifier(),
       attributes: world.attributeVerifier(),

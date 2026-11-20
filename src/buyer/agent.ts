@@ -11,6 +11,7 @@ import { checkTrackRecord } from "../core/trackrecord.js";
 import { ap2Currency, closePayment, toMinor } from "../core/ap2.js";
 import { checkBond, type LockBook } from "../core/bond.js";
 import { captureAmount, checkHold, HOLD_SCHEME, holdExtraIssues } from "../core/hold.js";
+import { SETTLEMENT_UNKNOWN } from "../core/settlement.js";
 import { agentCounter, MAX_ROUNDS, signCounter } from "../core/negotiation.js";
 import type { AuditLedger } from "../core/ledger.js";
 import { H, type DigitalDelivery, type MandateHeader, type Order, type Receipt, type ReceiptProof, type SignetOffer } from "../core/protocol.js";
@@ -305,6 +306,7 @@ export class SignetBuyer {
       const h = e.type === "consent_result" ? e.data.requestAnchorTx : e.type === "clearing" ? e.data.captureTx : e.data.txHash;
       const ours =
         (e.type === "payment_settled" && e.actor === this.cfg.badge && e.data.direction !== "in") ||
+        (e.type === "payment_unknown" && e.actor === this.cfg.badge) ||
         (e.type === "clearing" && e.data.event === "captured" && e.actor === this.cfg.badge) ||
         (e.type === "anchor" && e.actor === this.cfg.badge) ||
         (e.type === "delegation" && e.actor === this.cfg.badge) ||
@@ -342,6 +344,38 @@ export class SignetBuyer {
    * request, where to settle it with its delivery entry). Fails closed: the order must still hash to the
    * hash the agent paid against, and an erased private record means the order is not recoverable.
    */
+  /**
+   * A payment whose settlement outcome was unknown (core/settlement.ts), completed once the chain decides: asks
+   * the merchant to reconcile against the transaction, checks the receipt as at payment (merchant's signature,
+   * this order, our account, the amount and payee we signed, that transaction), and records it, so the order
+   * clears like any other. Anything else is refused and nothing is recorded.
+   */
+  async reconcile(merchantUrl: string, orderId: string, txHash: string): Promise<{ status: "paid"; receipt: Receipt } | { status: "not_reconciled"; reasons: string[] }> {
+    const { ledger, badge } = this.cfg;
+    const no = (...reasons: string[]) => ({ status: "not_reconciled" as const, reasons });
+    const request = ledger.all.find((e) => e.orderId === orderId && e.type === "request" && e.actor === badge);
+    const order = request ? (ledger.privateRecord(request.seq)?.record as Order | undefined) : undefined;
+    const signed = [...ledger.all].reverse().find((e) => e.orderId === orderId && e.type === "payment_signed" && e.actor === badge);
+    if (!order || !signed) return no("order_unknown");
+    if (ledger.all.some((e) => e.orderId === orderId && e.type === "payment_settled" && e.actor === badge)) return no("already_settled");
+    const r = await this.f(new URL(`/orders/${encodeURIComponent(orderId)}/reconcile`, merchantUrl), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ txHash }) }).catch(() => undefined);
+    const body = (await r?.json().catch(() => undefined)) as (Receipt & { reasons?: string[] }) | undefined;
+    if (!r?.ok || !body) return no(...(body?.reasons ?? ["merchant_unreachable"]));
+    const receipt = body as Receipt;
+    const merchant = await this.cfg.registry.check(order.merchant).catch(() => undefined);
+    const issues: string[] = [];
+    if (!merchant || !(await verifySigned(this.cfg.verifier, receipt.merchantSignature, "signet-receipt", receiptBody(receipt), [merchant.owner, merchant.agentWallet]))) issues.push("bad_merchant_signature");
+    if (receipt.orderId !== orderId || receipt.orderHash !== hashOf(order) || receipt.merchant !== order.merchant) issues.push("order_mismatch");
+    if (receipt.txHash !== txHash) issues.push("tx_mismatch");
+    if (receipt.buyer !== badge || receipt.payer !== this.cfg.prover.account) issues.push("buyer_mismatch");
+    if (receipt.paid !== signed.data.amount || receipt.asset !== signed.data.asset || receipt.payTo !== signed.data.payTo) issues.push("terms_mismatch");
+    if (issues.length) return no(...issues);
+    ledger.append({ type: "payment_settled", actor: badge, orderId, data: { amount: receipt.paid, asset: receipt.asset, txHash, network: receipt.network, merchant: order.merchant, reconciled: true } });
+    ledger.append({ type: "delivery", actor: badge, orderId, data: { receiptHash: hashOf(receipt), receiptOk: true, receiptIssues: [], settle: { merchantUrl, merchantBadge: order.merchant, merchantAccounts: [merchant!.owner, merchant!.agentWallet], payTo: receipt.payTo } }, privateRecord: receipt });
+    this.reservations.delete(orderId);
+    return { status: "paid", receipt };
+  }
+
   private recoverPaidOrder(orderId: string) {
     const entries = this.cfg.ledger.all;
     const paid = entries.find((e) => e.orderId === orderId && e.type === "payment_settled" && e.actor === this.cfg.badge);
@@ -918,6 +952,14 @@ export class SignetBuyer {
         if (payRes.status !== 200) {
           const body = await payRes.json().catch(() => ({}));
           const reasons = (body as { reasons?: string[] }).reasons ?? [`status_${payRes.status}`];
+          // Submitted, not decided (core/settlement.ts): the money may have moved. Keep the spend hold, record the
+          // transaction so our spend proof counts it, and leave the order to reconcile() once the chain decides.
+          const unknownTx = (body as { txHash?: unknown }).txHash;
+          if (reasons.includes(SETTLEMENT_UNKNOWN) && typeof unknownTx === "string") {
+            hold.keep = true;
+            ledger.append({ type: "payment_unknown", actor: badge, orderId, data: { txHash: unknownTx, amount: req.amount, asset: req.asset, payTo: req.payTo, merchant: merchant.badge } });
+            return { kind: "done", outcome: { status: "denied", stage: "seller", reasons: ["payment_outcome_unknown", `${SETTLEMENT_UNKNOWN}:${unknownTx}`], evaluation: now } };
+          }
           ledger.append({ type: "payment_rejected", actor: badge, orderId, data: { reasons } });
           return { kind: "done", outcome: { status: "denied", stage: "seller", reasons, evaluation: now } };
         }

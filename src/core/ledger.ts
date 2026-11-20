@@ -34,7 +34,9 @@ export type EntryType =
   /** A delegation to a sub-agent, anchored on chain by this agent's own account (its slice is reserved). */
   | "delegation"
   /** A negotiation round: the counter offered and the answer (core/negotiation.ts). */
-  | "negotiation";
+  | "negotiation"
+  /** A payment submitted whose outcome the chain had not decided yet (core/settlement.ts): its hash, so it is counted. */
+  | "payment_unknown";
 
 export interface LedgerEntry {
   seq: number;
