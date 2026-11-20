@@ -78,7 +78,7 @@ export class ConcordiumRail implements PaymentRail {
   async verify(p: PaymentPayload, req: PaymentRequirements): Promise<VerifyResponse> {
     if (!this.facilitator) throw new Error("no facilitator configured");
     const f = this.facilitator;
-    const v = await retryTransient(() => f.verify(p, req), (r) => !r.isValid && isTransientCheckFailure(r.invalidReason));
+    const v = await retryTransient(() => f.verify(p, req), (r) => !r.isValid && isTransientCheckFailure(r.invalidReason), { onRetry: (i, r) => console.warn(`rail: node did not answer the payment check (${r.invalidReason}); asking again (${i}/2)`) });
     // The official facilitator ignores memos; Signet requires the order memo it asked for.
     if (v.isValid && req.extra?.memo !== undefined && memoOfSignedTransaction(p.payload?.signedTransaction) !== req.extra.memo)
       return { isValid: false, invalidReason: "memo_mismatch", payer: v.payer };
@@ -94,12 +94,17 @@ export class ConcordiumRail implements PaymentRail {
     // A failed wait for finality is not a failed payment: ask the chain before deciding (core/settlement.ts).
     // A node that does not answer the facilitator's re-check before submission is asked again (nothing was sent).
     const f = this.facilitator;
-    return confirmSettlement(await retryTransient(() => f.settle(p, req), settleCheckWasTransient), req, async (tx) => {
+    const s = await retryTransient(() => f.settle(p, req), settleCheckWasTransient, {
+      onRetry: (i, r) => console.warn(`rail: node did not answer the check before sending (${r.errorReason}); nothing was sent, asking again (${i}/2)`),
+    });
+    const r = await confirmSettlement(s, req, async (tx) => {
       this.reader ??= grpcClient(this.cfg);
       const st = await this.reader.getBlockItemStatus(TransactionHash.fromHexString(tx));
       if (st.status !== TransactionStatusEnum.Finalized) return { finalized: false };
       return { finalized: true, transfers: (await new ConcordiumChainReader(this.cfg, this.reader).transfers(tx)) ?? [] };
     });
+    if (r !== s) console.warn(`rail: the wait for finality failed (${s.errorReason}); read tx ${s.transaction} from the chain: ${r.success ? "paid" : r.errorReason}`);
+    return r;
   }
 
   /** header.nonce of the signed transaction (signed by the payer, so it cannot be changed in transit). */

@@ -36,12 +36,13 @@ export const isTransientCheckFailure = (reason: string | undefined) => !!reason 
 export async function retryTransient<T>(
   call: () => Promise<T>,
   transient: (r: T) => boolean,
-  o: { attempts?: number; delayMs?: number; sleep?: (ms: number) => Promise<void> } = {},
+  o: { attempts?: number; delayMs?: number; sleep?: (ms: number) => Promise<void>; onRetry?: (attempt: number, r: T) => void } = {},
 ): Promise<T> {
   const attempts = o.attempts ?? 3;
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   let r = await call();
   for (let i = 1; i < attempts && transient(r); i++) {
+    o.onRetry?.(i, r);
     await sleep(o.delayMs ?? 3000);
     r = await call();
   }
