@@ -5,7 +5,7 @@ import { ExactConcordiumScheme as FacilitatorScheme } from "@x402/concordium/exa
 import { AccountAddress, Cbor, CborAccountAddress, CborMemo, CcdAmount, DataBlob, TokenAmount, TokenId, TokenOperationType, TransactionHash, TransactionStatusEnum } from "@concordium/web-sdk";
 import { Transaction } from "@concordium/web-sdk/transactions";
 import { decodeMemo, encodeMemo } from "../core/memo.js";
-import { confirmSettlement } from "../core/settlement.js";
+import { confirmSettlement, isTransientCheckFailure, retryTransient, settleCheckWasTransient } from "../core/settlement.js";
 import type { PaymentRail } from "../core/types.js";
 import { ConcordiumChainReader } from "./chain.js";
 import { transferIssue } from "./asset.js";
@@ -77,7 +77,8 @@ export class ConcordiumRail implements PaymentRail {
 
   async verify(p: PaymentPayload, req: PaymentRequirements): Promise<VerifyResponse> {
     if (!this.facilitator) throw new Error("no facilitator configured");
-    const v = await this.facilitator.verify(p, req);
+    const f = this.facilitator;
+    const v = await retryTransient(() => f.verify(p, req), (r) => !r.isValid && isTransientCheckFailure(r.invalidReason));
     // The official facilitator ignores memos; Signet requires the order memo it asked for.
     if (v.isValid && req.extra?.memo !== undefined && memoOfSignedTransaction(p.payload?.signedTransaction) !== req.extra.memo)
       return { isValid: false, invalidReason: "memo_mismatch", payer: v.payer };
@@ -91,7 +92,9 @@ export class ConcordiumRail implements PaymentRail {
   async settle(p: PaymentPayload, req: PaymentRequirements): Promise<SettleResponse> {
     if (!this.facilitator) throw new Error("no facilitator configured");
     // A failed wait for finality is not a failed payment: ask the chain before deciding (core/settlement.ts).
-    return confirmSettlement(await this.facilitator.settle(p, req), req, async (tx) => {
+    // A node that does not answer the facilitator's re-check before submission is asked again (nothing was sent).
+    const f = this.facilitator;
+    return confirmSettlement(await retryTransient(() => f.settle(p, req), settleCheckWasTransient), req, async (tx) => {
       this.reader ??= grpcClient(this.cfg);
       const st = await this.reader.getBlockItemStatus(TransactionHash.fromHexString(tx));
       if (st.status !== TransactionStatusEnum.Finalized) return { finalized: false };

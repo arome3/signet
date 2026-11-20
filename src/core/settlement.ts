@@ -23,6 +23,33 @@ export function transferMatches(t: { to: string; asset: string; amount: string; 
   return t.some((x) => x.to === req.payTo && x.asset === req.asset && x.amount === req.amount && (memo === undefined || x.memo === memo));
 }
 
+/**
+ * A check that failed only because the node did not answer (a 5xx from its proxy, a reset or timeout), in
+ * the facilitator's re-verification before anything is submitted. Found live on 20 Nov 2026: a 502 there
+ * refused a payment that was fine. Nothing reached the chain (no transaction hash), so asking again is
+ * safe, and the payer's signed nonce means the same transfer can land at most once anyway.
+ * A failure during or after submission is never retried here: its outcome is for confirmSettlement.
+ */
+const TRANSIENT = /HTTP status code 5\d\d|ECONNRESET|ETIMEDOUT|ECONNREFUSED|UNAVAILABLE|DEADLINE_EXCEEDED|socket hang up/i;
+export const isTransientCheckFailure = (reason: string | undefined) => !!reason && reason.startsWith("signature_verification_failed:") && TRANSIENT.test(reason);
+
+export async function retryTransient<T>(
+  call: () => Promise<T>,
+  transient: (r: T) => boolean,
+  o: { attempts?: number; delayMs?: number; sleep?: (ms: number) => Promise<void> } = {},
+): Promise<T> {
+  const attempts = o.attempts ?? 3;
+  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  let r = await call();
+  for (let i = 1; i < attempts && transient(r); i++) {
+    await sleep(o.delayMs ?? 3000);
+    r = await call();
+  }
+  return r;
+}
+
+export const settleCheckWasTransient = (s: SettleResponse) => !s.success && !s.transaction && isTransientCheckFailure(s.errorReason);
+
 export async function confirmSettlement(
   s: SettleResponse,
   req: PaymentRequirements,

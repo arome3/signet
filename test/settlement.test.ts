@@ -1,7 +1,7 @@
 import type { PaymentRequirements, SettleResponse } from "@x402/core/types";
 import { describe, expect, it } from "vitest";
 import { buildMockScenario } from "../demo/scenario.js";
-import { confirmSettlement, type TxLookup } from "../src/core/settlement.js";
+import { confirmSettlement, retryTransient, settleCheckWasTransient, type TxLookup } from "../src/core/settlement.js";
 import type { PaymentRail } from "../src/core/types.js";
 
 /**
@@ -82,4 +82,27 @@ describe("end to end: the payment lands but the merchant hears 'unknown', then t
       s.close();
     }
   }, 30_000);
+});
+
+describe("a node that does not answer the re-check before submission (live, 20 Nov 2026)", () => {
+  const blip: SettleResponse = { success: false, errorReason: "signature_verification_failed: Received HTTP status code 502", transaction: "", network: "ccd:test", payer: "Agent" };
+  const paid: SettleResponse = { success: true, transaction: "cc".repeat(32), network: "ccd:test", payer: "Agent", amount: "4300000" };
+  it("is asked again, since nothing was sent", async () => {
+    let calls = 0;
+    const r = await retryTransient(async () => (++calls < 3 ? blip : paid), settleCheckWasTransient, { sleep: async () => {} });
+    expect(r).toBe(paid);
+    expect(calls).toBe(3);
+  });
+  it("gives up after the attempts and stays refused", async () => {
+    let calls = 0;
+    expect(await retryTransient(async () => (calls++, blip), settleCheckWasTransient, { sleep: async () => {} })).toBe(blip);
+    expect(calls).toBe(3);
+  });
+  it("never retries a real refusal, or anything after submission", () => {
+    expect(settleCheckWasTransient({ ...blip, errorReason: "invalid_sender_signature" })).toBe(false);
+    expect(settleCheckWasTransient({ ...blip, errorReason: "signature_verification_failed: bad signature" })).toBe(false);
+    expect(settleCheckWasTransient({ ...blip, errorReason: "submission_failed: Received HTTP status code 502" })).toBe(false);
+    expect(settleCheckWasTransient({ ...blip, transaction: "dd".repeat(32) })).toBe(false);
+    expect(settleCheckWasTransient(blip)).toBe(true);
+  });
 });
