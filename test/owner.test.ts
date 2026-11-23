@@ -111,3 +111,30 @@ describe("owner page: Stop signed in the wallet", () => {
     }
   });
 });
+
+describe("owner page: where the agent's key is", () => {
+  const page = (agentKey?: () => Promise<never>) =>
+    new OwnerConsole({ agentName: "Kit", network: "test", decimals: 6, mandate: { mandate: adaMandate("AGENT", "OWNER") } as never, ledger: () => ({ all: [] }) as never, credentialStatus: async () => "active", agentKey });
+
+  it("shows a locked ccd-signer key with its unlock command, and nothing when the backend does not say", async () => {
+    const locked = await page(async () => ({ holder: "ccd-signer", state: "locked", unlockCommand: "ccd-config-manager service signer unlock --instance ab12" }) as never).state();
+    expect(locked.agentKey).toEqual({ holder: "ccd-signer", state: "locked", unlockCommand: "ccd-config-manager service signer unlock --instance ab12" });
+    expect((await page().state()).agentKey).toBeUndefined();
+  });
+
+  it("the page's own scripts parse (they are built inside a template string, where quoting slips are easy)", async () => {
+    const c = page(async () => ({ holder: "ccd-signer", state: "locked", unlockCommand: "x" }) as never);
+    const url = await c.start(0);
+    try {
+      const scripts = [...(await (await fetch(url)).text()).matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+      expect(scripts.length).toBeGreaterThan(0);
+      for (const s of scripts) expect(() => new Function(s)).not.toThrow();
+    } finally {
+      c.close();
+    }
+  });
+
+  it("a signer that cannot be asked reads as unknown, not unlocked", async () => {
+    expect((await page(async () => Promise.reject(new Error("signer gone"))).state()).agentKey).toEqual({ holder: "ccd-signer", state: "unknown" });
+  });
+});

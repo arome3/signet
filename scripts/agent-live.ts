@@ -22,11 +22,12 @@ import type { PurchaseOutcome } from "../src/buyer/agent.js";
 if (existsSync(".env")) process.loadEnvFile(".env");
 process.env.SIGNET_CLEARING ??= "1";
 const task = process.argv.slice(2).join(" ").trim() || "Buy one sourdough loaf and one litre of whole milk from FreshMart.";
-const { liveBuyer, liveMerchant } = await import("../src/live.js");
+const { liveBuyer, liveMerchant, unlockAgentKey } = await import("../src/live.js");
 const shop = liveMerchant(CATALOG);
 const port = Number(process.env.MERCHANT_PORT ?? 4021);
 const server = shop.app.listen(port, "127.0.0.1");
 const kit = liveBuyer({ consent: new AutoConsent(false) });
+await unlockAgentKey(kit.agentKey).catch((e) => (server.close(), Promise.reject(e)));
 
 // The run's own cap: the total of what a purchase asks, at the directory's signed prices.
 const decimals = 6;

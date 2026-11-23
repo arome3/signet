@@ -1,10 +1,10 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { AccountAddress, type AccountTransactionSignature, type ConcordiumGRPCClient } from "@concordium/web-sdk";
 import type { LoadedAccount } from "./config.js";
-import { ReviewedAccountSigner, type ReviewingSigner } from "./reviewed-signer.js";
+import { ReviewedAccountSigner, type ReviewingSigner, type SignerState } from "./reviewed-signer.js";
 
 /** The Node side of reviewed signing: Concordium's `ccd-signer` CLI as the ReviewingSigner (see reviewed-signer.ts). */
 type Run = (args: string[], timeoutMs: number) => Promise<string>;
@@ -68,6 +68,32 @@ export class CcdSignerCli implements ReviewingSigner {
 }
 
 type CallTool = (name: string, args: Record<string, unknown>) => Promise<{ structuredContent?: unknown; content?: unknown; isError?: boolean }>;
+type Conn = { call: CallTool; readStatus: () => Promise<string | undefined> };
+
+/** The signer's `ccd://signer/instance` resource: { instanceId, status: "locked" | "unlocked", unlockCommand }. */
+export function parseSignerStatus(text: string | undefined): SignerState {
+  try {
+    const j = JSON.parse(text ?? "") as { instanceId?: unknown; status?: unknown; unlockCommand?: unknown };
+    return {
+      holder: "ccd-signer",
+      state: j.status === "locked" ? "locked" : j.status === "unlocked" ? "unlocked" : "unknown",
+      instance: typeof j.instanceId === "string" ? j.instanceId : undefined,
+      unlockCommand: typeof j.unlockCommand === "string" ? j.unlockCommand : undefined,
+    };
+  } catch {
+    return { holder: "ccd-signer", state: "unknown" };
+  }
+}
+
+/** Runs ccd-config-manager (next to the signer's bin) with the terminal attached, for its own password prompt. */
+const runAttached =
+  (bin: string) =>
+  (args: string[]): Promise<number> =>
+    new Promise((resolve) => {
+      const child = spawn(bin, args, { stdio: "inherit", env: signerEnv(bin) });
+      child.on("error", () => resolve(-1));
+      child.on("exit", (code) => resolve(code ?? -1));
+    });
 
 /**
  * `ccd-signer-mcp` (CCD Agent Kit) as a long-running stdio server: the way an unattended agent uses it.
@@ -76,14 +102,17 @@ type CallTool = (name: string, args: Record<string, unknown>) => Promise<{ struc
  * Until then every signature is refused with the signer's own "locked" message.
  */
 export class CcdSignerMcp implements ReviewingSigner {
-  private call?: Promise<CallTool>;
+  private conn?: Promise<Conn>;
   private unlockHint = "ccd-config-manager service signer instances, then: ccd-config-manager service signer unlock --instance <id>";
   constructor(
     private readonly opts: {
       network: string;
       bin?: string;
       key?: string;
+      /** Tests: stand-ins for the MCP connection and for ccd-config-manager. */
       callTool?: CallTool;
+      readStatus?: () => Promise<string | undefined>;
+      runConfigManager?: (args: string[]) => Promise<number>;
       onReady?: (status: string) => void;
       /** While the signer is locked, ask again until a person unlocks it, for up to this long (default: refuse at once). */
       unlockWaitMs?: number;
@@ -92,32 +121,67 @@ export class CcdSignerMcp implements ReviewingSigner {
     },
   ) {}
 
-  private connect(): Promise<CallTool> {
-    if (this.opts.callTool) return Promise.resolve(this.opts.callTool);
-    this.call ??= (async () => {
-      const [{ Client }, { StdioClientTransport }] = await Promise.all([import("@modelcontextprotocol/sdk/client/index.js"), import("@modelcontextprotocol/sdk/client/stdio.js")]);
-      const client = new Client({ name: "signet", version: "1" });
-      const bin = this.opts.bin ?? "ccd-signer-mcp";
-      await client.connect(new StdioClientTransport({ command: bin, env: { ...signerEnv(bin), CCD_NETWORK: this.opts.network }, stderr: "inherit" }));
-      process.once("exit", () => void client.close());
-      const status = await client.readResource({ uri: "ccd://signer/instance" }).catch(() => undefined);
-      const text = (status?.contents?.[0] as { text?: string } | undefined)?.text;
+  private connect(): Promise<Conn> {
+    this.conn ??= (async (): Promise<Conn> => {
+      let conn: Conn;
+      if (this.opts.callTool) conn = { call: this.opts.callTool, readStatus: this.opts.readStatus ?? (async () => undefined) };
+      else {
+        const [{ Client }, { StdioClientTransport }] = await Promise.all([import("@modelcontextprotocol/sdk/client/index.js"), import("@modelcontextprotocol/sdk/client/stdio.js")]);
+        const client = new Client({ name: "signet", version: "1" });
+        const bin = this.opts.bin ?? "ccd-signer-mcp";
+        await client.connect(new StdioClientTransport({ command: bin, env: { ...signerEnv(bin), CCD_NETWORK: this.opts.network }, stderr: "inherit" }));
+        process.once("exit", () => void client.close());
+        conn = {
+          call: (name, args) => client.callTool({ name, arguments: args }) as never,
+          readStatus: async () => {
+            const r = await client.readResource({ uri: "ccd://signer/instance" }).catch(() => undefined);
+            return (r?.contents?.[0] as { text?: string } | undefined)?.text;
+          },
+        };
+      }
+      const text = await conn.readStatus();
       if (text) this.opts.onReady?.(text);
-      const cmd = (() => {
-        try {
-          return (JSON.parse(text ?? "") as { unlockCommand?: string }).unlockCommand;
-        } catch {
-          return undefined;
-        }
-      })();
+      const cmd = parseSignerStatus(text).unlockCommand;
       if (cmd) this.unlockHint = cmd;
-      return (name, args) => client.callTool({ name, arguments: args }) as never;
+      return conn;
     })();
-    return this.call;
+    return this.conn;
+  }
+
+  private sleep() {
+    return new Promise((res) => setTimeout(res, this.opts.pollMs ?? 3000));
+  }
+
+  async status(): Promise<SignerState> {
+    const s = parseSignerStatus(await (await this.connect()).readStatus());
+    if (s.unlockCommand) this.unlockHint = s.unlockCommand;
+    return s;
+  }
+
+  async prepare(o: { interactive: boolean; waitMs: number; onWaiting?: (unlockCommand: string) => void }): Promise<SignerState> {
+    let s = await this.status();
+    if (s.state !== "locked") return s;
+    const instance = s.instance;
+    if (o.interactive && instance) {
+      const bin = this.opts.bin ?? "ccd-signer-mcp";
+      const run = this.opts.runConfigManager ?? runAttached(isAbsolute(bin) ? join(dirname(bin), "ccd-config-manager") : "ccd-config-manager");
+      // Up to three tries at the signer's own password prompt (a mistyped password just asks again).
+      for (let i = 0; i < 3 && s.state === "locked"; i++) {
+        await run(["service", "signer", "unlock", "--instance", instance]);
+        s = await this.status();
+      }
+      if (s.state !== "locked") return s;
+    }
+    o.onWaiting?.(s.unlockCommand ?? this.unlockHint);
+    for (const until = Date.now() + o.waitMs; s.state === "locked" && Date.now() < until; ) {
+      await this.sleep();
+      s = await this.status();
+    }
+    return s;
   }
 
   private async tool(name: string, args: Record<string, unknown>) {
-    const call = await this.connect();
+    const { call } = await this.connect();
     // A locked signer signed nothing, so asking again after a person unlocks it is safe.
     for (let told = false, until = Date.now() + (this.opts.unlockWaitMs ?? 0); ; ) {
       const r = await call(name, { network: this.opts.network, ...args });
@@ -125,7 +189,7 @@ export class CcdSignerMcp implements ReviewingSigner {
       if (r.isError && /(?<!un)locked/i.test(text) && Date.now() < until) {
         if (!told) this.opts.onLocked?.(this.unlockHint);
         told = true;
-        await new Promise((res) => setTimeout(res, this.opts.pollMs ?? 3000));
+        await this.sleep();
         continue;
       }
       if (r.isError) throw new Error(`ccd-signer refused: ${text.slice(0, 300)}`);

@@ -141,7 +141,7 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
   // The app IS the owner's page: approvals are cards answered in the owner's wallet there, never a
   // terminal prompt (which a server, or a background run, cannot answer).
   process.env.OWNER_APPROVAL = "wallet";
-  const { liveBuyer, liveMerchant } = await import("../live.js");
+  const { liveBuyer, liveMerchant, unlockAgentKey } = await import("../live.js");
   const { explorerTx, loadWalletExport } = await import("../concordium/config.js");
   const { ConcordiumStopSwitch } = await import("../concordium/stop.js");
   let shortNext = false;
@@ -156,6 +156,8 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
   const backend = { agentName: process.env.AGENT_NAME ?? "Kit", network: "Concordium testnet", decimals: 6, tasks: TASKS.filter((t) => !["compare", "pod", "bargain", "hire", "external"].includes(t.id)) } as OwnerBackend;
   const page = new OwnerConsole(backend);
   const kit = liveBuyer({ wallet: page });
+  // The agent's key in ccd-signer: unlocked once, here, before the page takes tasks.
+  await unlockAgentKey(kit.agentKey).catch((e) => (server.close(), Promise.reject(e)));
   const ref = kit.mandate.mandate.credential;
   const owner = process.env.OWNER_WALLET_FILE ? loadWalletExport(process.env.OWNER_WALLET_FILE) : undefined;
   const sw = ref ? new ConcordiumStopSwitch(kit.grpc, kit.mandate.mandate.owner, ref, owner?.signer) : undefined;
@@ -166,6 +168,7 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
     explorer: (tx: string) => explorerTx(kit.cfg, tx),
     verifierUrl: process.env.SIGNET_VERIFIER_URL,
     credentialStatus: async () => (sw ? sw.status() : ref ? "unverifiable" : "none"),
+    agentKey: async () => (kit.agentKey?.status ? kit.agentKey.status() : { holder: "file", state: "unlocked" }),
     // Stop and Resume are signed in the owner's wallet from the page; an owner key file is only a fallback.
     stop: sw && owner ? () => sw.stop() : undefined,
     resume: sw && owner ? () => sw.resume() : undefined,

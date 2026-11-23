@@ -1,4 +1,5 @@
 import { CcdSignerCli, CcdSignerMcp, ccdSignerAccount } from "./concordium/ccd-signer.js";
+import { reviewed, type ReviewingSigner } from "./concordium/reviewed-signer.js";
 import { AuditLedger } from "./core/ledger.js";
 import { loadSignedMandate } from "./core/mandate-file.js";
 import { externalAgentId, externalPublicKey, type ExternalKey } from "./core/external-agent.js";
@@ -78,6 +79,30 @@ function externalAgent(): { id: string; key: ExternalKey; privateKey: string } |
   return { id: externalAgentId(key), key, privateKey: k.privateKey };
 }
 
+/**
+ * Before a live run whose agent key is in ccd-signer: a person unlocks it now. At a terminal the signer's own
+ * password prompt appears right here (the password goes to ccd-config-manager, never to Signet); otherwise the
+ * unlock command is printed and the run waits (CCD_SIGNER_UNLOCK_WAIT_SECONDS). Still locked: refuse to start.
+ */
+export async function unlockAgentKey(agentKey: ReviewingSigner | undefined, o: { interactive?: boolean; log?: (s: string) => void } = {}) {
+  if (!agentKey?.prepare) return;
+  const log = o.log ?? ((s: string) => console.error(s));
+  const interactive = o.interactive ?? Boolean(process.stdin.isTTY && process.stderr.isTTY);
+  const now = await agentKey.status?.();
+  if (now?.state === "unlocked") {
+    log("Agent key: in ccd-signer, unlocked.");
+    return;
+  }
+  if (interactive) log("Agent key: in ccd-signer, locked. Enter the signer storage password to unlock it for this run (it goes to ccd-signer, not Signet).");
+  const s = await agentKey.prepare({
+    interactive,
+    waitMs: Number(process.env.CCD_SIGNER_UNLOCK_WAIT_SECONDS ?? 300) * 1000,
+    onWaiting: (cmd) => log(`Agent key: in ccd-signer, locked. Unlock it from another terminal (waiting):\n  ${cmd}`),
+  });
+  if (s.state === "locked") throw new Error("the agent's key in ccd-signer is still locked; nothing was signed");
+  log(`Agent key: in ccd-signer, ${s.state === "unlocked" ? "unlocked" : "state unknown (signing will tell)"}.`);
+}
+
 export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string; wallet?: PresentationWallet } = {}) {
   const cfg = loadConfig();
   const grpc = grpcClient(cfg);
@@ -148,7 +173,7 @@ export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string
     anchor: new ConcordiumAnchorSink(cfg, grpc, agent, sponsor),
     logs: process.env.WITNESS_VKEYS ? { witnessVkeys: process.env.WITNESS_VKEYS.split(",").map((v) => v.trim()), requireWitness: process.env.SIGNET_REQUIRE_WITNESS === "1" } : undefined,
   });
-  return { cfg, grpc, buyer, ledger, badge, mandate, directory: directory.listings, prover: agentProver, ownerPage, anchorSink: new ConcordiumAnchorSink(cfg, grpc, agent, sponsor), chain: new ConcordiumChainReader(cfg, grpc), registry: new ConcordiumRegistry(cfg, grpc), verifier: new ConcordiumAccountVerifier(grpc) };
+  return { cfg, grpc, buyer, ledger, badge, mandate, directory: directory.listings, prover: agentProver, ownerPage, agentKey: reviewed(agent.signer)?.signer, anchorSink: new ConcordiumAnchorSink(cfg, grpc, agent, sponsor), chain: new ConcordiumChainReader(cfg, grpc), registry: new ConcordiumRegistry(cfg, grpc), verifier: new ConcordiumAccountVerifier(grpc) };
 }
 
 export function liveMerchant(catalog: CatalogItem[], opts: { ledgerFile?: string; deliver?: (order: Order) => { sku: string; qty: number }[] } = {}) {

@@ -12,6 +12,7 @@ import { CcdSignerCli, CcdSignerMcp, ccdSignerAccount } from "../src/concordium/
 import { grpcClient, loadConfig } from "../src/concordium/config.js";
 import { pltTransferWithMemo } from "../src/concordium/rail.js";
 import { reviewed } from "../src/concordium/reviewed-signer.js";
+import { unlockAgentKey } from "../src/live.js";
 
 const address = process.env.AGENT_ACCOUNT;
 if (!address) throw new Error("set AGENT_ACCOUNT to the agent's account address (see docs/ccd-signer.md)");
@@ -25,24 +26,19 @@ const transport =
 const acc = ccdSignerAccount(address, grpc, transport);
 const info = () => grpc.getAccountInfo(acc.accountAddress);
 
+// A person unlocks the signer first: its own password prompt here at a terminal, or the command to run elsewhere.
+await unlockAgentKey(reviewed(acc.signer)?.signer).catch((e) => {
+  console.log(`FAIL unlock: ${(e as Error).message}`);
+  process.exit(1);
+});
+
 let failed = false;
-let waited = false;
 const step = async (name: string, f: () => Promise<string>) => {
-  // A new signer instance with encrypted keys starts locked: wait (up to 3 minutes) for a person to unlock it.
-  for (const until = Date.now() + 180_000; ; ) {
-    try {
-      return console.log(`ok   ${name}: ${await f()}`);
-    } catch (e) {
-      const msg = (e as Error).message;
-      if (/(?<!un)locked/i.test(msg) && Date.now() < until) {
-        if (!waited) console.log("The signer is locked. From another terminal: ccd-config-manager service signer instances, then ... unlock --instance <id>");
-        waited = true;
-        await new Promise((r) => setTimeout(r, 3000));
-        continue;
-      }
-      failed = true;
-      return console.log(`FAIL ${name}: ${msg}`);
-    }
+  try {
+    console.log(`ok   ${name}: ${await f()}`);
+  } catch (e) {
+    failed = true;
+    console.log(`FAIL ${name}: ${(e as Error).message}`);
   }
 };
 

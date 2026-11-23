@@ -28,6 +28,22 @@ export interface ReviewingSigner {
   signTransaction(unsignedHex: string): Promise<AccountTransactionSignature>;
   /** A Concordium account-message signature over these exact bytes (hex). */
   signMessage(account: string, messageHex: string): Promise<AccountTransactionSignature>;
+  /** Whether a person has unlocked the key (for the owner page and start-up). */
+  status?(): Promise<SignerState>;
+  /**
+   * Before a run: make sure a person has unlocked the key. At a terminal the signer's own unlock prompt is shown
+   * there (the password goes to the signer, never to Signet); otherwise the unlock command is reported and the
+   * run waits up to `waitMs`. Returns the state at the end; callers refuse to run while it is still locked.
+   */
+  prepare?(o: { interactive: boolean; waitMs: number; onWaiting?: (unlockCommand: string) => void }): Promise<SignerState>;
+}
+
+/** Where the agent's key is and whether it can sign now. */
+export interface SignerState {
+  holder: "ccd-signer";
+  state: "locked" | "unlocked" | "unknown";
+  instance?: string;
+  unlockCommand?: string;
 }
 
 /** The serialized unsigned block item ccd-signer parses: kind, empty signature map(s), header, payload. */
@@ -64,7 +80,7 @@ export class ReviewedAccountSigner implements AccountSigner {
 
   constructor(
     readonly address: string,
-    private readonly signer: ReviewingSigner,
+    readonly signer: ReviewingSigner,
     private readonly accountInfo: () => Promise<AccountInfo>,
     private readonly threshold = 1,
   ) {}

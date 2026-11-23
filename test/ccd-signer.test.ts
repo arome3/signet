@@ -16,7 +16,8 @@ import {
 import { Transaction } from "@concordium/web-sdk/transactions";
 import { ConcordiumAccountProver } from "../src/concordium/account.js";
 import { ConcordiumAnchorSink } from "../src/concordium/anchor.js";
-import { CcdSignerCli, CcdSignerMcp, ccdSignerAccount, signerEnv } from "../src/concordium/ccd-signer.js";
+import { CcdSignerCli, CcdSignerMcp, ccdSignerAccount, parseSignerStatus, signerEnv } from "../src/concordium/ccd-signer.js";
+import { unlockAgentKey } from "../src/live.js";
 import { loadConfig } from "../src/concordium/config.js";
 import { ccdTransferWithMemo } from "../src/concordium/rail.js";
 import { messageDigest, reviewBuilds, ReviewedAccountSigner, type ReviewingSigner } from "../src/concordium/reviewed-signer.js";
@@ -185,5 +186,54 @@ describe("the ccd-signer MCP adapter (one running signer, unlocked once by a per
     await expect(locked.signTransaction("0300")).rejects.toThrow("ccd-signer refused: software signer is locked");
     const other = new CcdSignerMcp({ network: "testnet", callTool: async () => ({ structuredContent: { account: ADDRESS, messageHex: "ff", signature: { 0: { 0: "ab" } } } }) });
     await expect(other.signMessage(ADDRESS, "00")).rejects.toThrow("ccd_signer_message_mismatch");
+  });
+});
+
+describe("unlocking the signer before a run", () => {
+  const status = (state: string) => JSON.stringify({ instanceId: "ab12", status: state, unlockCommand: "ccd-config-manager service signer unlock --instance ab12" });
+  const signer = (states: string[], runs: string[][] = []) => {
+    let i = 0;
+    return new CcdSignerMcp({
+      network: "testnet",
+      pollMs: 1,
+      callTool: async () => ({}),
+      readStatus: async () => status(states[Math.min(i++, states.length - 1)]),
+      runConfigManager: async (args) => (runs.push(args), 0),
+    });
+  };
+
+  it("reads the signer's instance status", () => {
+    expect(parseSignerStatus(status("locked"))).toEqual({ holder: "ccd-signer", state: "locked", instance: "ab12", unlockCommand: "ccd-config-manager service signer unlock --instance ab12" });
+    expect(parseSignerStatus("not json").state).toBe("unknown");
+  });
+
+  it("at a terminal, runs the signer's own unlock prompt for this instance", async () => {
+    const runs: string[][] = [];
+    // connect, status, then unlocked after the prompt
+    const s = await signer(["locked", "locked", "unlocked"], runs).prepare({ interactive: true, waitMs: 0 });
+    expect(s.state).toBe("unlocked");
+    expect(runs).toEqual([["service", "signer", "unlock", "--instance", "ab12"]]);
+  });
+
+  it("without a terminal, reports the unlock command and waits until a person unlocks it", async () => {
+    const told: string[] = [];
+    const runs: string[][] = [];
+    const s = await signer(["locked", "locked", "locked", "unlocked"], runs).prepare({ interactive: false, waitMs: 1000, onWaiting: (c) => told.push(c) });
+    expect(s.state).toBe("unlocked");
+    expect(runs).toEqual([]);
+    expect(told).toEqual(["ccd-config-manager service signer unlock --instance ab12"]);
+  });
+
+  it("refuses to start a run while the key stays locked (fail closed)", async () => {
+    const logs: string[] = [];
+    process.env.CCD_SIGNER_UNLOCK_WAIT_SECONDS = "0";
+    try {
+      await expect(unlockAgentKey(signer(["locked"]), { interactive: false, log: (l) => logs.push(l) })).rejects.toThrow("still locked");
+      await expect(unlockAgentKey(signer(["unlocked"]), { interactive: false, log: (l) => logs.push(l) })).resolves.toBeUndefined();
+      await expect(unlockAgentKey(undefined)).resolves.toBeUndefined();
+    } finally {
+      delete process.env.CCD_SIGNER_UNLOCK_WAIT_SECONDS;
+    }
+    expect(logs.at(-1)).toBe("Agent key: in ccd-signer, unlocked.");
   });
 });

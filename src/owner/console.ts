@@ -42,8 +42,17 @@ export interface OwnerBackend {
   runTask?(id: string): Promise<string>;
   /** The order's signed dispute file (with the merchant's receipt proof and clearing record). Default: unsigned, from the ledger alone. */
   disputeFile?(orderId: string): Promise<DisputeFile>;
+  /** Where the agent's payment key is held and whether it can sign now (live: key file or ccd-signer). */
+  agentKey?(): Promise<AgentKeyState>;
   /** The agent's request-signing seed (its credential holder key), to sign the key directory response. */
   agentKeySeed?(): string | undefined;
+}
+
+/** The agent's payment key: a key file on the machine, or Concordium's ccd-signer (locked until a person unlocks it). */
+export interface AgentKeyState {
+  holder: "file" | "ccd-signer";
+  state: "locked" | "unlocked" | "unknown";
+  unlockCommand?: string;
 }
 
 /** Something waiting for the owner: a proof in their own wallet, or (offline) a plain confirmation. */
@@ -215,6 +224,7 @@ export class OwnerConsole implements PresentationWallet {
       network: this.b.network,
       decimals: this.b.decimals,
       credentialState: credential,
+      agentKey: this.b.agentKey ? await this.b.agentKey().catch((): AgentKeyState => ({ holder: "ccd-signer", state: "unknown" })) : undefined,
       canStop: Boolean(this.b.stop),
       walletStop: Boolean(this.b.walletTx) && this.walletBundle() !== undefined,
       tasks: (this.b.tasks ?? []).map((t) => ({ ...t, running: this.running === t.id })),
@@ -344,6 +354,7 @@ button.primary{background:var(--jasper);border-color:var(--jasper);color:var(--o
 .sheet{margin-top:24px;padding:24px;border:1px solid var(--line);border-top:3px solid var(--brass);border-radius:14px;background:var(--raised);box-shadow:var(--shadow)}
 .sheet h2{font-size:19px;margin:6px 0 4px}
 .sheet p{margin:4px 0}
+code.cmd{display:block;margin-top:10px;padding:10px 12px;border-radius:8px;background:var(--line);overflow-wrap:anywhere;user-select:all}
 details{margin:12px 0}
 details summary{cursor:pointer;color:var(--muted);font-size:13px}
 details p{font:400 13px/20px "Red Hat Mono",ui-monospace,monospace;word-break:break-word;color:var(--muted)}
@@ -377,6 +388,7 @@ details p{font:400 13px/20px "Red Hat Mono",ui-monospace,monospace;word-break:br
 <div class="stop" id="stopbox"><div><h2 id="stopTitle">Stop</h2><p id="stopText"></p></div>
 <div class="row"><button class="danger" id="stopBtn" hidden>Stop</button><button id="cancelBtn" hidden>Cancel</button><button class="primary" id="resumeBtn" hidden>Resume</button></div></div>
 <div id="msg" role="status" aria-live="polite"></div>
+<div class="sheet" id="keybox" hidden><div class="row" style="justify-content:space-between"><span class="label">Agent key</span><span id="keyState"></span></div><p class="caption" id="keyText"></p></div>
 
 <section id="taskbox" hidden><div class="label">Ask your agent</div><h2 style="margin-top:4px" id="taskTitle">Ask</h2><div class="tasks" id="tasks"></div><p class="caption" id="taskNote"></p></section>
 <section id="feedbox" hidden><div class="label">Activity</div><ul class="feed" id="feed"></ul></section>
@@ -483,6 +495,17 @@ function render() {
   $("stopBtn").hidden = !canAct || stopped || S.credentialState === "none";
   $("cancelBtn").hidden = !confirming;
   $("resumeBtn").hidden = !canAct || !stopped;
+  const K = S.agentKey;
+  $("keybox").hidden = !K;
+  if (K) {
+    $("keybox").className = K.holder !== "file" && K.state === "locked" ? "sheet alert" : "sheet";
+    setHTML("keyState", K.holder === "file" ? pill("hold", "clock", "Key file") : { unlocked: pill("ok", "check", "Unlocked"), locked: pill("bad", "x", "Locked"), unknown: pill("hold", "clock", "Could not check") }[K.state]);
+    setHTML("keyText", K.holder === "file"
+      ? "Held in a key file on this machine. Fine for a small testnet balance; for real money, move it into Concordium's ccd-signer (npm run signer:setup)."
+      : K.state === "locked"
+        ? esc(S.agentName) + " cannot pay until a person unlocks its key. Run this in a terminal on the machine where " + esc(S.agentName) + " runs; the password goes to the signer, not to this page." + '<code class="cmd">' + esc(K.unlockCommand || "ccd-config-manager service signer unlock --instance <id>") + "</code>"
+        : "Held in Concordium's ccd-signer, unlocked by a person. The signer decodes every payment before signing it; Signet keeps only the address.");
+  }
   renderApprovals();
   $("taskbox").hidden = !S.tasks.length;
   $("taskTitle").textContent = "Ask " + S.agentName;

@@ -20,12 +20,18 @@ The agent signs three kinds of thing: payments (x402 transfers), badge proofs (a
 The code is in `src/concordium/reviewed-signer.ts` (the checks, browser-safe) and
 `src/concordium/ccd-signer.ts` (the MCP and CLI transports). The x402 client and the payment flow are unchanged.
 
+## Who does this
+
+Only whoever runs the agent process, once. The owner never handles the agent's key: they sign the mandate and
+approve in their own wallet. A company hosting agents for many owners would hold keys the same way (or in a
+wallet-as-a-service such as DFNS, through the same `ReviewingSigner` interface) and unlock once per server start.
+
 ## Setup
 
-`ccd-signer` runs as its own process on its own Node.js: 22.23.4 or later (Signet itself still runs on Node 20
-or later). A second Node from a version manager is fine; Signet starts the signer on the Node next to its bin.
+`ccd-signer` runs on its own Node.js, 22.23.4 or later (Signet itself runs on Node 20 or later). A second Node
+from a version manager is fine; Signet starts the signer on the Node next to it.
 
-1. Install the kit's config manager and signer under that Node (from npm, or from the
+1. Install the kit once (from npm, or from the
    [release assets](https://github.com/Concordium/ccd-agent-kit/releases) after checking the `.sha256`):
 
    ```sh
@@ -33,51 +39,46 @@ or later). A second Node from a version manager is fine; Signet starts the signe
    ```
 
    The native `pcsclite` module is only needed for a YubiKey; software keys work without it. If its build fails
-   on macOS with `'memory' file not found`, rerun the install with `SDKROOT="$(xcrun --show-sdk-path)"`.
+   on macOS with `'memory' file not found`, put `SDKROOT="$(xcrun --show-sdk-path)"` in front of the install.
 
-2. Put the agent's key into encrypted storage. You choose the password at a hidden prompt; it never appears
-   in a command, a file, or Signet:
+2. In a terminal: `npm run signer:setup`. It finds the kit, sets up the encrypted key storage (you choose its
+   password at the kit's own prompt), imports the agent's key from `AGENT_WALLET_FILE`, checks it is one of the
+   account's keys on chain, reads the account's keys for the signer, and sets `.env` (`AGENT_SIGNER`,
+   `AGENT_ACCOUNT`, `CCD_SIGNER_MCP_BIN`; the old `.env` is backed up in `out/`). Steps already done are skipped.
+   Passwords go to the kit, never to Signet, and nothing is sent on chain.
 
-   ```sh
-   ccd-config-manager storage init --storage encrypted-file
-   ccd-config-manager signing-key import --backend software --file keys/agent.export --label signet-agent
-   ccd-config-manager account credentials refresh --address <AGENT_ACCOUNT> --network testnet
-   ```
+3. `npm run ccd-signer:check` asks for the storage password to unlock, then signs one badge-proof message and one
+   payment (never submitted) in `ccd-signer` and checks both against the account's keys on chain. Once it passes,
+   Signet no longer needs the wallet export; keep it offline as the backup.
 
-   Once the import is checked (below), the plaintext export can leave the machine.
-   A YubiKey 5 (firmware 5.7.4 or later, Ed25519 in PIV) works too. A new key on the device has no authority
-   over the existing account until an on-chain credential update adds it, so importing is the simplest route
-   for an account that already exists.
+## Each run
 
-3. In `.env`:
+Encrypted keys are locked per signer process, so each run (`npm run agent:live`, `npm run app -- --live`) starts
+by unlocking: at a terminal, the kit's own password prompt appears right there. Without a terminal, the run
+prints the unlock command for another terminal and waits (`CCD_SIGNER_UNLOCK_WAIT_SECONDS`, default 300):
 
-   ```sh
-   AGENT_SIGNER=ccd-signer
-   AGENT_ACCOUNT=<the agent's account address>
-   CCD_SIGNER_MCP_BIN=<absolute path, e.g. ~/.nvm/versions/node/v24.x/bin/ccd-signer-mcp>
-   # CCD_SIGNER_TRANSPORT=mcp   (default) or cli
-   # CCD_SIGNER_KEY=0:0         credential:key, when the account has more than one
-   ```
+```sh
+ccd-config-manager service signer unlock --instance <id>
+```
 
-4. Check it without sending anything: `npm run ccd-signer:check` signs one badge-proof message and one
-   payment (never submitted) through `ccd-signer` and checks both against the account's keys on chain.
+If it stays locked the run refuses to start; nothing is signed (fail closed). `npm run app` stays up, so its key
+is unlocked once per session, and the owner page shows the agent key's state next to Stop: key file, unlocked, or
+locked with the command to unlock it. `npm run mcp` (stdio) does not prompt; its first signature waits for the
+unlock instead.
 
-5. Start Signet as usual (`npm run agent:live`, `npm run app`, `npm run mcp` with `SIGNET_MODE=live`). It starts
-   `ccd-signer-mcp` and prints the signer's instance status. Encrypted keys are locked per signer process, so
-   unlock that running instance once, from another terminal:
-
-   ```sh
-   ccd-config-manager service signer instances
-   ccd-config-manager service signer unlock --instance <id>
-   ```
-
-   Until it is unlocked the agent signs nothing: a run prints the unlock command and waits
-   (`CCD_SIGNER_UNLOCK_WAIT_SECONDS`, default 300), then refuses to pay (fail closed).
+Manual equivalent of `signer:setup`: `ccd-config-manager storage init --storage encrypted-file`, then
+`signing-key import --backend software --file keys/agent.export --label signet-agent`, then
+`account credentials refresh --address <AGENT_ACCOUNT> --network testnet`, then the three `.env` lines
+(`# CCD_SIGNER_TRANSPORT=mcp` or `cli`, `# CCD_SIGNER_KEY=0:0` when the account has more than one key).
 
 `CCD_SIGNER_TRANSPORT=cli` runs `ccd-signer` once per signature instead. That suits a YubiKey unlocked once
 with `ccd-config-manager device unlock`. With software keys the MCP transport is the one to use.
 
 ## Limits
+
+- The key is imported from a wallet export, so a plaintext copy existed once. The stronger route is a key made
+  inside the signer (`ccd-config-manager signing-key generate`, or on a YubiKey where unlocking is a touch) and
+  added to the agent's account by an on-chain credential update. Not built yet: it changes the account's keys.
 
 - Approval-request anchors (`OWNER_APPROVAL=wallet`) are sent by the sponsor or owner key when one is
   configured. If the agent's account is the only one, those anchors go through the Concordium SDK's own
