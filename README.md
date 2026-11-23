@@ -12,6 +12,10 @@ payment protocol is proved against a network attacker (Tamarin), and model-based
 found two real budget flaws in an earlier design, now fixed. A Verified-by-Concordium badge says a real person stands behind the agent; Signet says how much
 it may spend, at which verified shops, and what happens when the order goes wrong.
 
+**Check a receipt yourself: [signet.arnen.ai](https://signet.arnen.ai).** The public verifier runs in your
+browser and reads Concordium testnet directly. Click a sample to verify a real payment, or change one byte
+and watch it fail.
+
 | Gap | Left open by | Signet |
 |---|---|---|
 | **One budget across merchants that never talk** | AP2 leaves the running total to each verifier; card spending rules apply per card program | The chain is the counter: a nonce-complete spend proof any merchant checks alone, and every payment bound to the payer's next nonce; model-checked |
@@ -155,7 +159,7 @@ chargebacks, manual refunds, and agents blocked from paying at all).
 
 ```bash
 npm install
-npm test               # 491 tests: unit, property, model-based, chaos, end-to-end
+npm test               # 494 tests: unit, property, model-based, chaos, end-to-end
 npm run demo           # 9 scenarios on a local mock of Concordium
 npm run demo:attacks   # "try to break it": 9 published attacks, a compromised agent, all refused
 npm run app            # owner page http://127.0.0.1:4040, merchant console :4041
@@ -207,6 +211,9 @@ the badge, owner, payment wallet and network it names must be the ones on chain.
   an AP2 mandate the merchant required and a log checkpoint the agent required to be witnessed, and 11 receipts
   verified against the chain. Earlier rounds in CCD. The merchant is Arnen Technologies (verified by Global
   FinReg); it receives through its badge's allow-listed pay wallet. Transactions: `docs/production.md`.
+- **Public verifier live** at https://signet.arnen.ai (23 Nov 2026): a static site on Cloudflare, no
+  server and no secrets; real testnet receipts verify in the browser and a tampered copy fails three checks.
+  Deploy: `npm run web:deploy`.
 - **Dry-run accepted on chain, not yet sent**: the CIS-8 registration of the external agent (testnet), the
   mandate lock and a pay-on-delivery hold (devnet).
 - **Offline only so far**: pay on delivery, metered sessions and refund bonds (locks reach testnet in January
