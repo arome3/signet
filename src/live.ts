@@ -91,7 +91,15 @@ export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string
           // MCP (default): one running signer a person unlocks once. CLI: per call, e.g. a YubiKey unlocked once.
           process.env.CCD_SIGNER_TRANSPORT === "cli"
             ? new CcdSignerCli({ network: cfg.network, bin: process.env.CCD_SIGNER_BIN, key: process.env.CCD_SIGNER_KEY })
-            : new CcdSignerMcp({ network: cfg.network, bin: process.env.CCD_SIGNER_MCP_BIN, key: process.env.CCD_SIGNER_KEY, onReady: (s) => console.error(`ccd-signer: ${s.replace(/\s+/g, " ").slice(0, 400)}`) }),
+            : new CcdSignerMcp({
+                network: cfg.network,
+                bin: process.env.CCD_SIGNER_MCP_BIN,
+                key: process.env.CCD_SIGNER_KEY,
+                onReady: (s) => console.error(`ccd-signer: ${s.replace(/\s+/g, " ").slice(0, 400)}`),
+                // Each signer process starts locked: wait for a person to unlock it (nothing is signed meanwhile).
+                unlockWaitMs: Number(process.env.CCD_SIGNER_UNLOCK_WAIT_SECONDS ?? 300) * 1000,
+                onLocked: (cmd) => console.error(`ccd-signer is locked. A person unlocks it from another terminal:\n  ${cmd}`),
+              }),
         )
       : loadWalletExport(need("AGENT_WALLET_FILE"));
   const sponsor = process.env.ANCHOR_SPONSOR_WALLET_FILE ? loadWalletExport(process.env.ANCHOR_SPONSOR_WALLET_FILE) : undefined;

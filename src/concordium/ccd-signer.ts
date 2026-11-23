@@ -77,7 +77,20 @@ type CallTool = (name: string, args: Record<string, unknown>) => Promise<{ struc
  */
 export class CcdSignerMcp implements ReviewingSigner {
   private call?: Promise<CallTool>;
-  constructor(private readonly opts: { network: string; bin?: string; key?: string; callTool?: CallTool; onReady?: (status: string) => void }) {}
+  private unlockHint = "ccd-config-manager service signer instances, then: ccd-config-manager service signer unlock --instance <id>";
+  constructor(
+    private readonly opts: {
+      network: string;
+      bin?: string;
+      key?: string;
+      callTool?: CallTool;
+      onReady?: (status: string) => void;
+      /** While the signer is locked, ask again until a person unlocks it, for up to this long (default: refuse at once). */
+      unlockWaitMs?: number;
+      onLocked?: (unlockCommand: string) => void;
+      pollMs?: number;
+    },
+  ) {}
 
   private connect(): Promise<CallTool> {
     if (this.opts.callTool) return Promise.resolve(this.opts.callTool);
@@ -90,16 +103,34 @@ export class CcdSignerMcp implements ReviewingSigner {
       const status = await client.readResource({ uri: "ccd://signer/instance" }).catch(() => undefined);
       const text = (status?.contents?.[0] as { text?: string } | undefined)?.text;
       if (text) this.opts.onReady?.(text);
+      const cmd = (() => {
+        try {
+          return (JSON.parse(text ?? "") as { unlockCommand?: string }).unlockCommand;
+        } catch {
+          return undefined;
+        }
+      })();
+      if (cmd) this.unlockHint = cmd;
       return (name, args) => client.callTool({ name, arguments: args }) as never;
     })();
     return this.call;
   }
 
   private async tool(name: string, args: Record<string, unknown>) {
-    const r = await (await this.connect())(name, { network: this.opts.network, ...args });
-    const text = ((r.content as { text?: string }[] | undefined) ?? []).map((c) => c.text ?? "").join(" ");
-    if (r.isError) throw new Error(`ccd-signer refused: ${text.slice(0, 300)}`);
-    return (r.structuredContent ?? JSON.parse(text)) as Record<string, any>;
+    const call = await this.connect();
+    // A locked signer signed nothing, so asking again after a person unlocks it is safe.
+    for (let told = false, until = Date.now() + (this.opts.unlockWaitMs ?? 0); ; ) {
+      const r = await call(name, { network: this.opts.network, ...args });
+      const text = ((r.content as { text?: string }[] | undefined) ?? []).map((c) => c.text ?? "").join(" ");
+      if (r.isError && /(?<!un)locked/i.test(text) && Date.now() < until) {
+        if (!told) this.opts.onLocked?.(this.unlockHint);
+        told = true;
+        await new Promise((res) => setTimeout(res, this.opts.pollMs ?? 3000));
+        continue;
+      }
+      if (r.isError) throw new Error(`ccd-signer refused: ${text.slice(0, 300)}`);
+      return (r.structuredContent ?? JSON.parse(text)) as Record<string, any>;
+    }
   }
 
   async signTransaction(unsignedHex: string) {

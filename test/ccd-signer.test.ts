@@ -166,6 +166,20 @@ describe("the ccd-signer MCP adapter (one running signer, unlocked once by a per
     expect(await mcp.signTransaction("0300")).toEqual({ 0: { 0: "ab" } });
     expect(calls).toEqual([{ name: "sign_transaction", args: { network: "testnet", transactionHex: "0300", role: "sender", keys: ["0:0"], finalize: false } }]);
   });
+  it("waits while the signer is locked, then signs once a person unlocks it", async () => {
+    let n = 0;
+    const told: string[] = [];
+    const mcp = new CcdSignerMcp({
+      network: "testnet",
+      unlockWaitMs: 1000,
+      pollMs: 1,
+      onLocked: (c) => told.push(c),
+      callTool: async () => (++n < 3 ? { isError: true, content: [{ text: "Signing failed: ENCRYPTED_STORAGE_LOCKED" }] } : { structuredContent: { roleSigned: "sender", newSignature: { 0: { 0: "ab" } } } }),
+    });
+    expect(await mcp.signTransaction("0300")).toEqual({ 0: { 0: "ab" } });
+    expect(n).toBe(3);
+    expect(told).toHaveLength(1);
+  });
   it("passes on the signer's refusal (for example: still locked) and refuses a message it did not ask for", async () => {
     const locked = new CcdSignerMcp({ network: "testnet", callTool: async () => ({ isError: true, content: [{ text: "software signer is locked" }] }) });
     await expect(locked.signTransaction("0300")).rejects.toThrow("ccd-signer refused: software signer is locked");

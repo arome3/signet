@@ -71,8 +71,8 @@ or later). A second Node from a version manager is fine; Signet starts the signe
    ccd-config-manager service signer unlock --instance <id>
    ```
 
-   Until it is unlocked, every signature fails with the signer's own "locked" message, and the agent refuses
-   to pay (fail closed).
+   Until it is unlocked the agent signs nothing: a run prints the unlock command and waits
+   (`CCD_SIGNER_UNLOCK_WAIT_SECONDS`, default 300), then refuses to pay (fail closed).
 
 `CCD_SIGNER_TRANSPORT=cli` runs `ccd-signer` once per signature instead. That suits a YubiKey unlocked once
 with `ccd-config-manager device unlock`. With software keys the MCP transport is the one to use.
