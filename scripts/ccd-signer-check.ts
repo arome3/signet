@@ -26,12 +26,23 @@ const acc = ccdSignerAccount(address, grpc, transport);
 const info = () => grpc.getAccountInfo(acc.accountAddress);
 
 let failed = false;
+let waited = false;
 const step = async (name: string, f: () => Promise<string>) => {
-  try {
-    console.log(`ok   ${name}: ${await f()}`);
-  } catch (e) {
-    failed = true;
-    console.log(`FAIL ${name}: ${(e as Error).message}`);
+  // A new signer instance with encrypted keys starts locked: wait (up to 3 minutes) for a person to unlock it.
+  for (const until = Date.now() + 180_000; ; ) {
+    try {
+      return console.log(`ok   ${name}: ${await f()}`);
+    } catch (e) {
+      const msg = (e as Error).message;
+      if (/\blocked\b/i.test(msg) && Date.now() < until) {
+        if (!waited) console.log("The signer is locked. From another terminal: ccd-config-manager service signer instances, then ... unlock --instance <id>");
+        waited = true;
+        await new Promise((r) => setTimeout(r, 3000));
+        continue;
+      }
+      failed = true;
+      return console.log(`FAIL ${name}: ${msg}`);
+    }
   }
 };
 
