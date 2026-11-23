@@ -32,7 +32,7 @@ import { DnsDomainVerifier } from "../src/concordium/domain.js";
 import { ConcordiumRegistry, registryTool } from "../src/concordium/registry.js";
 import { mandateHash } from "../src/core/mandate.js";
 import { loadSignedMandate } from "../src/core/mandate-file.js";
-import { signetMandateExtension, withSignetExtension } from "../src/core/a2a.js";
+import { cardBadgeIssues, signetMandateExtension, withSignetExtension } from "../src/core/a2a.js";
 
 if (existsSync(".env")) process.loadEnvFile(".env");
 const cfg = loadConfig();
@@ -49,6 +49,8 @@ const KEYS: Record<Role | "owner", string> = {
 /** The account that registers and owns each badge (see the header). */
 const CONTROLLER: Record<Role, "owner" | "merchant"> = { agent: "owner", merchant: "merchant" };
 const controller = (r: Role) => loadWalletExport(KEYS[CONTROLLER[r]]);
+/** The export of the account that pays (agent) or is paid (merchant): the badge's agentWallet. */
+const payWalletFile = (r: Role) => (r === "agent" ? KEYS.agent : process.env.MERCHANT_PAY_WALLET_FILE);
 const accountLink = (a: string) => `https://ccdexplorer.io/${cfg.network}/account/${a}`;
 const state = (r: Role): Record<string, any> => (existsSync(`${OUT}/${r}.json`) ? JSON.parse(readFileSync(`${OUT}/${r}.json`, "utf8")) : {});
 const save = (r: Role, s: Record<string, unknown>) => writeFileSync(`${OUT}/${r}.json`, JSON.stringify(s, null, 2) + "\n");
@@ -111,8 +113,9 @@ async function card(r: Role, uriArg?: string) {
       : "Grocery merchant agent: quotes over x402, checks buyer badges, mandates and age, settles on Concordium.",
     agent_uri: uri,
     owner_account: acc.address,
-    // The agent pays from its own account, set on-chain by `wallet agent`; the card must say the same.
-    ...(isAgent ? { agent_wallet: loadWalletExport(KEYS.agent).address } : {}),
+    // The card must name the account the badge's agentWallet names on chain (set by `wallet agent|merchant`):
+    // the agent pays from its own account, the merchant is paid at MERCHANT_PAY_WALLET_FILE.
+    ...(payWalletFile(r) ? { agent_wallet: loadWalletExport(payWalletFile(r)!).address } : {}),
     ...(prev.tokenId !== undefined ? { token_id: String(prev.tokenId) } : {}),
     skills: isAgent
       ? [{ id: "shop", name: "Shop within a mandate", description: "Buys from verified merchants within its owner's limits", tags: ["signet", "x402"] }]
@@ -127,6 +130,12 @@ async function card(r: Role, uriArg?: string) {
     const ext = signetMandateExtension(mandate, { chain: loadConfig().caip2.replace(/^ccd:/, ""), mandateUrl: process.env.SIGNET_MANDATE_URL, ap2Url: process.env.SIGNET_AP2_URL });
     json = JSON.stringify(withSignetExtension(JSON.parse(json), ext), null, 2);
     console.log(`Added A2A extension ${ext.uri}`);
+  }
+  // Once the badge exists, refuse to write a card that verifiers would refuse (badge, owner, wallet, network).
+  if (prev.tokenId !== undefined && prev.badge) {
+    const rec = await mcp("agent_by_token_address", { token_address: prev.badge });
+    const issues = cardBadgeIssues(JSON.parse(json), { badge: prev.badge, owner: rec.owner_account, agentWallet: rec.agent_wallet ?? undefined, caip2: cfg.caip2 });
+    if (issues.length) throw new Error(`the card would not match the chain (${issues.join(", ")}); fix the wallet or owner first, not writing`);
   }
   const sha = createHash("sha256").update(json).digest("hex");
   writeFileSync(`${OUT}/${r}-card.json`, json);
@@ -190,7 +199,7 @@ async function setWallet(r: Role = "agent") {
   const s = state(r);
   if (s.tokenId === undefined) throw new Error(`register ${r} first`);
   const owner = controller(r);
-  const walletFile = r === "agent" ? KEYS.agent : process.env.MERCHANT_PAY_WALLET_FILE;
+  const walletFile = payWalletFile(r);
   if (!walletFile) throw new Error("set MERCHANT_PAY_WALLET_FILE to the export of the account that receives payments");
   const agent = loadWalletExport(walletFile);
   const token_id = String(s.tokenId);

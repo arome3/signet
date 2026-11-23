@@ -155,7 +155,7 @@ chargebacks, manual refunds, and agents blocked from paying at all).
 
 ```bash
 npm install
-npm test               # 465 tests: unit, property, model-based, chaos, end-to-end
+npm test               # 472 tests: unit, property, model-based, chaos, end-to-end
 npm run demo           # 9 scenarios on a local mock of Concordium
 npm run demo:attacks   # "try to break it": 9 published attacks, a compromised agent, all refused
 npm run app            # owner page http://127.0.0.1:4040, merchant console :4041
@@ -191,6 +191,9 @@ the owner sends it with `--send`; run the buyer with `SIGNET_EXTERNAL_AGENT=1`.
 `npx tsx lock.ts status | create | send | hold-create | hold-capture | hold-release` (dry run without `--send`).
 
 Signet trusts badges only from the official registry instance (testnet `<12802,0>`, mainnet `<10082,0>`).
+A badge also needs its Agent Card to agree with the chain: the card's hash must match the pinned hash, and
+the badge, owner, payment wallet and network it names must be the ones on chain. A pinned card that goes stale
+(say the wallet moved) is refused, so an A2A client can't be pointed at an old payment account.
 
 ## Status (18 Nov 2026)
 

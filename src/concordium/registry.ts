@@ -1,4 +1,6 @@
 import { AccountAddress, tokenAddressFromBase58, type ConcordiumGRPCClient } from "@concordium/web-sdk";
+import { createHash } from "node:crypto";
+import { cardBytesIssues } from "../core/a2a.js";
 import type { AgentRegistry, BadgeVerdict, OwnerKind } from "../core/types.js";
 import type { LiveConfig } from "./config.js";
 
@@ -51,11 +53,21 @@ export class ConcordiumRegistry implements AgentRegistry {
     if (!v.active) v.issues.push(`status_${d.status ?? "unknown"}`);
     const tokenId = d.token_id_u64 ?? d.token_id;
 
+    let cardIssues: string[] = [];
     if (!v.agentUri) v.issues.push("no_agent_card");
-    else if (tokenId !== undefined) {
-      const card = await this.tool("verify_agent_card", { token_id: String(tokenId), network: this.cfg.network });
-      v.cardHashMatches = !card.error && (card.data as any)?.match === true;
+    else {
+      // Fetch the card ourselves and hash it against the on-chain hash (the hosted verify_agent_card returns
+      // only a preview of the bytes), then check what the card claims against the chain record.
+      try {
+        const bytes = new Uint8Array(await (await fetch(v.agentUri, { cache: "no-store" })).arrayBuffer());
+        const want = typeof d.metadata_hash_hex === "string" ? d.metadata_hash_hex.toLowerCase() : undefined;
+        v.cardHashMatches = !!want && createHash("sha256").update(bytes).digest("hex") === want;
+        if (v.cardHashMatches) cardIssues = cardBytesIssues(bytes, { badge, owner: v.owner, agentWallet: v.agentWallet, caip2: this.cfg.caip2 });
+      } catch {
+        v.cardHashMatches = false;
+      }
       if (!v.cardHashMatches) v.issues.push("card_hash_mismatch");
+      v.issues.push(...cardIssues);
     }
     if (tokenId !== undefined) {
       const meta = await this.tool("get_metadata", { token_id: String(tokenId), key: "signet.mandate", network: this.cfg.network });
@@ -66,7 +78,7 @@ export class ConcordiumRegistry implements AgentRegistry {
       v.identityProvider = ip;
       v.ownerKind = ip === undefined ? "unknown" : await this.kindOf(ip);
     }
-    v.verified = v.found && v.active && v.cardHashMatches;
+    v.verified = v.found && v.active && v.cardHashMatches && cardIssues.length === 0;
     return v;
   }
 

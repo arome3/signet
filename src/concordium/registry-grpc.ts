@@ -12,6 +12,7 @@ import {
   type ConcordiumGRPCClient,
 } from "@concordium/web-sdk";
 import { Buffer } from "buffer";
+import { cardBytesIssues } from "../core/a2a.js";
 import type { AgentRegistry, BadgeVerdict } from "../core/types.js";
 
 /**
@@ -69,17 +70,21 @@ export class GrpcAgentRegistry implements AgentRegistry {
     const meta = (d.on_chain_metadata as { key: string; value: unknown }[] | undefined)?.find((m) => m.key === "signet.mandate");
     if (meta) verdict.mandateHash = Buffer.from((meta.value as (string | number)[]).map(Number)).toString("utf8");
     const want = some(d.metadata_hash) as (string | number)[] | undefined;
+    let cardIssues: string[] = [];
     if (this.opts.checkCard !== false && verdict.agentUri && want) {
       try {
         const bytes = new Uint8Array(await (await (this.opts.fetch ?? fetch)(verdict.agentUri, { cache: "no-store" })).arrayBuffer());
         const got = Buffer.from(await crypto.subtle.digest("SHA-256", bytes)).toString("hex");
         verdict.cardHashMatches = got === Buffer.from(want.map(Number)).toString("hex");
+        // The card the owner pinned must also agree with the chain about badge, owner and wallet.
+        if (verdict.cardHashMatches) cardIssues = cardBytesIssues(bytes, { badge, owner: verdict.owner, agentWallet: verdict.agentWallet, caip2: this.network });
       } catch {
         verdict.cardHashMatches = false;
       }
       if (!verdict.cardHashMatches) verdict.issues.push("card_hash_mismatch");
+      verdict.issues.push(...cardIssues);
     }
-    verdict.verified = verdict.found && verdict.active && verdict.cardHashMatches;
+    verdict.verified = verdict.found && verdict.active && verdict.cardHashMatches && cardIssues.length === 0;
     // Owner account must exist on chain.
     try {
       await this.grpc.getAccountInfo(AccountAddress.fromBase58(verdict.owner!));
