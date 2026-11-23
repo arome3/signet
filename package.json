@@ -38,7 +38,8 @@
     "agent:live": "tsx scripts/agent-live.ts",
     "reconcile": "tsx scripts/reconcile.ts",
     "ccd-signer:check": "tsx scripts/ccd-signer-check.ts",
-    "signer:setup": "tsx scripts/signer-setup.ts"
+    "signer:setup": "tsx scripts/signer-setup.ts",
+    "web:deploy": "npm run web:build && npx --yes wrangler@4 deploy --config web/wrangler.jsonc"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.325",

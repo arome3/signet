@@ -1,0 +1,15 @@
+// The public verifier on Cloudflare (static assets only, no Worker code): https://signet.arnen.ai
+// Build first (npm run web:build), then: npm run web:deploy
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "signet-verifier",
+  "compatibility_date": "2026-10-13",
+  "assets": {
+    "directory": "../dist/web",
+    // /r/<receipt-hash> links are app routes: unknown paths serve index.html.
+    "not_found_handling": "single-page-application"
+  },
+  "routes": [{ "pattern": "signet.arnen.ai", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false
+}

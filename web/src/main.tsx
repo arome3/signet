@@ -1,6 +1,4 @@
-import { Buffer } from "buffer";
-(globalThis as unknown as { Buffer: typeof Buffer }).Buffer ??= Buffer;
-
+import "./shims/buffer-global.js"; // first: later imports use Buffer as they load
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { ReceiptProof } from "../../src/core/protocol.js";
@@ -161,7 +159,7 @@ function App() {
           </label>
           <span className="muted">· real testnet receipts:</span>
           {SAMPLES.map((id) => (
-            <button key={id} className="ghost" disabled={busy} onClick={() => load(`./samples/${id}.json`)}>
+            <button key={id} className="ghost" disabled={busy} onClick={() => load(`/samples/${id}.json`)}>
               {id}
             </button>
           ))}

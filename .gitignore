@@ -9,3 +9,4 @@ _planning/
 CLAUDE.md
 dist/
 .claude/worktrees/
+.wrangler/
