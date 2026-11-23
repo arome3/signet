@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { AccountAddress, type AccountTransactionSignature, type ConcordiumGRPCClient } from "@concordium/web-sdk";
 import type { LoadedAccount } from "./config.js";
 import { ReviewedAccountSigner, type ReviewingSigner } from "./reviewed-signer.js";
@@ -9,12 +9,22 @@ import { ReviewedAccountSigner, type ReviewingSigner } from "./reviewed-signer.j
 /** The Node side of reviewed signing: Concordium's `ccd-signer` CLI as the ReviewingSigner (see reviewed-signer.ts). */
 type Run = (args: string[], timeoutMs: number) => Promise<string>;
 
+/**
+ * The kit needs a newer Node than Signet (>= 22.23.4) and its bins start with `#!/usr/bin/env node`.
+ * Given an absolute bin path (e.g. inside an nvm Node), its folder goes first on the child's PATH, so the
+ * signer runs on the Node it was installed with.
+ */
+export function signerEnv(bin: string, env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const base = Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => e[1] !== undefined));
+  return isAbsolute(bin) ? { ...base, PATH: [dirname(bin), base.PATH].filter(Boolean).join(delimiter) } : base;
+}
+
 const runCli =
   (bin: string): Run =>
   (args, timeoutMs) =>
     new Promise((resolve, reject) => {
       // stdin is left to the terminal for any unlock prompt; artifacts go by file.
-      const child = execFile(bin, args, { timeout: timeoutMs, maxBuffer: 1 << 20 }, (err, stdout, stderr) =>
+      const child = execFile(bin, args, { timeout: timeoutMs, maxBuffer: 1 << 20, env: signerEnv(bin) }, (err, stdout, stderr) =>
         err ? reject(new Error(`ccd-signer failed: ${(stderr || err.message).trim().slice(0, 300)}`)) : resolve(stdout),
       );
       child.stdin?.end();
@@ -74,7 +84,8 @@ export class CcdSignerMcp implements ReviewingSigner {
     this.call ??= (async () => {
       const [{ Client }, { StdioClientTransport }] = await Promise.all([import("@modelcontextprotocol/sdk/client/index.js"), import("@modelcontextprotocol/sdk/client/stdio.js")]);
       const client = new Client({ name: "signet", version: "1" });
-      await client.connect(new StdioClientTransport({ command: this.opts.bin ?? "ccd-signer-mcp", env: { ...(process.env as Record<string, string>), CCD_NETWORK: this.opts.network }, stderr: "inherit" }));
+      const bin = this.opts.bin ?? "ccd-signer-mcp";
+      await client.connect(new StdioClientTransport({ command: bin, env: { ...signerEnv(bin), CCD_NETWORK: this.opts.network }, stderr: "inherit" }));
       process.once("exit", () => void client.close());
       const status = await client.readResource({ uri: "ccd://signer/instance" }).catch(() => undefined);
       const text = (status?.contents?.[0] as { text?: string } | undefined)?.text;

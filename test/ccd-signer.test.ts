@@ -16,7 +16,7 @@ import {
 import { Transaction } from "@concordium/web-sdk/transactions";
 import { ConcordiumAccountProver } from "../src/concordium/account.js";
 import { ConcordiumAnchorSink } from "../src/concordium/anchor.js";
-import { CcdSignerCli, CcdSignerMcp, ccdSignerAccount } from "../src/concordium/ccd-signer.js";
+import { CcdSignerCli, CcdSignerMcp, ccdSignerAccount, signerEnv } from "../src/concordium/ccd-signer.js";
 import { loadConfig } from "../src/concordium/config.js";
 import { ccdTransferWithMemo } from "../src/concordium/rail.js";
 import { messageDigest, reviewBuilds, ReviewedAccountSigner, type ReviewingSigner } from "../src/concordium/reviewed-signer.js";
@@ -143,6 +143,13 @@ describe("the ccd-signer CLI adapter", () => {
     await expect(new CcdSignerCli({ network: "testnet", run: capture({ roleSigned: "sponsor", newSignature: { 0: { 0: "ab" } } }).run }).signTransaction(hex)).rejects.toThrow("ccd_signer_no_sender_signature");
     const other = capture({ account: ADDRESS, messageHex: "ff", signature: { 0: { 0: "ab" } } });
     await expect(new CcdSignerCli({ network: "testnet", run: other.run }).signMessage(ADDRESS, "00")).rejects.toThrow("ccd_signer_message_mismatch");
+  });
+
+  it("runs the signer on the Node it was installed with when given an absolute bin path", () => {
+    const env = signerEnv("/home/u/.nvm/versions/node/v24.19.0/bin/ccd-signer-mcp", { PATH: "/usr/bin", HOME: "/home/u" });
+    expect(env.PATH.split(":")[0]).toBe("/home/u/.nvm/versions/node/v24.19.0/bin");
+    expect(env.HOME).toBe("/home/u");
+    expect(signerEnv("ccd-signer-mcp", { PATH: "/usr/bin" }).PATH).toBe("/usr/bin");
   });
 
   it("an account from ccd-signer carries no private key", () => {

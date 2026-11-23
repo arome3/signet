@@ -22,15 +22,18 @@ The code is in `src/concordium/reviewed-signer.ts` (the checks, browser-safe) an
 
 ## Setup
 
-`ccd-signer` runs as its own process with its own requirements: Node.js 22.23.4 or later, and native build
-tools plus PC/SC headers for `pcsclite` (needed even for software keys). Signet itself still runs on Node 20 or later.
+`ccd-signer` runs as its own process on its own Node.js: 22.23.4 or later (Signet itself still runs on Node 20
+or later). A second Node from a version manager is fine; Signet starts the signer on the Node next to its bin.
 
-1. Install the kit's config manager and signer (from npm, or from the
+1. Install the kit's config manager and signer under that Node (from npm, or from the
    [release assets](https://github.com/Concordium/ccd-agent-kit/releases) after checking the `.sha256`):
 
    ```sh
-   npm install --global @ccd-agent-kit/ccd-config-manager @ccd-agent-kit/ccd-signer
+   nvm install 24 && nvm exec 24 npm install --global @ccd-agent-kit/ccd-config-manager @ccd-agent-kit/ccd-signer
    ```
+
+   The native `pcsclite` module is only needed for a YubiKey; software keys work without it. If its build fails
+   on macOS with `'memory' file not found`, rerun the install with `SDKROOT="$(xcrun --show-sdk-path)"`.
 
 2. Put the agent's key into encrypted storage. You choose the password at a hidden prompt; it never appears
    in a command, a file, or Signet:
@@ -51,11 +54,15 @@ tools plus PC/SC headers for `pcsclite` (needed even for software keys). Signet 
    ```sh
    AGENT_SIGNER=ccd-signer
    AGENT_ACCOUNT=<the agent's account address>
+   CCD_SIGNER_MCP_BIN=<absolute path, e.g. ~/.nvm/versions/node/v24.x/bin/ccd-signer-mcp>
    # CCD_SIGNER_TRANSPORT=mcp   (default) or cli
    # CCD_SIGNER_KEY=0:0         credential:key, when the account has more than one
    ```
 
-4. Start Signet as usual (`npm run agent:live`, `npm run app`, `npm run mcp` with `SIGNET_MODE=live`). It starts
+4. Check it without sending anything: `npm run ccd-signer:check` signs one badge-proof message and one
+   payment (never submitted) through `ccd-signer` and checks both against the account's keys on chain.
+
+5. Start Signet as usual (`npm run agent:live`, `npm run app`, `npm run mcp` with `SIGNET_MODE=live`). It starts
    `ccd-signer-mcp` and prints the signer's instance status. Encrypted keys are locked per signer process, so
    unlock that running instance once, from another terminal:
 
@@ -76,6 +83,7 @@ with `ccd-config-manager device unlock`. With software keys the MCP transport is
   configured. If the agent's account is the only one, those anchors go through the Concordium SDK's own
   signing path, which this adapter does not see, so they are refused rather than signed blind.
 - A sponsor key held in `ccd-signer` is not supported yet; give the sponsor as a key file.
-- Checked offline: the hex Signet sends decodes, with the Concordium SDK, to the same digest the SDK signs, for
-  both transaction versions; the tests sign that decoded transaction the way `ccd-signer` does. A live run
-  through an installed `ccd-signer` (0.0.1, released 17 Nov 2026) has not been done yet.
+- Checked so far (23 Nov 2026, `ccd-signer` 0.0.1 on Node 24.19): the real signer's `describe` decodes the hex
+  Signet sends for an EUDemo payment, a CCD payment and an anchor to the exact token, amount, recipient, memo,
+  sponsor and nonce; `ccd-signer-mcp` starts from Signet, accepts its `sign_transaction` and `sign_message` calls,
+  and refuses them until the agent's key is imported. A signature from an imported key has not been made yet.
