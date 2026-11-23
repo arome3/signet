@@ -34,7 +34,7 @@ const step = async (name: string, f: () => Promise<string>) => {
       return console.log(`ok   ${name}: ${await f()}`);
     } catch (e) {
       const msg = (e as Error).message;
-      if (/\blocked\b/i.test(msg) && Date.now() < until) {
+      if (/(?<!un)locked/i.test(msg) && Date.now() < until) {
         if (!waited) console.log("The signer is locked. From another terminal: ccd-config-manager service signer instances, then ... unlock --instance <id>");
         waited = true;
         await new Promise((r) => setTimeout(r, 3000));
