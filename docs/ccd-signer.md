@@ -1,0 +1,81 @@
+# The agent's key in Concordium's ccd-signer
+
+By default the live agent signs with a wallet export on disk (`AGENT_WALLET_FILE`). With
+`AGENT_SIGNER=ccd-signer` the key moves into `ccd-signer` from Concordium's
+[CCD Agent Kit](https://github.com/Concordium/ccd-agent-kit). That signer is the only process that holds the
+key, a person unlocks it, and it decodes every transaction before signing it. Signet then keeps only the
+agent's address.
+
+## What Signet does with it
+
+The agent signs three kinds of thing: payments (x402 transfers), badge proofs (account messages), and anchors
+(RegisterData). For each one Signet:
+
+1. gives `ccd-signer` the whole unsigned transaction (canonical block-item hex) or the exact message bytes,
+   never a bare digest, so the signer sees what it signs;
+2. refuses to sign any digest other than the one for what it showed (`ccd_signer_digest_not_reviewed`), and
+   uses each review once;
+3. checks the returned signature against the account's keys on chain (`ccd_signer_signature_invalid`).
+
+The code is in `src/concordium/reviewed-signer.ts` (the checks, browser-safe) and
+`src/concordium/ccd-signer.ts` (the MCP and CLI transports). The x402 client and the payment flow are unchanged.
+
+## Setup
+
+`ccd-signer` runs as its own process with its own requirements: Node.js 22.23.4 or later, and native build
+tools plus PC/SC headers for `pcsclite` (needed even for software keys). Signet itself still runs on Node 20 or later.
+
+1. Install the kit's config manager and signer (from npm, or from the
+   [release assets](https://github.com/Concordium/ccd-agent-kit/releases) after checking the `.sha256`):
+
+   ```sh
+   npm install --global @ccd-agent-kit/ccd-config-manager @ccd-agent-kit/ccd-signer
+   ```
+
+2. Put the agent's key into encrypted storage. You choose the password at a hidden prompt; it never appears
+   in a command, a file, or Signet:
+
+   ```sh
+   ccd-config-manager storage init --storage encrypted-file
+   ccd-config-manager signing-key import --backend software --file keys/agent.export --label signet-agent
+   ccd-config-manager account credentials refresh --address <AGENT_ACCOUNT> --network testnet
+   ```
+
+   Once the import is checked (below), the plaintext export can leave the machine.
+   A YubiKey 5 (firmware 5.7.4 or later, Ed25519 in PIV) works too. A new key on the device has no authority
+   over the existing account until an on-chain credential update adds it, so importing is the simplest route
+   for an account that already exists.
+
+3. In `.env`:
+
+   ```sh
+   AGENT_SIGNER=ccd-signer
+   AGENT_ACCOUNT=<the agent's account address>
+   # CCD_SIGNER_TRANSPORT=mcp   (default) or cli
+   # CCD_SIGNER_KEY=0:0         credential:key, when the account has more than one
+   ```
+
+4. Start Signet as usual (`npm run agent:live`, `npm run app`, `npm run mcp` with `SIGNET_MODE=live`). It starts
+   `ccd-signer-mcp` and prints the signer's instance status. Encrypted keys are locked per signer process, so
+   unlock that running instance once, from another terminal:
+
+   ```sh
+   ccd-config-manager service signer instances
+   ccd-config-manager service signer unlock --instance <id>
+   ```
+
+   Until it is unlocked, every signature fails with the signer's own "locked" message, and the agent refuses
+   to pay (fail closed).
+
+`CCD_SIGNER_TRANSPORT=cli` runs `ccd-signer` once per signature instead. That suits a YubiKey unlocked once
+with `ccd-config-manager device unlock`. With software keys the MCP transport is the one to use.
+
+## Limits
+
+- Approval-request anchors (`OWNER_APPROVAL=wallet`) are sent by the sponsor or owner key when one is
+  configured. If the agent's account is the only one, those anchors go through the Concordium SDK's own
+  signing path, which this adapter does not see, so they are refused rather than signed blind.
+- A sponsor key held in `ccd-signer` is not supported yet; give the sponsor as a key file.
+- Checked offline: the hex Signet sends decodes, with the Concordium SDK, to the same digest the SDK signs, for
+  both transaction versions; the tests sign that decoded transaction the way `ccd-signer` does. A live run
+  through an installed `ccd-signer` (0.0.1, released 17 Nov 2026) has not been done yet.

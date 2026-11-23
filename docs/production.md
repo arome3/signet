@@ -34,10 +34,16 @@ Nothing in the protocol depends on testnet.
 
 1. **Keys out of files.**
    - *Today:* testnet keys are wallet exports on disk.
-   - *Agent's key:* goes to a wallet-as-a-service provider. Dfns supports Concordium: it holds the key
-     split across servers (MPC), and the app builds each transaction with the Concordium SDK, asks Dfns
-     for the signature, and submits it. That matches how Signet already signs: one signer per account,
-     behind an interface. A cloud KMS or the host's secure enclave are alternatives.
+   - *Agent's key, built:* `AGENT_SIGNER=ccd-signer` keeps it in Concordium's own agent signer (`ccd-signer`
+     from the CCD Agent Kit), the only process that holds the key, unlocked by a person from encrypted storage
+     or a YubiKey. Signet gives it the whole unsigned transaction or message, never a bare digest, so the signer
+     decodes what it signs. Signet then refuses a signature over anything but what it showed, and checks each
+     signature against the account's keys on chain. Setup: `docs/ccd-signer.md`.
+   - *Agent's key, hosted:* a wallet-as-a-service provider fits the same interface (`ReviewingSigner` in
+     `src/concordium/reviewed-signer.ts`: sign this transaction, sign this message). Dfns supports
+     Concordium: it holds the key split across servers (MPC), and the app builds each transaction with the
+     Concordium SDK, asks Dfns for the signature, and submits it. A cloud KMS or the host's secure enclave
+     are alternatives.
    - *Merchant's account:* can need two of three directors to sign. Concordium supports this at protocol
      level (several credentials per account, a signing threshold), without a multisig contract. The sponsor
      and log keys become secrets of the merchant service.

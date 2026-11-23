@@ -1,3 +1,4 @@
+import { CcdSignerCli, CcdSignerMcp, ccdSignerAccount } from "./concordium/ccd-signer.js";
 import { AuditLedger } from "./core/ledger.js";
 import { loadSignedMandate } from "./core/mandate-file.js";
 import { externalAgentId, externalPublicKey, type ExternalKey } from "./core/external-agent.js";
@@ -80,7 +81,19 @@ function externalAgent(): { id: string; key: ExternalKey; privateKey: string } |
 export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string; wallet?: PresentationWallet } = {}) {
   const cfg = loadConfig();
   const grpc = grpcClient(cfg);
-  const agent = loadWalletExport(need("AGENT_WALLET_FILE"));
+  // AGENT_SIGNER=ccd-signer: the agent's key stays in Concordium's ccd-signer (CCD Agent Kit), unlocked by a
+  // person; Signet holds only the address and shows the signer every transaction and message it signs.
+  const agent =
+    process.env.AGENT_SIGNER === "ccd-signer"
+      ? ccdSignerAccount(
+          need("AGENT_ACCOUNT"),
+          grpc,
+          // MCP (default): one running signer a person unlocks once. CLI: per call, e.g. a YubiKey unlocked once.
+          process.env.CCD_SIGNER_TRANSPORT === "cli"
+            ? new CcdSignerCli({ network: cfg.network, bin: process.env.CCD_SIGNER_BIN, key: process.env.CCD_SIGNER_KEY })
+            : new CcdSignerMcp({ network: cfg.network, bin: process.env.CCD_SIGNER_MCP_BIN, key: process.env.CCD_SIGNER_KEY, onReady: (s) => console.error(`ccd-signer: ${s.replace(/\s+/g, " ").slice(0, 400)}`) }),
+        )
+      : loadWalletExport(need("AGENT_WALLET_FILE"));
   const sponsor = process.env.ANCHOR_SPONSOR_WALLET_FILE ? loadWalletExport(process.env.ANCHOR_SPONSOR_WALLET_FILE) : undefined;
   const ext = externalAgent();
   const badge = ext ? ext.id : need("AGENT_BADGE");

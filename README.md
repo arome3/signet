@@ -155,7 +155,7 @@ chargebacks, manual refunds, and agents blocked from paying at all).
 
 ```bash
 npm install
-npm test               # 472 tests: unit, property, model-based, chaos, end-to-end
+npm test               # 482 tests: unit, property, model-based, chaos, end-to-end
 npm run demo           # 9 scenarios on a local mock of Concordium
 npm run demo:attacks   # "try to break it": 9 published attacks, a compromised agent, all refused
 npm run app            # owner page http://127.0.0.1:4040, merchant console :4041
@@ -183,6 +183,10 @@ refused by the defence it targets. `--claude` runs the same world with the real 
 4. `SIGNET_SPEND_PROOF=1 npm run mandate:sign`, `npm run testnet -- publish-mandate`, `npm run credential -- register`.
 5. DNS TXT `_signet.<domain>` = `signet-account=<merchant account>`, then `npm run directory:build`.
 6. `npm run web:owner`, then `npm run app -- --live` (or `npm run e2e:testnet` for the scripted run).
+
+**Agent key in Concordium's signer**: `AGENT_SIGNER=ccd-signer` keeps the agent's key in `ccd-signer` from
+the CCD Agent Kit, unlocked by a person; Signet shows it every transaction and message whole and checks each
+signature against the chain. Setup in `docs/ccd-signer.md`.
 
 **External agent**: `npm run external-agent -- keygen`, `-- mandate`, `-- plan-register` (dry run), then
 the owner sends it with `--send`; run the buyer with `SIGNET_EXTERNAL_AGENT=1`.

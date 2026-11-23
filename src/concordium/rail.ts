@@ -5,6 +5,7 @@ import { ExactConcordiumScheme as FacilitatorScheme } from "@x402/concordium/exa
 import { AccountAddress, Cbor, CborAccountAddress, CborMemo, CcdAmount, DataBlob, TokenAmount, TokenId, TokenOperationType, TransactionHash, TransactionStatusEnum } from "@concordium/web-sdk";
 import { Transaction } from "@concordium/web-sdk/transactions";
 import { decodeMemo, encodeMemo } from "../core/memo.js";
+import { reviewBuilds, reviewed } from "./reviewed-signer.js";
 import { confirmSettlement, isTransientCheckFailure, retryTransient, settleCheckWasTransient } from "../core/settlement.js";
 import type { PaymentRail } from "../core/types.js";
 import { ConcordiumChainReader } from "./chain.js";
@@ -31,7 +32,10 @@ export class ConcordiumRail implements PaymentRail {
     this.network = cfg.caip2;
     this.grpc = { grpcUrl: `${cfg.grpcHost}:${cfg.grpcPort}`, useTls: true };
     this.payer = opts.payer;
-    if (opts.payer) this.client = new ClientScheme({ accountAddress: opts.payer.accountAddress, signer: opts.payer.signer }, this.grpc);
+    if (opts.payer) {
+      this.client = new ClientScheme({ accountAddress: opts.payer.accountAddress, signer: opts.payer.signer }, this.grpc);
+      reviewPayments(this.client, opts.payer);
+    }
     if (opts.facilitator) {
       this.feePayer = opts.facilitator.address;
       const signer = toConcordiumFacilitatorSigner(opts.facilitator.address, opts.facilitator.privateKeyHex, { host: cfg.grpcHost, port: cfg.grpcPort, useTls: true });
@@ -68,7 +72,7 @@ export class ConcordiumRail implements PaymentRail {
       return { ...r, accepted: req } as PaymentPayload;
     }
     if (typeof memo !== "string") throw new Error("requirements.extra.memo must be a string");
-    const r = await withMemo(new ClientScheme({ accountAddress: this.payer.accountAddress, signer: this.payer.signer }, this.grpc), memo).createPaymentPayload(2, req);
+    const r = await reviewPayments(withMemo(new ClientScheme({ accountAddress: this.payer.accountAddress, signer: this.payer.signer }, this.grpc), memo), this.payer).createPaymentPayload(2, req);
     // Fail closed if the transfer we signed does not carry exactly the memo asked for.
     const signed = memoOfSignedTransaction(r.payload.signedTransaction);
     if (signed !== memo) throw new Error(`signed payment carries memo ${JSON.stringify(signed)}, expected ${JSON.stringify(memo)}`);
@@ -125,6 +129,13 @@ export class ConcordiumRail implements PaymentRail {
  * the package's own. If a package update renames them we throw rather than pay without the memo, and
  * createPayment re-reads the signed transaction to be sure.
  */
+/** A payer key held by ccd-signer is shown each payment transaction the client builds (see ccd-signer.ts). */
+function reviewPayments(client: ClientScheme, payer: LoadedAccount): ClientScheme {
+  const s = reviewed(payer.signer);
+  if (s) reviewBuilds(client as unknown as Record<string, unknown>, ["buildCcdTransfer", "buildPltTransfer"], s);
+  return client;
+}
+
 function withMemo(client: ClientScheme, memo: string): ClientScheme {
   const c = client as unknown as Record<string, unknown>;
   if (typeof c.buildCcdTransfer !== "function" || typeof c.buildPltTransfer !== "function")
