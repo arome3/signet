@@ -91,4 +91,6 @@ with `ccd-config-manager device unlock`. With software keys the MCP transport is
   and unlocked, `npm run ccd-signer:check` passed: a badge-proof message and a sponsored EUDemo payment were signed
   in `ccd-signer` and verified against the account's on-chain key (nothing was sent). Then a live purchase
   (`npm run agent:live`, Claude, FreshMart) waited for the unlock, and paid 4.3 EUDemo with the order memo, signed in
-  `ccd-signer`: tx 1d29353d61095dea1595ae177a90ca9a2e66fa32a7269d70a03502fda8707354 (finalized).
+  `ccd-signer`: tx 1d29353d61095dea1595ae177a90ca9a2e66fa32a7269d70a03502fda8707354 (finalized). The inline unlock
+  (the kit's password prompt inside `npm run ccd-signer:check`, no second terminal) was then tried in a real terminal
+  and passed.
