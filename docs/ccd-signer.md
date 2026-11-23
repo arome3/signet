@@ -86,4 +86,7 @@ with `ccd-config-manager device unlock`. With software keys the MCP transport is
 - Checked so far (23 Nov 2026, `ccd-signer` 0.0.1 on Node 24.19): the real signer's `describe` decodes the hex
   Signet sends for an EUDemo payment, a CCD payment and an anchor to the exact token, amount, recipient, memo,
   sponsor and nonce; `ccd-signer-mcp` starts from Signet, accepts its `sign_transaction` and `sign_message` calls,
-  and refuses them until the agent's key is imported. A signature from an imported key has not been made yet.
+  and refuses them until the agent's key is imported and the instance unlocked. With the testnet agent's key imported
+  and unlocked, `npm run ccd-signer:check` passed: a badge-proof message and a sponsored EUDemo payment were signed
+  in `ccd-signer` and verified against the account's on-chain key (nothing was sent). A live purchase signed this
+  way has not been run yet.
