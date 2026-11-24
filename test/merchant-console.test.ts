@@ -121,7 +121,7 @@ describe("merchant console over HTTP (the one app, offline)", () => {
   it("shows the purchases and the short-delivery refund the owner's tasks made", async () => {
     app = await mockApp(0);
     const a = app;
-    const token = /const TOKEN = "([0-9a-f]+)"/.exec(await (await fetch(a.url)).text())![1];
+    const token = /let TOKEN = "([0-9a-f]+)"/.exec(await (await fetch(a.url)).text())![1];
     const post = (p: string, body: unknown = {}) => fetch(a.url + p, { method: "POST", headers: { "x-signet-owner": token, "content-type": "application/json" }, body: JSON.stringify(body) });
     const owner = async () => (await (await fetch(a.url + "/api/state")).json()) as { busy: boolean; approvals: { id: string; card?: { kind: string } }[] };
     const until = async <T>(get: () => Promise<T>, ok: (x: T) => boolean) => {

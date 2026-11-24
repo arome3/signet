@@ -50,7 +50,7 @@ describe("owner page", () => {
     // A cross-site request cannot carry the token: refused, nothing revoked.
     expect((await fetch(`${url}/api/stop`, { method: "POST" })).status).toBe(403);
     expect((await (await fetch(`${url}/api/state`)).json()).credentialState).toBe("active");
-    const token = /const TOKEN = "([0-9a-f]+)"/.exec(await (await fetch(url)).text())![1];
+    const token = /let TOKEN = "([0-9a-f]+)"/.exec(await (await fetch(url)).text())![1];
     const post = (p: string) => fetch(`${url}${p}`, { method: "POST", headers: { "x-signet-owner": token } });
     expect((await post("/api/stop")).status).toBe(200);
     expect((await (await fetch(`${url}/api/state`)).json()).credentialState).toBe("revoked");
@@ -98,7 +98,7 @@ describe("owner page: Stop signed in the wallet", () => {
     const url = await c.start(0);
     try {
       expect((await fetch(`${url}/api/wallet-tx/stop/plan`, { method: "POST" })).status).toBe(403);
-      const token = /const TOKEN = "([0-9a-f]+)"/.exec(await (await fetch(url)).text())![1];
+      const token = /let TOKEN = "([0-9a-f]+)"/.exec(await (await fetch(url)).text())![1];
       const post = (p: string, body: unknown = {}) => fetch(url + p, { method: "POST", headers: { "x-signet-owner": token, "content-type": "application/json" }, body: JSON.stringify(body) });
       expect(await (await post("/api/wallet-tx/stop/plan")).json()).toMatchObject({ kind: "stop", sender: "OWNER" });
       expect((await post("/api/wallet-tx/stop/settle", { tx: "ab".repeat(32) })).status).toBe(200);

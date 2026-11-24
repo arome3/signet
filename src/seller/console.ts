@@ -7,6 +7,8 @@ import type { AgentRegistry, PresentationChecker } from "../core/types.js";
 import type { Receipt } from "../core/protocol.js";
 import { buildReceiptProof } from "../core/receipt.js";
 import { TOKENS } from "../owner/console.js";
+import type { WalletSignIn } from "../core/signin.js";
+import { loopbackOnly, mountSignIn, needSession, SIGNIN_SCRIPT, signInHttp } from "../owner/signin-http.js";
 import { REASON_WORDS } from "../owner/words.js";
 import type { MerchantView } from "./merchant.js";
 import { merchantSnapshot } from "./snapshot.js";
@@ -89,7 +91,9 @@ export const MERCHANT_REASON_WORDS: Record<string, string> = {
 
 /**
  * The merchant console: today's sales, every order with its buyer agent, payment, receipt, signed delivery
- * note, complaint, refund and ruling, and the state of the merchant's log. Loopback only and read-only:
+ * note, complaint, refund and ruling, and the state of the merchant's log. Without sign-in it is for this
+ * machine only (loopback hosts); with `signIn` (a public host) the merchant signs in with one of the shop's
+ * Concordium accounts before anything is shown. Read-only either way:
  * refunds that the merchant's own delivery note supports are paid automatically, and contested complaints
  * are settled by the arbiter's signed ruling, so there is nothing for the merchant to press here.
  */
@@ -97,22 +101,33 @@ export class MerchantConsole {
   private server?: Server;
   private identity?: { at: number; value?: MerchantIdentity; pending?: Promise<MerchantIdentity | undefined> };
 
-  constructor(private readonly b: MerchantBackend) {}
+  constructor(
+    private readonly b: MerchantBackend,
+    private readonly opts: { signIn?: WalletSignIn } = {},
+  ) {}
 
   app() {
     const app = express();
     app.disable("x-powered-by");
+    const auth = this.opts.signIn ? signInHttp(this.opts.signIn) : undefined;
+    if (!auth) app.use(loopbackOnly);
+    app.use(express.json({ limit: "64kb" }));
     app.use((_req, res, next) => {
       res.setHeader(
         "Content-Security-Policy",
-        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self'; img-src 'self' data:",
+        "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self'; img-src 'self' data:",
       );
       res.setHeader("X-Frame-Options", "DENY");
       res.setHeader("Referrer-Policy", "no-referrer");
       next();
     });
-    app.get("/", (_req, res) => res.type("html").send(pageHtml(this.b.name)));
-    app.get("/api/state", async (_req, res) => {
+    const read = auth ? needSession(auth) : (_req: express.Request, _res: express.Response, next: express.NextFunction) => next();
+    if (auth) mountSignIn(app, auth);
+    app.get("/", (_req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      res.type("html").send(pageHtml(this.b.name, Boolean(auth)));
+    });
+    app.get("/api/state", read, async (_req, res) => {
       try {
         res.json(await this.state());
       } catch (e) {
@@ -161,8 +176,10 @@ export class MerchantConsole {
     };
   }
 
-  async start(port = 4041): Promise<string> {
-    await new Promise<void>((r) => (this.server = this.app().listen(port, "127.0.0.1", () => r())));
+  /** Listens on loopback by default; any other interface needs wallet sign-in (fail closed). */
+  async start(port = 4041, host = "127.0.0.1"): Promise<string> {
+    if (!this.opts.signIn && !/^(127\.0\.0\.1|localhost|::1)$/.test(host)) throw new Error(`refusing to serve the merchant console on ${host} without wallet sign-in`);
+    await new Promise<void>((r) => (this.server = this.app().listen(port, host, () => r())));
     return `http://127.0.0.1:${(this.server!.address() as AddressInfo).port}`;
   }
 
@@ -174,7 +191,7 @@ export class MerchantConsole {
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
-function pageHtml(name: string): string {
+function pageHtml(name: string, signIn = false): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Signet · ${esc(name)}</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Marcellus&family=Hanken+Grotesk:wght@400;500;600&family=Red+Hat+Mono:wght@400;500&display=swap">
@@ -217,13 +234,20 @@ button{font:600 15px/20px inherit;font-family:inherit;padding:10px 18px;border-r
 .seal{display:flex;gap:12px;align-items:flex-start}
 .seal>svg{width:28px;height:28px;color:var(--brass);flex:none;margin-top:2px}
 .mono{word-break:break-all}
+main[data-locked]>:not(.keep){display:none}
+.sheet{margin-top:24px;padding:24px;border:1px solid var(--line);border-top:3px solid var(--brass);border-radius:14px;background:var(--raised);box-shadow:var(--shadow)}
+.sheet h2{font-size:19px;margin:6px 0 4px}.sheet p{margin:4px 0}
+button.primary{background:var(--jasper);border-color:var(--jasper);color:var(--on-jasper)}
 @media (max-width:520px){main{padding:24px 16px 48px}.card{padding:16px}}
 </style></head><body>
-<header><span class="word">Signet</span><span class="caption" id="net"></span></header>
+<header><span class="word">Signet</span><span class="row"><span class="caption" id="net"></span><span class="caption" id="who"></span><button id="signoutBtn" hidden>Sign out</button></span></header>
 <main>
-<div class="label">Merchant</div>
-<h1 id="title">${esc(name)}</h1>
-<p class="lead" id="lead">Loading…</p>
+<div class="label keep">Merchant</div>
+<h1 class="keep" id="title">${esc(name)}</h1>
+<p class="lead keep" id="lead">Loading…</p>
+<div class="sheet keep" id="signin" hidden><span class="label">Sign in</span><h2>Sign in with the shop's Concordium account</h2>
+<p>Only ${esc(name)}'s own accounts can open this console. Your wallet signs a one-time message; it moves no funds.</p>
+<div class="row" style="margin-top:16px"><button class="primary" id="signinBtn">Sign in with wallet</button></div><p class="caption" id="signinMsg" role="status" aria-live="polite"></p></div>
 <div class="trust" id="trust"></div>
 <p class="caption" id="badge"></p>
 
@@ -242,6 +266,8 @@ button{font:600 15px/20px inherit;font-family:inherit;padding:10px 18px;border-r
 <div id="msg" role="status" aria-live="polite"></div>
 </main>
 <script>
+const SIGNIN = ${signIn};
+${SIGNIN_SCRIPT}
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const svg = (d) => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + d + '</svg>';
@@ -362,9 +388,43 @@ function render() {
   setHTML("foot", "Read-only. Refunds your own signed delivery note supports are paid automatically; contested complaints are settled by the arbiter's signed ruling, so there is nothing to press here." + (S.inMemory ? "" : " Delivery notes and complaints are shown in full only while the merchant runs in this process."));
 }
 
-async function load() { try { S = await (await fetch("/api/state")).json(); render(); $("msg").textContent = ""; } catch (e) { $("msg").textContent = "Could not load: " + e.message; } }
+let timer;
+async function load() {
+  try {
+    const r = await fetch("/api/state");
+    if (r.status === 401) return locked();
+    S = await r.json(); render(); $("msg").textContent = "";
+  } catch (e) { $("msg").textContent = "Could not load: " + e.message; }
+}
+function locked() {
+  S = undefined; clearInterval(timer); timer = undefined;
+  document.querySelector("main").dataset.locked = "1";
+  $("signin").hidden = false; $("signoutBtn").hidden = true; $("who").textContent = "";
+  $("lead").textContent = "Sign in to see sales, orders and complaints.";
+}
+function signedIn(j) {
+  delete document.querySelector("main").dataset.locked;
+  $("signin").hidden = true; $("signoutBtn").hidden = false; $("signinMsg").textContent = "";
+  $("who").textContent = "Signed in as " + j.account.slice(0, 6) + "…" + j.account.slice(-4);
+}
+async function boot() {
+  if (SIGNIN) {
+    const r = await fetch("/api/session").catch(() => undefined);
+    if (!r || !r.ok) return locked();
+    signedIn(await r.json());
+  }
+  await load();
+  if (!timer) timer = setInterval(load, 2000);
+}
+$("signinBtn").onclick = async () => {
+  $("signinBtn").disabled = true; $("signinMsg").style.color = ""; $("signinMsg").textContent = "Approve the sign-in in your wallet…";
+  try { signedIn(await signInWithWallet("one of this shop's accounts")); await boot(); }
+  catch (e) { $("signinMsg").textContent = String((e && e.message) || e); $("signinMsg").style.color = "var(--danger)"; }
+  $("signinBtn").disabled = false;
+};
+$("signoutBtn").onclick = async () => { await fetch("/api/signout", { method: "POST" }).catch(() => {}); locked(); };
 $("fToday").onclick = () => { filter = "today"; $("fToday").setAttribute("aria-pressed", "true"); $("fAll").setAttribute("aria-pressed", "false"); render(); };
 $("fAll").onclick = () => { filter = "all"; $("fAll").setAttribute("aria-pressed", "true"); $("fToday").setAttribute("aria-pressed", "false"); render(); };
-load(); setInterval(load, 2000);
+boot();
 </script></body></html>`;
 }

@@ -13,6 +13,8 @@ import type { ApprovalCard, PresentationWallet } from "../core/types.js";
 import type { WalletTxPlan } from "../concordium/stop.js";
 import { existsSync, readFileSync } from "node:fs";
 import { ownerSnapshot } from "./snapshot.js";
+import type { WalletSignIn } from "../core/signin.js";
+import { loopbackOnly, mountSignIn, needSession, needSessionAndToken, SIGNIN_SCRIPT, signInHttp } from "./signin-http.js";
 import { money, REASON_WORDS } from "./words.js";
 
 export type StopState = "active" | "revoked" | "expired" | "not_activated" | "none" | "unverifiable";
@@ -71,8 +73,10 @@ const APPROVAL_TIMEOUT_MS = 10 * 60_000;
 
 /**
  * The owner page: the allowance, the Stop switch, and every order with its merchant, approval, payment,
- * refund and evidence pack. Loopback only. State-changing calls need a per-run token sent in a header, so
- * another website open in the same browser cannot press Stop (or Resume) through a cross-site request.
+ * refund and evidence pack. Without sign-in it is for this machine only (loopback hosts), and state-changing
+ * calls need a per-run token sent in a header, so another website open in the same browser cannot press Stop
+ * (or Resume) through a cross-site request. With `signIn` (a public host) the owner signs in with their
+ * Concordium wallet: reads need the session, writes also its anti-forgery token, and no token is in the page.
  */
 export class OwnerConsole implements PresentationWallet {
   private server?: Server;
@@ -82,11 +86,16 @@ export class OwnerConsole implements PresentationWallet {
   private readonly activity: { at: string; text: string; tone?: "ok" | "bad" }[] = [];
   private running?: string;
 
-  constructor(private readonly b: OwnerBackend) {}
+  constructor(
+    private readonly b: OwnerBackend,
+    private readonly opts: { signIn?: WalletSignIn } = {},
+  ) {}
 
   app() {
     const app = express();
     app.disable("x-powered-by");
+    const auth = this.opts.signIn ? signInHttp(this.opts.signIn) : undefined;
+    if (!auth) app.use(loopbackOnly);
     app.use(express.json({ limit: "512kb" }));
     app.use((_req, res, next) => {
       // 'wasm-unsafe-eval': the Concordium wallet's injected provider compiles WebAssembly in the page.
@@ -98,10 +107,18 @@ export class OwnerConsole implements PresentationWallet {
       res.setHeader("Referrer-Policy", "no-referrer");
       next();
     });
-    const guard = (req: express.Request, res: express.Response, next: express.NextFunction) =>
-      req.get("x-signet-owner") === this.token ? next() : res.status(403).json({ error: "missing_owner_token" });
+    const guard = auth
+      ? needSessionAndToken(auth, "x-signet-owner")
+      : (req: express.Request, res: express.Response, next: express.NextFunction) =>
+          req.get("x-signet-owner") === this.token ? next() : res.status(403).json({ error: "missing_owner_token" });
+    // Private reads (orders, approvals, evidence): a signed-in owner, when the page is public.
+    const read = auth ? needSession(auth) : (_req: express.Request, _res: express.Response, next: express.NextFunction) => next();
+    if (auth) mountSignIn(app, auth);
 
-    app.get("/", (_req, res) => res.type("html").send(pageHtml(this.token, this.b.agentName, this.walletBundle() !== undefined)));
+    app.get("/", (_req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      res.type("html").send(pageHtml(auth ? undefined : this.token, this.b.agentName, this.walletBundle() !== undefined));
+    });
     // The page's wallet helper (built by `npm run web:owner`): builds the typed contract update for the wallet.
     app.get("/owner-wallet.js", (_req, res) => {
       const f = this.walletBundle();
@@ -127,7 +144,7 @@ export class OwnerConsole implements PresentationWallet {
         return h;
       });
     });
-    app.get("/api/state", async (_req, res) => {
+    app.get("/api/state", read, async (_req, res) => {
       try {
         res.json(await this.state());
       } catch (e) {
@@ -169,13 +186,13 @@ export class OwnerConsole implements PresentationWallet {
     };
     app.get("/.well-known/http-message-signatures-directory", directory);
     app.get("/agents/:badge", (req, res) => (req.params.badge === this.b.mandate.mandate.agent ? directory(req, res) : res.status(404).type("text/plain").send("No such agent.")));
-    app.get("/evidence/:orderId", (req, res) => {
+    app.get("/evidence/:orderId", read, (req, res) => {
       const ledger = this.b.ledger();
       if (!ledger.all.some((e) => e.orderId === req.params.orderId)) return res.status(404).type("text/plain").send("No such order.");
       const md = evidenceMarkdown(buildEvidencePack(ledger, req.params.orderId, { mandate: this.b.mandate }), this.b.decimals);
       res.type("html").send(evidenceHtml(req.params.orderId, md));
     });
-    app.get("/dispute/:orderId", async (req, res) => {
+    app.get("/dispute/:orderId", read, async (req, res) => {
       const id = req.params.orderId;
       const ledger = this.b.ledger();
       if (!ledger.all.some((e) => e.orderId === id)) return res.status(404).type("text/plain").send("No such order.");
@@ -285,8 +302,10 @@ export class OwnerConsole implements PresentationWallet {
     if (this.activity.length > 50) this.activity.shift();
   }
 
-  async start(port = 4040): Promise<string> {
-    await new Promise<void>((r) => (this.server = this.app().listen(port, "127.0.0.1", () => r())));
+  /** Listens on loopback by default; any other interface needs wallet sign-in (fail closed). */
+  async start(port = 4040, host = "127.0.0.1"): Promise<string> {
+    if (!this.opts.signIn && !/^(127\.0\.0\.1|localhost|::1)$/.test(host)) throw new Error(`refusing to serve the owner page on ${host} without wallet sign-in`);
+    await new Promise<void>((r) => (this.server = this.app().listen(port, host, () => r())));
     return `http://127.0.0.1:${(this.server!.address() as AddressInfo).port}`;
   }
 
@@ -313,7 +332,8 @@ a{color:var(--jasper)}
 :focus-visible{outline:2px solid var(--jasper);outline-offset:2px}
 `;
 
-function pageHtml(token: string, agentName: string, walletBundle = false): string {
+/** `token` set: the local page (per-run token inline). Undefined: the public page, which signs in with the wallet first. */
+function pageHtml(token: string | undefined, agentName: string, walletBundle = false): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Signet · ${esc(agentName)}</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Marcellus&family=Hanken+Grotesk:wght@400;500;600&family=Red+Hat+Mono:wght@400;500&display=swap">
@@ -350,6 +370,7 @@ button.primary{background:var(--jasper);border-color:var(--jasper);color:var(--o
 .cblue{color:var(--cblue);border:1px solid var(--cblue);background:transparent}
 #msg{min-height:23px;margin-top:12px}
 .empty{color:var(--muted);margin-top:16px}
+main[data-locked]>:not(.keep){display:none}
 .sheet.alert{border-top-color:var(--danger)}
 .sheet{margin-top:24px;padding:24px;border:1px solid var(--line);border-top:3px solid var(--brass);border-radius:14px;background:var(--raised);box-shadow:var(--shadow)}
 .sheet h2{font-size:19px;margin:6px 0 4px}
@@ -370,11 +391,14 @@ details p{font:400 13px/20px "Red Hat Mono",ui-monospace,monospace;word-break:br
 @media (max-width:520px){main{padding:24px 16px 48px}.card{padding:16px}.stop{padding:16px}.sheet{padding:16px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style></head><body>
-<header><span class="word">Signet</span><span class="caption" id="net"></span></header>
+<header><span class="word">Signet</span><span class="row"><span class="caption" id="net"></span><span class="caption" id="who"></span><button id="signoutBtn" hidden>Sign out</button></span></header>
 <main>
-<div class="label">Owner</div>
-<h1 id="title">${esc(agentName)}'s allowance</h1>
-<p class="lead" id="lead">Loading…</p>
+<div class="label keep">Owner</div>
+<h1 class="keep" id="title">${esc(agentName)}'s allowance</h1>
+<p class="lead keep" id="lead">Loading…</p>
+<div class="sheet keep" id="signin" hidden><span class="label">Sign in</span><h2>Sign in with your Concordium wallet</h2>
+<p>Only the owner of ${esc(agentName)}'s mandate can open this page. Your wallet signs a one-time message to prove you hold the owner account. It moves no funds.</p>
+<div class="row" style="margin-top:16px"><button class="primary" id="signinBtn">Sign in with wallet</button></div><p class="caption" id="signinMsg" role="status" aria-live="polite"></p></div>
 <div id="approvals"></div>
 <div id="alert" role="alert"></div>
 
@@ -398,7 +422,9 @@ details p{font:400 13px/20px "Red Hat Mono",ui-monospace,monospace;word-break:br
 </main>
 ${walletBundle ? '<script src="/owner-wallet.js"></script>' : ""}
 <script>
-const TOKEN = ${JSON.stringify(token)};
+let TOKEN = ${JSON.stringify(token ?? null)};
+const SIGNIN = ${token === undefined};
+${SIGNIN_SCRIPT}
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const I = {
@@ -546,7 +572,43 @@ function render() {
 }
 
 let confirming = false;
-async function load() { try { S = await (await fetch("/api/state")).json(); render(); } catch (e) { $("msg").textContent = "Could not load: " + e.message; } }
+async function load() {
+  try {
+    const r = await fetch("/api/state");
+    if (r.status === 401) return locked();
+    S = await r.json(); render();
+  } catch (e) { $("msg").textContent = "Could not load: " + e.message; }
+}
+// Public page: nothing private is shown until the owner signs in with their wallet.
+let timer;
+function locked() {
+  TOKEN = null; S = undefined; clearInterval(timer); timer = undefined;
+  document.querySelector("main").dataset.locked = "1";
+  $("signin").hidden = false; $("signoutBtn").hidden = true; $("who").textContent = "";
+  $("lead").textContent = "Sign in to see the allowance, approvals and orders.";
+}
+function signedIn(j) {
+  TOKEN = j.csrf;
+  delete document.querySelector("main").dataset.locked;
+  $("signin").hidden = true; $("signoutBtn").hidden = false; $("signinMsg").textContent = "";
+  $("who").textContent = "Signed in as " + j.account.slice(0, 6) + "…" + j.account.slice(-4);
+}
+async function boot() {
+  if (SIGNIN) {
+    const r = await fetch("/api/session").catch(() => undefined);
+    if (!r || !r.ok) return locked();
+    signedIn(await r.json());
+  }
+  await load();
+  if (!timer) timer = setInterval(() => { if (!confirming && TOKEN !== null) load(); }, 2000);
+}
+$("signinBtn").onclick = async () => {
+  $("signinBtn").disabled = true; $("signinMsg").style.color = ""; $("signinMsg").textContent = "Approve the sign-in in your wallet…";
+  try { signedIn(await signInWithWallet("the owner of this agent")); await boot(); }
+  catch (e) { $("signinMsg").textContent = String((e && e.message) || e); $("signinMsg").style.color = "var(--danger)"; }
+  $("signinBtn").disabled = false;
+};
+$("signoutBtn").onclick = async () => { await fetch("/api/signout", { method: "POST" }).catch(() => {}); locked(); };
 async function post(path, body) {
   const r = await fetch(path, { method: "POST", headers: { "x-signet-owner": TOKEN, "content-type": "application/json" }, body: JSON.stringify(body || {}) });
   const j = await r.json().catch(() => ({}));
@@ -613,7 +675,7 @@ document.addEventListener("click", async (ev) => {
 });
 $("fToday").onclick = () => { filter = "today"; $("fToday").setAttribute("aria-pressed", "true"); $("fAll").setAttribute("aria-pressed", "false"); render(); };
 $("fAll").onclick = () => { filter = "all"; $("fAll").setAttribute("aria-pressed", "true"); $("fToday").setAttribute("aria-pressed", "false"); render(); };
-load(); setInterval(() => { if (!confirming) load(); }, 2000);
+boot();
 </script></body></html>`;
 }
 

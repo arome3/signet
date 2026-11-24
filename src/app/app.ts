@@ -7,6 +7,8 @@ import { OwnerConsole, type OwnerBackend } from "../owner/console.js";
 import { checkOwnIdentity, MerchantConsole } from "../seller/console.js";
 import { MOCK_IDP } from "../mock/world.js";
 import { runTask, TASKS } from "./tasks.js";
+import { WalletSignIn } from "../core/signin.js";
+import type { AccountVerifier } from "../core/types.js";
 
 /** The merchant console's port: MERCHANT_CONSOLE_PORT, else the owner page's port + 1 (4041); 0 stays 0 (tests). */
 const merchantPort = (ownerPort: number) => Number(process.env.MERCHANT_CONSOLE_PORT ?? (ownerPort ? ownerPort + 1 : 0));
@@ -136,6 +138,18 @@ export async function mockApp(port = 4040): Promise<SignetApp> {
  * as the owner's wallet bridge. Stop and Resume revoke and restore the mandate credential (owner key for
  * now). Needs the same .env as `npm run demo:live`.
  */
+/**
+ * A console's public https URL turns on wallet sign-in for it (the wallet message names that origin); no URL
+ * keeps it on this machine only. Accounts and verifier are read when someone signs in.
+ */
+export function publicSignIn(url: string | undefined, purpose: string) {
+  if (!url) return undefined;
+  const u = new URL(url);
+  if (u.protocol !== "https:") throw new Error(`${url}: a public console must be served over https`);
+  return (accounts: () => string[], verifier: () => AccountVerifier) =>
+    new WalletSignIn({ site: u.origin, purpose, accounts, verifier: { verify: (a, m, sig) => verifier().verify(a, m, sig) } });
+}
+
 export async function liveApp(port = 4040): Promise<SignetApp> {
   process.env.SIGNET_CLEARING ??= "1";
   // The app IS the owner's page: approvals are cards answered in the owner's wallet there, never a
@@ -154,7 +168,9 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
 
   // Live: no data agent runs on testnet yet, so the agent-to-agent task is offered offline only.
   const backend = { agentName: process.env.AGENT_NAME ?? "Kit", network: "Concordium testnet", decimals: 6, tasks: TASKS.filter((t) => !["compare", "pod", "bargain", "hire", "external"].includes(t.id)) } as OwnerBackend;
-  const page = new OwnerConsole(backend);
+  // Public: OWNER_PAGE_URL (e.g. https://owner.arnen.ai) turns on wallet sign-in; only the mandate's owner gets in.
+  const ownerSignIn = publicSignIn(process.env.OWNER_PAGE_URL, `${backend.agentName}'s owner page`);
+  const page = new OwnerConsole(backend, { signIn: ownerSignIn?.(() => [kit.mandate.mandate.owner], () => kit.verifier) });
   const kit = liveBuyer({ wallet: page });
   // The agent's key in ccd-signer: unlocked once, here, before the page takes tasks.
   await unlockAgentKey(kit.agentKey).catch((e) => (server.close(), Promise.reject(e)));
@@ -182,13 +198,17 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
     },
   } satisfies Partial<OwnerBackend>);
   const url = await page.start(port);
-  const shopConsole = new MerchantConsole({
-    name: shop.name, badge: shop.badge, domain: shop.domain, network: `Concordium ${shop.cfg.network}`, decimals: 6, asset: shop.cfg.asset,
-    ledger: () => shop.ledger,
-    view: () => shop.app.view,
-    explorer: (tx: string) => explorerTx(shop.cfg, tx),
-    identity: shop.identity,
-  });
+  const shopSignIn = publicSignIn(process.env.MERCHANT_CONSOLE_URL, `${shop.name}'s merchant console`);
+  const shopConsole = new MerchantConsole(
+    {
+      name: shop.name, badge: shop.badge, domain: shop.domain, network: `Concordium ${shop.cfg.network}`, decimals: 6, asset: shop.cfg.asset,
+      ledger: () => shop.ledger,
+      view: () => shop.app.view,
+      explorer: (tx: string) => explorerTx(shop.cfg, tx),
+      identity: shop.identity,
+    },
+    { signIn: shopSignIn?.(() => shop.accounts, () => shop.verifier) },
+  );
   const merchant = { console: shopConsole, url: await shopConsole.start(merchantPort(port)) };
   return { console: page, backend, url, merchant, live: { kit, shop, merchantUrl }, close: () => (page.close(), shopConsole.close(), server.close()) };
 }

@@ -223,7 +223,8 @@ export function liveMerchant(catalog: CatalogItem[], opts: { ledgerFile?: string
   const domain = process.env.MERCHANT_DOMAIN;
   // For the merchant console: its own badge and company proof, checked as a buyer checks them (read only, no anchor).
   const identity = () => checkOwnIdentity(badge, new ConcordiumRegistry(cfg, grpc), { proof: companyProof, checker: new ConcordiumPresentationChecker(cfg, grpc), businessIssuers: businessIssuers(cfg.network) });
-  return { cfg, app, ledger, badge, name, domain, identity, anchorSink: new ConcordiumAnchorSink(cfg, grpc, merchant) };
+  // accounts: who may sign in to the merchant console (the verified business and its pay wallet).
+  return { cfg, app, ledger, badge, name, domain, identity, accounts: [...new Set([merchant.address, pay.address])], verifier: new ConcordiumAccountVerifier(grpc), anchorSink: new ConcordiumAnchorSink(cfg, grpc, merchant) };
 }
 
 /**

@@ -10,7 +10,7 @@ describe("the one app (offline)", () => {
 
   type State = { approvals: { id: string; kind: string; card?: { kind: string; amount?: string } }[]; activity: { text: string }[]; busy: boolean; credentialState: string; orders: { status: string }[] };
   const client = async (a: SignetApp) => {
-    const token = /const TOKEN = "([0-9a-f]+)"/.exec(await (await fetch(a.url)).text())![1];
+    const token = /let TOKEN = "([0-9a-f]+)"/.exec(await (await fetch(a.url)).text())![1];
     const post = (p: string, body: unknown = {}) => fetch(a.url + p, { method: "POST", headers: { "x-signet-owner": token, "content-type": "application/json" }, body: JSON.stringify(body) });
     const state = async () => (await (await fetch(a.url + "/api/state")).json()) as State;
     const until = async (ok: (s: State) => boolean, ms = 8000) => {
@@ -136,7 +136,7 @@ describe("the app shows every feature (offline)", () => {
   let app: SignetApp | undefined;
   afterEach(() => app?.close());
   const run = async (id: string) => {
-    const token = /const TOKEN = "([0-9a-f]+)"/.exec(await (await fetch(app!.url)).text())![1];
+    const token = /let TOKEN = "([0-9a-f]+)"/.exec(await (await fetch(app!.url)).text())![1];
     await fetch(app!.url + "/api/tasks/" + id, { method: "POST", headers: { "x-signet-owner": token, "content-type": "application/json" }, body: "{}" });
     for (let i = 0; i < 200; i++) {
       const s = (await (await fetch(app!.url + "/api/state")).json()) as { busy: boolean; activity: { text: string }[] };
