@@ -30,7 +30,7 @@ const bold = (s: string) => `\x1b[1m${s}\x1b[0m`;
 
 const offline = process.argv.includes("--offline");
 const app = offline ? await mockApp(0) : await liveApp(Number(process.env.OWNER_CONSOLE_PORT ?? 4040));
-const token = /const TOKEN = "([0-9a-f]+)"/.exec(await (await fetch(app.url)).text())![1];
+const token = /(?:let|const) TOKEN = "([0-9a-f]+)"/.exec(await (await fetch(app.url)).text())![1];
 const state = async () => (await (await fetch(app.url + "/api/state")).json()) as State;
 const post = (p: string) => fetch(app.url + p, { method: "POST", headers: { "x-signet-owner": token, "content-type": "application/json" }, body: "{}" });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
