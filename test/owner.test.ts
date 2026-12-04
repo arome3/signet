@@ -1,0 +1,140 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { adaMandate, buildMockScenario, SHORT_DELIVERY_STEP, type Scenario } from "../demo/scenario.js";
+import { markdownToHtml, OwnerConsole } from "../src/owner/console.js";
+import { ownerSnapshot } from "../src/owner/snapshot.js";
+
+describe("owner page", () => {
+  let s: Scenario;
+  let c: OwnerConsole | undefined;
+  afterEach(() => {
+    c?.close();
+    s?.close();
+  });
+
+  const consoleFor = (sc: Scenario) => {
+    const ref = sc.signedMandate.mandate.credential!;
+    const reader = sc.world.credentialReader();
+    return new OwnerConsole({
+      agentName: "Kit",
+      network: "test",
+      decimals: 6,
+      mandate: sc.signedMandate,
+      ledger: () => sc.kitLedger,
+      credentialStatus: async () => (await reader.status(ref.registry, ref.holderKey)) ?? "unverifiable",
+      stop: async () => (sc.stopKit(), undefined),
+      resume: async () => (sc.restoreKit(), undefined),
+    });
+  };
+
+  it("summarises the day from the agent's ledger: paid, blocked, refunded", async () => {
+    s = await buildMockScenario({ credential: true, clearing: { shortDeliver: ["eggs"] } });
+    expect((await s.kit.purchase(s.shopUrl, [{ sku: "bread", qty: 1 }])).status).toBe("paid");
+    expect((await s.kit.purchase(s.shopUrl, [{ sku: "cigarettes", qty: 1 }])).status).toBe("denied");
+    expect((await SHORT_DELIVERY_STEP.run(s)).status).toBe("refunded");
+    const snap = ownerSnapshot(s.kitLedger.all, s.signedMandate);
+    const statuses = snap.orders.map((o) => o.status).sort();
+    expect(statuses).toEqual(["paid", "refunded", "refused"]);
+    expect(snap.orders.find((o) => o.status === "refused")!.reasons).toContain("category_blocked:tobacco");
+    const refunded = snap.orders.find((o) => o.status === "refunded")!;
+    expect(refunded.refund?.tx).toBeTruthy();
+    expect(refunded.merchant.verified).toBe(true);
+    expect(BigInt(snap.today.spent)).toBe(2_500_000n + 6_400_000n);
+    expect(BigInt(snap.today.refunded)).toBe(3_200_000n);
+    expect(BigInt(snap.today.remaining)).toBe(50_000_000n - (8_900_000n - 3_200_000n));
+  });
+
+  it("Stop needs the page's token, then every merchant refuses the agent until Resume", async () => {
+    s = await buildMockScenario({ credential: true });
+    c = consoleFor(s);
+    const url = await c.start(0);
+    // A cross-site request cannot carry the token: refused, nothing revoked.
+    expect((await fetch(`${url}/api/stop`, { method: "POST" })).status).toBe(403);
+    expect((await (await fetch(`${url}/api/state`)).json()).credentialState).toBe("active");
+    const token = /let TOKEN = "([0-9a-f]+)"/.exec(await (await fetch(url)).text())![1];
+    const post = (p: string) => fetch(`${url}${p}`, { method: "POST", headers: { "x-signet-owner": token } });
+    expect((await post("/api/stop")).status).toBe(200);
+    expect((await (await fetch(`${url}/api/state`)).json()).credentialState).toBe("revoked");
+    const refused = await s.kit.purchase(s.shopUrl, [{ sku: "bread", qty: 1 }]);
+    expect(refused.status).toBe("denied");
+    expect((refused as { reasons: string[] }).reasons).toContain("credential_revoked");
+    const state = await (await fetch(`${url}/api/state`)).json();
+    expect(state.standalone[0].reasons).toContain("credential_revoked");
+    expect((await post("/api/resume")).status).toBe(200);
+    expect((await s.kit.purchase(s.shopUrl, [{ sku: "bread", qty: 1 }])).status).toBe("paid");
+  });
+
+  it("serves an evidence pack per order, and 404 for unknown orders", async () => {
+    s = await buildMockScenario({ credential: true });
+    const o = await s.kit.purchase(s.shopUrl, [{ sku: "bread", qty: 1 }]);
+    c = consoleFor(s);
+    const url = await c.start(0);
+    const id = o.status === "paid" ? o.receipt.orderId : "";
+    const page = await (await fetch(`${url}/evidence/${id}`)).text();
+    expect(page).toContain("<h2>Who authorised it</h2>");
+    expect(page).toContain("<table>");
+    expect((await fetch(`${url}/evidence/ord_nope`)).status).toBe(404);
+  });
+
+  it("escapes everything in rendered evidence", () => {
+    const html = markdownToHtml('# A <script>alert(1)</script>\n- **b** `c<d>`\n| x | y |\n|---|---|\n| <i> | 2 |');
+    expect(html).not.toContain("<script>");
+    expect(html).not.toContain("<i>");
+    expect(html).toContain("&lt;script&gt;");
+    expect(html).toContain("<strong>b</strong>");
+  });
+});
+
+describe("owner page: Stop signed in the wallet", () => {
+  it("plans and settles through the wallet routes, behind the page token", async () => {
+    const calls: string[] = [];
+    const c = new OwnerConsole({
+      agentName: "Kit", network: "test", decimals: 6, mandate: { mandate: adaMandate("AGENT", "OWNER") } as never, ledger: () => ({ all: [] }) as never,
+      credentialStatus: async () => "active",
+      walletTx: {
+        plan: async (k) => (calls.push(`plan:${k}`), { kind: k, sender: "OWNER", contract: { index: "1", subindex: "0" }, receiveName: "credential_registry.revokeCredentialIssuer", parameters: {}, schema: "", energy: "10000" }),
+        settle: async (k, tx) => (calls.push(`settle:${k}:${tx.slice(0, 4)}`), tx),
+      },
+    });
+    const url = await c.start(0);
+    try {
+      expect((await fetch(`${url}/api/wallet-tx/stop/plan`, { method: "POST" })).status).toBe(403);
+      const token = /let TOKEN = "([0-9a-f]+)"/.exec(await (await fetch(url)).text())![1];
+      const post = (p: string, body: unknown = {}) => fetch(url + p, { method: "POST", headers: { "x-signet-owner": token, "content-type": "application/json" }, body: JSON.stringify(body) });
+      expect(await (await post("/api/wallet-tx/stop/plan")).json()).toMatchObject({ kind: "stop", sender: "OWNER" });
+      expect((await post("/api/wallet-tx/stop/settle", { tx: "ab".repeat(32) })).status).toBe(200);
+      expect((await post("/api/wallet-tx/nonsense/plan")).status).toBe(404);
+      expect(calls).toEqual(["plan:stop", "settle:stop:abab"]);
+      const state = await (await fetch(`${url}/api/state`)).json();
+      expect(state.activity[0].text).toBe("You stopped the agent everywhere, signed in your wallet.");
+    } finally {
+      c.close();
+    }
+  });
+});
+
+describe("owner page: where the agent's key is", () => {
+  const page = (agentKey?: () => Promise<never>) =>
+    new OwnerConsole({ agentName: "Kit", network: "test", decimals: 6, mandate: { mandate: adaMandate("AGENT", "OWNER") } as never, ledger: () => ({ all: [] }) as never, credentialStatus: async () => "active", agentKey });
+
+  it("shows a locked ccd-signer key with its unlock command, and nothing when the backend does not say", async () => {
+    const locked = await page(async () => ({ holder: "ccd-signer", state: "locked", unlockCommand: "ccd-config-manager service signer unlock --instance ab12" }) as never).state();
+    expect(locked.agentKey).toEqual({ holder: "ccd-signer", state: "locked", unlockCommand: "ccd-config-manager service signer unlock --instance ab12" });
+    expect((await page().state()).agentKey).toBeUndefined();
+  });
+
+  it("the page's own scripts parse (they are built inside a template string, where quoting slips are easy)", async () => {
+    const c = page(async () => ({ holder: "ccd-signer", state: "locked", unlockCommand: "x" }) as never);
+    const url = await c.start(0);
+    try {
+      const scripts = [...(await (await fetch(url)).text()).matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+      expect(scripts.length).toBeGreaterThan(0);
+      for (const s of scripts) expect(() => new Function(s)).not.toThrow();
+    } finally {
+      c.close();
+    }
+  });
+
+  it("a signer that cannot be asked reads as unknown, not unlocked", async () => {
+    expect((await page(async () => Promise.reject(new Error("signer gone"))).state()).agentKey).toEqual({ holder: "ccd-signer", state: "unknown" });
+  });
+});

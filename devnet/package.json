@@ -1,0 +1,14 @@
+{
+  "name": "signet-devnet-lock",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Signet: Protocol-Level Lock experiments on Concordium devnet (alpha SDK, isolated from the root project).",
+  "type": "module",
+  "scripts": {
+    "lock": "tsx lock.ts"
+  },
+  "dependencies": {
+    "@concordium/web-sdk": "13.0.0-alpha.2",
+    "@grpc/grpc-js": "^1.14.0"
+  }
+}

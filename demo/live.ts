@@ -11,6 +11,7 @@ import { formatAmount } from "../src/core/mandate.js";
 import { verifyReceipt } from "../src/core/receipt.js";
 import { accountabilityReport } from "../src/core/report.js";
 import { liveBuyer, liveMerchant } from "../src/live.js";
+import { explorerTx } from "../src/concordium/config.js";
 import { CATALOG } from "./scenario.js";
 
 if (existsSync(".env")) process.loadEnvFile(".env");
@@ -35,6 +36,23 @@ for (const [title, items] of [
     links.push(`payment  ${title}: ${o.receipt.explorer}`);
     console.log(`${title}: PAID ${formatAmount(o.receipt.paid, 6, o.receipt.asset)} ${o.receipt.explorer}`);
   } else console.log(`${title}: REFUSED at ${o.stage}: ${o.reasons.join(", ")}`);
+}
+
+// Clearing (SIGNET_CLEARING=1, with SIGNET_DEMO_SHORT_SKU=eggs so FreshMart hands over one box short):
+// the agent checks the signed delivery note, the owner approves the complaint, the merchant refunds on chain.
+if (process.env.SIGNET_CLEARING === "1") {
+  const sku = process.env.SIGNET_DEMO_SHORT_SKU ?? "eggs";
+  const o = await kit.buyer.purchase(url, [{ sku, qty: 2 }]);
+  if (o.status !== "paid") console.log(`Clearing order: REFUSED at ${o.stage}: ${o.reasons.join(", ")}`);
+  else {
+    paid.push(o.receipt.orderId);
+    links.push(`payment  2 x ${sku} (clearing order): ${o.receipt.explorer}`);
+    console.log(`Clearing order 2 x ${sku}: PAID ${formatAmount(o.receipt.paid, 6, o.receipt.asset)} ${o.receipt.explorer}`);
+    const d = await kit.buyer.settleDelivery(o.receipt.orderId);
+    const refundTx = d.record?.resolution?.resolution.refundTx;
+    if (refundTx) links.push(`refund   ${d.failed.join(", ")}: ${explorerTx(kit.cfg, refundTx)}`);
+    console.log(`Delivery: ${d.status}${d.failed.length ? ` (${d.failed.join(", ")})` : ""}${refundTx ? `, refund ${explorerTx(kit.cfg, refundTx)}` : ""}${d.reasons ? `: ${d.reasons.join(", ")}` : ""}`);
+  }
 }
 
 const a = await anchorPending(kit.ledger, kit.anchorSink, kit.badge);

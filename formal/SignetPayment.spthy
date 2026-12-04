@@ -1,0 +1,183 @@
+theory SignetPayment
+begin
+
+/*
+ * Signet's payment authorization, in the symbolic (Dolev-Yao) model, checked with Tamarin.
+ *
+ * The attacker controls the network: it reads, drops, reorders, replays and forges any message it can
+ * build, and it may steal any party's long-term keys (Reveal). Concordium's registry and chain are
+ * modelled as authentic persistent facts: badge ownership (!BadgeOf), public keys (!Pk), and settlement.
+ *
+ *   Owner O     owns the agent's badge; signs the mandate naming the agent and its holder key
+ *   Agent A     account key (pays, proves the badge) and holder key (named in the mandate)
+ *   Merchant M  signs every offer for this agent, this order and this session
+ *
+ *   1. A -> M   A, nA                                        (fresh nonce)
+ *   2. M -> A   o, price, oh, s, nM, sig_M(merchant, A, oh, nA, s)       h = h(order, o, price, M)
+ *   3. A -> M   sig_A(transfer, A, M, price, oh)              the payment, memo = h
+ *               sig_A(buyer, M, oh, nM, s)                    badge proof
+ *               sig_H(holder, M, oh, s, nM)                   holder proof (key from the mandate)
+ *               mandate, sig_O(mandate)
+ *   4. M        checks all of it, settles once (the quote is single-use)
+ *
+ * Negative controls (each must FAIL its lemma, showing the check is what makes it hold; formal/tamarin.sh):
+ *   -D NO_PROVENANCE   the agent pays without checking the merchant's proof   -> agent_pays_only_real_offers
+ *                      (arXiv 2609.00060, x402-01)
+ *   -D NO_SINGLE_USE   the merchant keeps quotes open after settling           -> no_replay
+ * (A third control, the merchant skipping the holder proof, is left out: Tamarin's search for its
+ *  counterexample does not terminate. The holder-proof check is tested on the real code instead.)
+ */
+
+builtins: signing, hashing
+
+restriction Equality:
+  "All x y #i. Eq(x, y) @ #i ==> x = y"
+
+// A name is registered once, in one role (the registry gives each badge and account one key).
+restriction UniqueRegistration:
+  "All X #i #j. Registered(X) @ #i & Registered(X) @ #j ==> #i = #j"
+
+// ---- Registry and keys (Concordium) -------------------------------------------------------------
+
+rule Register_Owner:
+  [ Fr(~sk) ] --[ Registered($O), OwnerKey($O) ]-> [ !OwnerLtk($O, ~sk), !Pk($O, pk(~sk)), Out(pk(~sk)) ]
+
+rule Register_Merchant:
+  [ Fr(~sk) ] --[ Registered($M), MerchantKey($M) ]-> [ !MerchantLtk($M, ~sk), !Pk($M, pk(~sk)), Out(pk(~sk)) ]
+
+// The owner registers and owns the agent's badge; the agent has an account key and a holder key.
+rule Register_Agent:
+  [ !OwnerLtk($O, sko), Fr(~ska), Fr(~skh) ]
+  --[ Registered($A), BadgeOwner($A, $O) ]->
+  [ !AgentLtk($A, ~ska), !HolderSk($A, ~skh), !Pk($A, pk(~ska)), !BadgeOf($A, $O), Out(<pk(~ska), pk(~skh)>) ]
+
+// The owner signs the mandate: this agent, under this owner, signing orders with this holder key.
+rule Owner_Signs_Mandate:
+  let mand = <'mandate', $A, $O, pk(skh)> in
+  [ !BadgeOf($A, $O), !OwnerLtk($O, sko), !HolderSk($A, skh) ]
+  --[ MandateIssued($O, $A) ]->
+  [ !Mandate($A, $O, mand, sign(mand, sko)), Out(<mand, sign(mand, sko)>) ]
+
+// ---- Key compromise -------------------------------------------------------------------------------
+
+rule Reveal_Owner:
+  [ !OwnerLtk(X, sk) ] --[ Reveal(X) ]-> [ Out(sk) ]
+
+rule Reveal_Merchant:
+  [ !MerchantLtk(X, sk) ] --[ Reveal(X) ]-> [ Out(sk) ]
+
+rule Reveal_Agent:
+  [ !AgentLtk(X, sk) ] --[ Reveal(X) ]-> [ Out(sk) ]
+
+rule Reveal_Holder:
+  [ !HolderSk(A, sk) ] --[ RevealHolder(A) ]-> [ Out(sk) ]
+
+// ---- The protocol --------------------------------------------------------------------------------
+
+rule Agent_Request:
+  [ !BadgeOf($A, O), Fr(~nA) ]
+  -->
+  [ AgentWaiting($A, $M, ~nA), Out(<$A, ~nA>) ]
+
+#ifdef NO_SINGLE_USE
+rule Merchant_Quote:
+  let oh = h(<'order', ~oid, $price, $M>)
+      msg = <'merchant', A, oh, nA, ~s>
+  in
+  [ !MerchantLtk($M, skm), In(<A, nA>), Fr(~oid), Fr(~s), Fr(~nM) ]
+  --[ Offered($M, A, oh, $price, ~s) ]->
+  [ !QuotedOpen($M, A, oh, $price, ~s, ~nM), Out(<~oid, $price, oh, ~s, ~nM, sign(msg, skm)>) ]
+#else
+rule Merchant_Quote:
+  let oh = h(<'order', ~oid, $price, $M>)
+      msg = <'merchant', A, oh, nA, ~s>
+  in
+  [ !MerchantLtk($M, skm), In(<A, nA>), Fr(~oid), Fr(~s), Fr(~nM) ]
+  --[ Offered($M, A, oh, $price, ~s) ]->
+  [ Quoted($M, A, oh, $price, ~s, ~nM), Out(<~oid, $price, oh, ~s, ~nM, sign(msg, skm)>) ]
+#endif
+
+#ifdef NO_PROVENANCE
+rule Agent_Pay:
+  let oh = h(<'order', oid, price, M>)
+      tx = <'transfer', A, M, price, oh>
+      bmsg = <'buyer', M, oh, nM, s>
+      hmsg = <'holder', M, oh, s, nM>
+  in
+  [ AgentWaiting(A, M, nA), In(<oid, price, oh, s, nM, msig>), !Pk(M, pkm), !AgentLtk(A, ska), !HolderSk(A, skh), !Mandate(A, O, mand, smand) ]
+  --[ Commit(A, M, oh, price, s) ]->
+  [ Out(<sign(tx, ska), sign(bmsg, ska), sign(hmsg, skh), mand, smand>) ]
+#else
+rule Agent_Pay:
+  let oh = h(<'order', oid, price, M>)
+      tx = <'transfer', A, M, price, oh>
+      bmsg = <'buyer', M, oh, nM, s>
+      hmsg = <'holder', M, oh, s, nM>
+  in
+  [ AgentWaiting(A, M, nA), In(<oid, price, oh, s, nM, msig>), !Pk(M, pkm), !AgentLtk(A, ska), !HolderSk(A, skh), !Mandate(A, O, mand, smand) ]
+  --[ Eq(verify(msig, <'merchant', A, oh, nA, s>, pkm), true), Commit(A, M, oh, price, s) ]->
+  [ Out(<sign(tx, ska), sign(bmsg, ska), sign(hmsg, skh), mand, smand>) ]
+#endif
+
+#ifdef NO_SINGLE_USE
+rule Merchant_Settle:
+  let tx = <'transfer', A, M, price, oh>
+      bmsg = <'buyer', M, oh, nM, s>
+      hmsg = <'holder', M, oh, s, nM>
+      mand = <'mandate', A, O, hk>
+  in
+  [ !QuotedOpen(M, A, oh, price, s, nM), In(<stx, sb, sh, mand, smand>), !Pk(A, pka), !BadgeOf(A, O), !Pk(O, pko) ]
+  --[ Eq(verify(stx, tx, pka), true), Eq(verify(sb, bmsg, pka), true), Eq(verify(sh, hmsg, hk), true), Eq(verify(smand, mand, pko), true), Settled(M, A, oh, price, s) ]->
+  [ ]
+#else
+rule Merchant_Settle:
+  let tx = <'transfer', A, M, price, oh>
+      bmsg = <'buyer', M, oh, nM, s>
+      hmsg = <'holder', M, oh, s, nM>
+      mand = <'mandate', A, O, hk>
+  in
+  [ Quoted(M, A, oh, price, s, nM), In(<stx, sb, sh, mand, smand>), !Pk(A, pka), !BadgeOf(A, O), !Pk(O, pko) ]
+  --[ Eq(verify(stx, tx, pka), true), Eq(verify(sb, bmsg, pka), true), Eq(verify(sh, hmsg, hk), true), Eq(verify(smand, mand, pko), true), Settled(M, A, oh, price, s) ]->
+  [  ]
+#endif
+
+// ---- Properties -----------------------------------------------------------------------------------
+
+// The model can run: an honest payment settles with no key revealed.
+lemma executable:
+  exists-trace
+  "Ex M A oh p s #i. Settled(M, A, oh, p, s) @ #i & not (Ex X #r. Reveal(X) @ #r) & not (Ex X #r. RevealHolder(X) @ #r)"
+
+// P18 / x402-01: the agent only pays an order the merchant really offered it, at that price, in that
+// session (unless the merchant's key was stolen).
+lemma agent_pays_only_real_offers:
+  "All A M oh p s #i. Commit(A, M, oh, p, s) @ #i ==> (Ex #j. Offered(M, A, oh, p, s) @ #j & #j < #i) | (Ex #r. Reveal(M) @ #r)"
+
+// P1 / P3 / P18: every settlement is one the agent committed to (same merchant, order, price, session),
+// and no commitment settles twice. A stolen agent account key alone is NOT enough: the attacker also needs
+// the agent's holder key, or the owner's key (with which it could sign a new mandate naming its own holder
+// key; Tamarin finds exactly that trace if this second case is left out).
+lemma merchant_settles_only_agent_commitments:
+  "All M A oh p s #i. Settled(M, A, oh, p, s) @ #i ==>
+     (Ex #j. Commit(A, M, oh, p, s) @ #j & #j < #i
+        & not (Ex M2 A2 #i2. Settled(M2, A2, oh, p, s) @ #i2 & not (#i2 = #i)))
+     | ((Ex #r. Reveal(A) @ #r)
+        & ((Ex #q. RevealHolder(A) @ #q) | (Ex O #b #q. BadgeOwner(A, O) @ #b & Reveal(O) @ #q)))"
+
+// P11: a stolen agent ACCOUNT key alone pays nothing the agent did not commit to; the attacker would also
+// need the holder key named in the owner's mandate, or the owner's own key.
+lemma stolen_account_key_alone_is_not_enough:
+  "All M A oh p s #i. Settled(M, A, oh, p, s) @ #i ==>
+     (Ex #j. Commit(A, M, oh, p, s) @ #j) | (Ex #q. RevealHolder(A) @ #q) | (Ex O #b #q. BadgeOwner(A, O) @ #b & Reveal(O) @ #q)"
+
+// P3: an order settles at most once, whatever is replayed. (-D NO_SINGLE_USE breaks this.)
+lemma no_replay:
+  "All M A oh p s #i #j. Settled(M, A, oh, p, s) @ #i & Settled(M, A, oh, p, s) @ #j ==> #i = #j"
+
+// P2 / P7: nothing settles for an agent unless its badge owner signed a mandate for it (or that owner's
+// key was stolen).
+lemma settles_only_under_owners_mandate:
+  "All M A oh p s #i. Settled(M, A, oh, p, s) @ #i ==>
+     (Ex O #b #j. BadgeOwner(A, O) @ #b & MandateIssued(O, A) @ #j) | (Ex O #b #r. BadgeOwner(A, O) @ #b & Reveal(O) @ #r)"
+
+end

@@ -8,9 +8,13 @@
  *   npm run testnet -- card merchant <public-url>  same for the merchant
  *   npm run testnet -- register agent|merchant     verify the hosted card's hash, then mint the CIS-8004 badge
  *   npm run testnet -- wallet agent                set the agent's account as the badge's agentWallet (agent signs, owner sends)
+ *   npm run testnet -- wallet merchant             set MERCHANT_PAY_WALLET_FILE's account as the merchant badge's agentWallet
+ *                                                  (it signs, the merchant badge owner sends): the merchant is still the
+ *                                                  verified business that owns the badge; payments go to the pay wallet
  *   npm run testnet -- card agent                  after registering: rebuild the card with its tokenAddress (host it at the same URL)
  *   npm run testnet -- pin agent|merchant          verify the re-hosted card, then pin its hash on-chain with setAgentURI
  *   npm run testnet -- publish-mandate             set the agent badge's `signet.mandate` metadata to the signed mandate's hash
+ *   npm run testnet -- retire agent --permanently  CIS-8004 revoke of the badge: the permanent Stop (cannot be undone)
  *
  * Who controls each badge: the OWNER registers the agent's badge and is its CIS-2 owner, so only the owner
  * can change `signet.mandate` (merchants require the mandate's owner to be the badge owner); the agent's
@@ -19,7 +23,7 @@
  */
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { AccountAddress, BlockHash, CcdAmount, ContractAddress, Energy, Parameter, ReceiveName, ReturnValue, TransactionExpiry, TransactionHash } from "@concordium/web-sdk";
+import { AccountAddress, BlockHash, CcdAmount, ContractAddress, ContractName, Energy, EntrypointName, InitName, Parameter, ReceiveName, ReturnValue, serializeUpdateContractParameters, TransactionExpiry, TransactionHash } from "@concordium/web-sdk";
 import { Transaction } from "@concordium/web-sdk/transactions";
 import { serializeAccountSignature } from "../src/concordium/account.js";
 import { agentTokenIdParam, parseWalletNonce, setAgentWalletMessage } from "../src/concordium/agent-wallet.js";
@@ -28,6 +32,7 @@ import { DnsDomainVerifier } from "../src/concordium/domain.js";
 import { ConcordiumRegistry, registryTool } from "../src/concordium/registry.js";
 import { mandateHash } from "../src/core/mandate.js";
 import { loadSignedMandate } from "../src/core/mandate-file.js";
+import { cardBadgeIssues, signetMandateExtension, withSignetExtension } from "../src/core/a2a.js";
 
 if (existsSync(".env")) process.loadEnvFile(".env");
 const cfg = loadConfig();
@@ -44,6 +49,8 @@ const KEYS: Record<Role | "owner", string> = {
 /** The account that registers and owns each badge (see the header). */
 const CONTROLLER: Record<Role, "owner" | "merchant"> = { agent: "owner", merchant: "merchant" };
 const controller = (r: Role) => loadWalletExport(KEYS[CONTROLLER[r]]);
+/** The export of the account that pays (agent) or is paid (merchant): the badge's agentWallet. */
+const payWalletFile = (r: Role) => (r === "agent" ? KEYS.agent : process.env.MERCHANT_PAY_WALLET_FILE);
 const accountLink = (a: string) => `https://ccdexplorer.io/${cfg.network}/account/${a}`;
 const state = (r: Role): Record<string, any> => (existsSync(`${OUT}/${r}.json`) ? JSON.parse(readFileSync(`${OUT}/${r}.json`, "utf8")) : {});
 const save = (r: Role, s: Record<string, unknown>) => writeFileSync(`${OUT}/${r}.json`, JSON.stringify(s, null, 2) + "\n");
@@ -106,16 +113,31 @@ async function card(r: Role, uriArg?: string) {
       : "Grocery merchant agent: quotes over x402, checks buyer badges, mandates and age, settles on Concordium.",
     agent_uri: uri,
     owner_account: acc.address,
-    // The agent pays from its own account, set on-chain by `wallet agent`; the card must say the same.
-    ...(isAgent ? { agent_wallet: loadWalletExport(KEYS.agent).address } : {}),
+    // The card must name the account the badge's agentWallet names on chain (set by `wallet agent|merchant`):
+    // the agent pays from its own account, the merchant is paid at MERCHANT_PAY_WALLET_FILE.
+    ...(payWalletFile(r) ? { agent_wallet: loadWalletExport(payWalletFile(r)!).address } : {}),
     ...(prev.tokenId !== undefined ? { token_id: String(prev.tokenId) } : {}),
     skills: isAgent
       ? [{ id: "shop", name: "Shop within a mandate", description: "Buys from verified merchants within its owner's limits", tags: ["signet", "x402"] }]
       : [{ id: "sell", name: "Sell groceries over x402", description: "Quotes and settles orders for verified agents", tags: ["signet", "x402"] }],
   });
-  const json: string = built.agent_card_json;
+  let json: string = built.agent_card_json;
+  if (createHash("sha256").update(json).digest("hex") !== built.metadata_hash_hex) throw new Error("registry hash does not match the card bytes; not writing");
+  // The agent's card also carries Signet's A2A extension (signet-mandate/v1) next to the badge extension.
+  const mandateFile = process.env.SIGNED_MANDATE_FILE ?? "out/mandate.signed.json";
+  if (isAgent && process.env.SIGNET_MANDATE_URL && existsSync(mandateFile) && process.env.AGENT_BADGE) {
+    const { mandate } = loadSignedMandate(mandateFile, process.env.AGENT_BADGE);
+    const ext = signetMandateExtension(mandate, { chain: loadConfig().caip2.replace(/^ccd:/, ""), mandateUrl: process.env.SIGNET_MANDATE_URL, ap2Url: process.env.SIGNET_AP2_URL });
+    json = JSON.stringify(withSignetExtension(JSON.parse(json), ext), null, 2);
+    console.log(`Added A2A extension ${ext.uri}`);
+  }
+  // Once the badge exists, refuse to write a card that verifiers would refuse (badge, owner, wallet, network).
+  if (prev.tokenId !== undefined && prev.badge) {
+    const rec = await mcp("agent_by_token_address", { token_address: prev.badge });
+    const issues = cardBadgeIssues(JSON.parse(json), { badge: prev.badge, owner: rec.owner_account, agentWallet: rec.agent_wallet ?? undefined, caip2: cfg.caip2 });
+    if (issues.length) throw new Error(`the card would not match the chain (${issues.join(", ")}); fix the wallet or owner first, not writing`);
+  }
   const sha = createHash("sha256").update(json).digest("hex");
-  if (sha !== built.metadata_hash_hex) throw new Error("registry hash does not match the card bytes; not writing");
   writeFileSync(`${OUT}/${r}-card.json`, json);
   save(r, { ...prev, account: acc.address, agentUri: uri, metadataHash: sha, cardFile: `${OUT}/${r}-card.json`, pinned: prev.tokenId === undefined ? undefined : false });
   const next = prev.tokenId === undefined ? `npm run testnet -- register ${r}` : `npm run testnet -- pin ${r}`;
@@ -173,14 +195,16 @@ const walletOf = (d: any): string | undefined => (typeof d === "string" ? d : (d
  * transaction. See src/concordium/agent-wallet.ts for the layout the deployed contract checks. Dry-run first;
  * nothing is sent unless the contract would accept it.
  */
-async function setWallet() {
-  const s = state("agent");
-  if (s.tokenId === undefined) throw new Error("register agent first");
-  const owner = controller("agent");
-  const agent = loadWalletExport(KEYS.agent);
+async function setWallet(r: Role = "agent") {
+  const s = state(r);
+  if (s.tokenId === undefined) throw new Error(`register ${r} first`);
+  const owner = controller(r);
+  const walletFile = payWalletFile(r);
+  if (!walletFile) throw new Error("set MERCHANT_PAY_WALLET_FILE to the export of the account that receives payments");
+  const agent = loadWalletExport(walletFile);
   const token_id = String(s.tokenId);
   if (walletOf(await mcp("get_agent_wallet", { token_id })) === agent.address) {
-    save("agent", { ...s, agentWallet: agent.address });
+    save(r, { ...s, agentWallet: agent.address });
     return console.log(`agentWallet is already ${agent.address}`);
   }
   const contract = cfg.registryContract;
@@ -208,7 +232,7 @@ async function setWallet() {
   const built = await mcp("build_set_agent_wallet", { token_id, new_wallet: agent.address, deadline_unix_ms: Number(deadlineMs), signature_hex, sender: owner.address });
   const tx = await sendUpdate(owner, built);
   const now = walletOf(await mcp("get_agent_wallet", { token_id }));
-  save("agent", { ...s, agentWallet: agent.address, walletTx: tx });
+  save(r, { ...s, agentWallet: agent.address, walletTx: tx });
   if (now !== agent.address) throw new Error(`setAgentWallet sent (tx ${tx}) but the registry reads back ${now ?? "nothing"}`);
   console.log(`agentWallet = ${agent.address} on ${s.badge}, read back OK.`);
 }
@@ -306,15 +330,36 @@ async function check() {
   console.log(`${process.env.SIGNET_ALLOW_LOOPBACK_ENDPOINTS === "1" ? "ok  " : "--  "} local mode (SIGNET_ALLOW_LOOPBACK_ENDPOINTS=1), asset ${cfg.asset}`);
 }
 
+/**
+ * The permanent Stop: CIS-8004 `revoke` on the agent's badge (owner only). The registry has no un-revoke,
+ * so this needs `--permanently`; the reversible Stop is `npm run credential -- revoke`.
+ */
+async function retire(r: Role, flag?: string) {
+  if (flag !== "--permanently") throw new Error(`revoking a badge cannot be undone; run: npm run testnet -- retire ${r} --permanently`);
+  const s = state(r);
+  if (s.tokenId === undefined) throw new Error(`no ${r} badge registered`);
+  const acc = controller(r);
+  const info = await grpc.getInstanceInfo(ContractAddress.create(cfg.registryContract.index, cfg.registryContract.subindex));
+  const schema = await grpc.getEmbeddedSchema(info.sourceModule);
+  if (!schema) throw new Error("registry module has no embedded schema");
+  const name = InitName.toString(info.name).replace(/^init_/, "");
+  const tokenHex = agentTokenIdParam(BigInt(s.tokenId)).subarray(1).toString("hex");
+  const param = serializeUpdateContractParameters(ContractName.fromString(name), EntrypointName.fromString("revoke"), { token_id: tokenHex, reason: { Some: ["owner retired the agent"] } }, schema.buffer);
+  const tx = await sendUpdate(acc, { contract_address: cfg.registryContract, receive_name: `${name}.revoke`, parameter_hex: Parameter.toHexString(param), suggested_energy: 10000 });
+  save(r, { ...s, revoked: true, revokeTx: tx });
+  console.log(`${r} badge ${s.badge} revoked: every merchant now refuses it (status_Revoked).`);
+}
+
 const [cmd, a, b] = process.argv.slice(2);
 try {
   if (cmd === "check") await check();
   else if (cmd === "card") await card(role(a), b);
   else if (cmd === "register") await register(role(a));
   else if (cmd === "pin") await pin(role(a));
-  else if (cmd === "wallet") await (role(a) === "agent" ? setWallet() : Promise.reject(new Error("only the agent's badge needs an agentWallet")));
+  else if (cmd === "wallet") await setWallet(role(a));
   else if (cmd === "publish-mandate") await publishMandate();
-  else console.log("usage: npm run testnet -- check | card <agent|merchant> [url] | register <agent|merchant> | wallet agent | pin <agent|merchant> | publish-mandate");
+  else if (cmd === "retire") await retire(role(a), b);
+  else console.log("usage: npm run testnet -- check | card <agent|merchant> [url] | register <agent|merchant> | wallet agent | pin <agent|merchant> | publish-mandate | retire <agent|merchant> --permanently");
 } catch (e) {
   console.error(`error: ${(e as Error).message}`);
   process.exit(1);

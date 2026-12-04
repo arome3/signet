@@ -1,13 +1,14 @@
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
-import { hashOf, type MerkleStep, merkleProof, merkleRoot, sha256Hex } from "./canonical.js";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { canonicalJson, hashOf, randomHex, type MerkleStep, merkleProof, merkleRoot, sha256Hex } from "./canonical.js";
 
 /**
  * Hash-chained, append-only accountability log.
  *
  * Each entry stores only public, non-personal facts (badges, amounts, decisions, hashes).
- * Anything sensitive (full order, presentation, consent text) is kept by the operator and
- * referenced here only by its SHA-256 `dataHash`, mirroring Concordium's Verify & Access
- * audit-record pattern (private record + public hash anchor).
+ * Anything sensitive (full order, presentation, consent text) is kept by the operator in a separate
+ * private file and referenced here only by a salted commitment `dataHash` = H(nonce, record), mirroring
+ * Concordium's Verify & Access audit-record pattern (private record + public hash anchor). Erasing the
+ * record and its nonce (`forget`) satisfies the right to erasure without breaking the chain or anchors.
  *
  * Batches of entries are committed on-chain via a Merkle root (see anchor.ts), which gives
  * the EU AI Act Art. 12 properties: automatic, tamper-evident, time-stamped event records
@@ -25,7 +26,17 @@ export type EntryType =
   | "payment_settled"
   | "payment_rejected"
   | "delivery"
-  | "anchor";
+  | "anchor"
+  /** A tool call by the agent's model (shopping assistant), including requests Signet refused outright. */
+  | "agent_action"
+  /** Clearing after payment: delivery, complaint, refund, ruling. */
+  | "clearing"
+  /** A delegation to a sub-agent, anchored on chain by this agent's own account (its slice is reserved). */
+  | "delegation"
+  /** A negotiation round: the counter offered and the answer (core/negotiation.ts). */
+  | "negotiation"
+  /** A payment submitted whose outcome the chain had not decided yet (core/settlement.ts): its hash, so it is counted. */
+  | "payment_unknown";
 
 export interface LedgerEntry {
   seq: number;
@@ -37,13 +48,29 @@ export interface LedgerEntry {
   orderId?: string;
   /** Public summary (no PII). */
   data: Record<string, unknown>;
-  /** SHA-256 of the private record held off-chain, if any. */
+  /**
+   * Commitment to the private record held off-chain, if any: hash of (random nonce, record). The nonce makes
+   * the public hash unguessable from the record, and erasing nonce + record (`forget`) leaves a hash that
+   * can no longer be linked to anyone, while the chain and its anchors stay valid.
+   */
   dataHash?: string;
   prevHash: string;
   hash: string;
 }
 
 const GENESIS = sha256Hex("signet:genesis:v1");
+
+/** The public commitment to a private record: hash of the canonical form of { nonce, record }. */
+export function privateCommitment(nonce: string, record: unknown): string {
+  return hashOf({ nonce, record });
+}
+
+/** A private record and its nonce, kept off-chain by the operator next to (not inside) the log. */
+export interface PrivateRecord {
+  seq: number;
+  nonce: string;
+  record: unknown;
+}
 
 /** Recomputes one entry's hash from its own fields (the chain link is checked by AuditLedger.verify). */
 export function entryHashValid(e: LedgerEntry): boolean {
@@ -64,11 +91,40 @@ export interface InclusionProof {
 export class AuditLedger {
   private entries: LedgerEntry[] = [];
 
-  constructor(private readonly file?: string) {
+  private privates = new Map<number, PrivateRecord>();
+  /** Private records live in their own file (default: `<log>.private.jsonl`), never in the public log. */
+  private readonly privateFile?: string;
+
+  constructor(private readonly file?: string, privateFile?: string) {
+    this.privateFile = privateFile ?? (file ? file.replace(/(\.jsonl)?$/, ".private.jsonl") : undefined);
     if (file && existsSync(file)) {
       const lines = readFileSync(file, "utf8").split("\n").filter(Boolean);
       this.entries = lines.map((l) => JSON.parse(l) as LedgerEntry);
     }
+    if (this.privateFile && existsSync(this.privateFile)) {
+      for (const l of readFileSync(this.privateFile, "utf8").split("\n").filter(Boolean)) {
+        const p = JSON.parse(l) as PrivateRecord;
+        this.privates.set(p.seq, p);
+      }
+    }
+  }
+
+  /** The private record behind entry `seq` and its nonce, unless it was never kept or has been erased. */
+  privateRecord(seq: number): PrivateRecord | undefined {
+    return this.privates.get(seq);
+  }
+
+  /** True when (nonce, record) is what entry `seq` committed to: how the operator discloses a record lawfully. */
+  provePrivate(seq: number, nonce: string, record: unknown): boolean {
+    const e = this.entries[seq];
+    return !!e?.dataHash && privateCommitment(nonce, record) === e.dataHash;
+  }
+
+  /** Right to erasure: delete the record and its nonce. The public log and its anchors are not touched. */
+  forget(seq: number): boolean {
+    if (!this.privates.delete(seq)) return false;
+    if (this.privateFile) writeFileSync(this.privateFile, [...this.privates.values()].map((p) => JSON.stringify(p) + "\n").join(""));
+    return true;
   }
 
   get all(): readonly LedgerEntry[] {
@@ -80,19 +136,29 @@ export class AuditLedger {
   }
 
   append(e: { type: EntryType; actor: string; orderId?: string; data?: Record<string, unknown>; privateRecord?: unknown }): LedgerEntry {
+    const nonce = e.privateRecord === undefined ? undefined : randomHex(32);
+    // Canonical form, like `data`, so the record that is proven later is exactly the one committed to.
+    const record = e.privateRecord === undefined ? undefined : (JSON.parse(canonicalJson(e.privateRecord)) as unknown);
     const base = {
       seq: this.entries.length,
       ts: new Date().toISOString(),
       type: e.type,
       actor: e.actor,
       orderId: e.orderId,
-      data: e.data ?? {},
-      dataHash: e.privateRecord === undefined ? undefined : hashOf(e.privateRecord),
+      // Kept in the canonical form it is hashed in (bigints as decimal strings), so the entry in memory, on
+      // disk and after a reload is the same value; plain JSON.stringify would throw on a bigint.
+      data: JSON.parse(canonicalJson(e.data ?? {})) as Record<string, unknown>,
+      dataHash: nonce === undefined ? undefined : privateCommitment(nonce, record),
       prevHash: this.head,
     };
     const entry: LedgerEntry = { ...base, hash: hashOf(base) };
     this.entries.push(entry);
     if (this.file) appendFileSync(this.file, JSON.stringify(entry) + "\n");
+    if (nonce !== undefined) {
+      const p: PrivateRecord = { seq: entry.seq, nonce, record };
+      this.privates.set(entry.seq, p);
+      if (this.privateFile) appendFileSync(this.privateFile, JSON.stringify(p) + "\n");
+    }
     return entry;
   }
 

@@ -14,7 +14,10 @@ const isoDate = z.string().refine((s) => !Number.isNaN(Date.parse(s)), "not an I
  */
 export const MandateSchema = z.object({
   version: z.literal(1),
-  /** Badge (CIS-2 token address, Base58Check) of the agent this mandate governs. */
+  /**
+   * Badge (CIS-2 token address, Base58Check) of the agent this mandate governs, or for an external agent
+   * without a badge its CAIP-10 account id ("eip155:84532:0x...", see core/external-agent.ts).
+   */
   agent: z.string().min(5),
   /** Concordium account of the accountable owner (human or business). */
   owner: z.string().min(5),
@@ -26,6 +29,34 @@ export const MandateSchema = z.object({
   dailyLimit: z.string().regex(/^\d+$/),
   /** Never pay more than this in one payment, even with consent. */
   hardLimit: z.string().regex(/^\d+$/),
+  /**
+   * Velocity limit: more payments than this within any hour need the owner's approval (a runaway loop
+   * meets the owner after N payments, whatever their size). Merchants count from chain (spend proof).
+   */
+  maxPaymentsPerHour: z.number().int().positive().optional(),
+  /**
+   * Delegation to sub-agents (core/delegation.ts): how many links of sub-agents may hang below this
+   * agent. Absent or 0: the agent may not delegate (the owner must opt in).
+   */
+  maxDelegationDepth: z.number().int().min(0).max(4).optional(),
+  /**
+   * Company mode: an approval matrix. When a payment needs approval, it needs `required` approvals from
+   * distinct `approvers` (directors' accounts), by the highest tier whose `above` the amount exceeds
+   * (one approval when no tier applies). Each approver signs or proves from their own account.
+   */
+  approvals: z
+    .object({
+      approvers: z.array(z.string().min(5)).min(1).max(10),
+      tiers: z.array(z.object({ above: z.string().regex(/^\d+$/), required: z.number().int().min(1) })).min(1),
+    })
+    .refine((a) => a.tiers.every((t) => t.required <= new Set(a.approvers).size), { message: "a tier needs more approvers than listed" })
+    .optional(),
+  /**
+   * Split-purchase detection: payments within this many minutes are added up. If they cross the
+   * per-payment limit although each is under it, the owner is asked (a purchase split to dodge approval,
+   * even across different suppliers: merchants count from chain).
+   */
+  splitWindowMinutes: z.number().int().min(1).max(1440).optional(),
   /** If non-empty, only these categories may be bought without consent. */
   allowedCategories: z.array(z.string()).default([]),
   /** Never buy these categories. */
@@ -41,7 +72,42 @@ export const MandateSchema = z.object({
       /** If non-empty, only these merchant badges may be paid. */
       allowlist: z.array(z.string()).default([]),
     })
-    .default({}),
+    .prefault({}),
+  /**
+   * The mandate's CIS-4 credential (see core/credential.ts): the owner's registry ("index,subindex") and
+   * the agent's holder key. When present, merchants refuse to settle unless it is Active on chain and the
+   * agent signs each order with the holder key, so revoking it stops the agent everywhere at once.
+   */
+  credential: z
+    .object({
+      registry: z.string().regex(/^\d+,\d+$/),
+      holderKey: z.string().regex(/^[0-9a-f]{64}$/),
+    })
+    .optional(),
+  /**
+   * External agent (core/external-agent.ts): the agent's EVM key, which the owner bound to their account in
+   * the CIS-8 External Key Registry `registry` ("index,subindex"). Merchants refuse to settle unless that
+   * binding is Active and owned by `owner` on chain, and the agent signed this order with the key.
+   */
+  external: z
+    .object({
+      registry: z.string().regex(/^\d+,\d+$/),
+      namespace: z.string().regex(/^eip155:\d{1,20}$/),
+      keyType: z.enum(["secp256k1-compressed", "secp256k1-uncompressed"]),
+      publicKey: z.string().regex(/^([0-9a-f]{66}|[0-9a-f]{130})$/),
+      /**
+       * EVM payments from a smart wallet (a Safe, as XDC AI uses) instead of the key's own address: merchants
+       * read the wallet's owners from chain and require the bound key among them, and count the wallet's spending.
+       */
+      wallet: z.string().regex(/^0x[0-9a-fA-F]{40}$/).optional(),
+    })
+    .optional(),
+  /**
+   * Shared budget counter (core/spendproof.ts): the agent account's next nonce and the last finalized
+   * block height when the mandate was signed. With it, merchants compute the agent's spending from chain
+   * (a nonce-complete list of its transactions) instead of trusting a statement.
+   */
+  spendFrom: z.object({ nonce: z.string().regex(/^\d+$/), height: z.string().regex(/^\d+$/) }).optional(),
   /** ISO timestamp before which the mandate is not yet in force (optional). */
   validFrom: isoDate.optional(),
   /** ISO timestamp after which the mandate is void. */
@@ -91,6 +157,11 @@ export function evaluateMandate(
   intent: PaymentIntent,
   spentToday: bigint,
   now: Date = new Date(),
+  /**
+   * The agent's recent payments, when the caller can count them: needed for maxPaymentsPerHour and
+   * splitWindowMinutes (`recent`: outgoing payments of the last 24 hours, amount and time).
+   */
+  history: { paymentsLastHour?: number; recent?: { amount: bigint; time: number }[] } = {},
 ): MandateEvaluation {
   const deny: string[] = [];
   const consent: string[] = [];
@@ -115,10 +186,32 @@ export function evaluateMandate(
 
   if (intent.amount > BigInt(m.perPaymentLimit)) consent.push("per_payment_limit_exceeded");
   if (projected > BigInt(m.dailyLimit)) consent.push("daily_limit_exceeded");
+  if (m.maxPaymentsPerHour !== undefined) {
+    // Fail closed: a limit that cannot be counted is not a pass; the owner is asked.
+    if (history.paymentsLastHour === undefined) consent.push("velocity_unverifiable");
+    else if (history.paymentsLastHour + 1 > m.maxPaymentsPerHour) consent.push("velocity_limit_exceeded");
+  }
+  if (m.splitWindowMinutes !== undefined && intent.amount <= BigInt(m.perPaymentLimit)) {
+    if (history.recent === undefined) consent.push("split_unverifiable");
+    else {
+      const since = now.getTime() - m.splitWindowMinutes * 60_000;
+      const inWindow = history.recent.filter((p) => p.time > since);
+      const sum = inWindow.reduce((s, p) => s + p.amount, 0n) + intent.amount;
+      if (inWindow.length > 0 && sum > BigInt(m.perPaymentLimit)) consent.push("split_purchase_suspected");
+    }
+  }
 
   if (deny.length) return { decision: "deny", reasons: deny, spentToday, projectedToday: projected };
   if (consent.length) return { decision: "consent", reasons: consent, spentToday, projectedToday: projected };
   return { decision: "allow", reasons: ["within_mandate"], spentToday, projectedToday: projected };
+}
+
+/** How many distinct approvals a payment of `amount` needs when it needs approval (company mode). */
+export function requiredApprovals(m: Mandate, amount: bigint): number {
+  if (!m.approvals) return 1;
+  let req = 1;
+  for (const t of m.approvals.tiers) if (amount > BigInt(t.above) && t.required > req) req = t.required;
+  return req;
 }
 
 export function formatAmount(atomic: bigint | string, decimals = 6, symbol = ""): string {

@@ -1,0 +1,7 @@
+# Security headers for the static verifier (Cloudflare static assets). The page reads Concordium over
+# gRPC-web and fetches trust bundles from https merchant origins, so connect-src allows https only.
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' https:; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Permissions-Policy: camera=(), microphone=(), geolocation=()

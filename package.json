@@ -4,7 +4,9 @@
   "description": "Signet: the accountability layer for AI agents that pay. Owner-signed spending mandates, human consent, verified counterparties and an anchored audit trail on Concordium.",
   "type": "module",
   "license": "MIT",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "demo": "tsx demo/run.ts",
     "demo:live": "tsx demo/live.ts",
@@ -13,21 +15,53 @@
     "directory:build": "tsx scripts/build-directory.ts",
     "testnet": "tsx scripts/testnet.ts",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p web",
+    "company:prove": "tsx scripts/company-proof.ts",
+    "allowance": "tsx scripts/allowance.ts",
+    "demo:attacks": "tsx demo/attacks-run.ts",
+    "agent": "tsx scripts/agent.ts",
+    "credential": "tsx scripts/credential.ts",
+    "ap2": "tsx scripts/ap2.ts",
+    "vi": "tsx scripts/vi.ts",
+    "witness": "tsx src/witness/server.ts",
+    "evidence": "tsx scripts/evidence.ts",
+    "web:dev": "vite --config web/vite.config.ts",
+    "web:build": "vite build --config web/vite.config.ts",
+    "owner": "tsx scripts/owner.ts",
+    "app": "tsx scripts/app.ts",
+    "web:owner": "vite build --config web/vite.owner.config.ts",
+    "e2e:testnet": "tsx scripts/e2e-testnet.ts",
+    "devnet:mandate": "tsx scripts/devnet-mandate.ts",
+    "external-agent": "tsx scripts/external-agent.ts",
+    "formal": "sh formal/check.sh",
+    "formal:protocol": "sh formal/tamarin.sh",
+    "agent:live": "tsx scripts/agent-live.ts",
+    "reconcile": "tsx scripts/reconcile.ts",
+    "ccd-signer:check": "tsx scripts/ccd-signer-check.ts",
+    "signer:setup": "tsx scripts/signer-setup.ts",
+    "web:deploy": "npm run web:build && npx --yes wrangler@4 deploy --config web/wrangler.jsonc"
   },
   "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.325",
     "@concordium/web-sdk": "12.0.2",
     "@modelcontextprotocol/sdk": "^1.20.0",
     "@x402/concordium": "2.30.0",
     "@x402/core": "2.30.0",
     "express": "^4.21.2",
-    "zod": "^3.24.1"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/express": "^4.17.21",
     "@types/node": "^22.10.0",
+    "@types/react": "^18.3.31",
+    "@types/react-dom": "^18.3.7",
+    "@vitejs/plugin-react": "^4.7.0",
+    "fast-check": "^4.10.2",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
+    "vite": "^5.4.21",
     "vitest": "^2.1.8"
   }
 }

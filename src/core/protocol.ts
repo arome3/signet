@@ -1,5 +1,10 @@
 import type { BadgeProof, Challenge } from "./challenge.js";
 import type { InclusionProof, LedgerEntry } from "./ledger.js";
+import type { HolderProof } from "./credential.js";
+import type { SpendProof } from "./spendproof.js";
+import type { DelegationProof } from "./delegation.js";
+import type { ExternalProof } from "./external-agent.js";
+import type { OrderPromise } from "./clearing.js";
 import type { SignedMandate, SignedSpend } from "./mandate.js";
 import type { AccountSignature } from "./signing.js";
 import type { AttributeProof, ConsentResult } from "./types.js";
@@ -14,6 +19,7 @@ import type { AttributeProof, ConsentResult } from "./types.js";
  *                `extensions.signet` carries a SignetOffer: the order, the merchant's badge,
  *                the merchant's proof of controlling that badge (signed over the buyer nonce),
  *                a challenge for the buyer, and any attribute requirements (e.g. age_over 18).
+ *                `accepts[0].extra.memo` is "signet:<orderHash>": the transfer must carry it on chain.
  *   3. Buyer verifies the merchant, checks its mandate, asks the owner if needed, then
  *      -> POST /orders/:id/pay with
  *         PAYMENT-SIGNATURE (x402 payload, sponsored Concordium transfer, sender-signed)
@@ -35,11 +41,41 @@ export const H = {
   attest: "X-SIGNET-ATTEST",
   consent: "X-SIGNET-CONSENT",
   mandate: "X-SIGNET-MANDATE",
+  /** Digital goods (data, API results) delivered with the payment, signed by the merchant: DigitalDelivery. */
+  content: "X-SIGNET-CONTENT",
+  /** AP2 v0.2 closed payment mandate (SD-JWT + KB-SD-JWT) for payments within the owner's limits. */
+  ap2: "X-AP2-MANDATE",
+  /** External agents without a badge: their CIS-8 key (ExternalKey JSON), sent with POST /orders. */
+  externalKey: "X-SIGNET-EXTERNAL-KEY",
+  /** Metered session (x402 upto on a lock): the secret for /use and /close, given only in the /pay response. */
+  session: "X-SIGNET-SESSION",
+  /** Paid access (seller paywall): the order whose session secret unlocks a protected route. */
+  order: "X-SIGNET-ORDER",
 } as const;
+
+/** What a data or API agent hands over once paid, signed so the buyer can prove what it received. */
+export interface DigitalDelivery {
+  v: 1;
+  orderId: string;
+  orderHash: string;
+  content: unknown;
+  /** Merchant's signature over { orderId, orderHash, contentHash } (and `n` for a metered call). */
+  signature: import("./signing.js").AccountSignature;
+  /** Metered session: which call this is (1-based). */
+  n?: number;
+}
 
 export interface MandateHeader {
   mandate: SignedMandate;
   spend: SignedSpend;
+  /** Signature by the mandate credential's holder key over this order (when the mandate has a credential). */
+  holder?: HolderProof;
+  /** Every transaction the agent account sent since the mandate's `spendFrom` (when the mandate has one). */
+  spendProof?: SpendProof;
+  /** A sub-agent paying under the owner's mandate: the signed delegation chain and its ancestors' spend proofs. */
+  delegation?: DelegationProof;
+  /** personal_sign of this order by the EVM key the mandate names (when the mandate has `external`). */
+  external?: ExternalProof;
 }
 
 export interface OrderLine {
@@ -54,10 +90,18 @@ export interface Order {
   id: string;
   merchant: string;
   lines: OrderLine[];
+  /** Σ lines − discount. */
   total: string;
+  /**
+   * Agreed in negotiation (core/negotiation.ts): taken off the listed prices, which stay unchanged in the
+   * lines (so they still match the signed directory). In the order hash, so the merchant signed it.
+   */
+  discount?: string;
   asset: string;
   categories: string[];
   createdAt: string;
+  /** Clearing promise (delivery deadline, refund and appeal windows); part of the order hash. */
+  promise?: OrderPromise;
 }
 
 export interface SignetOffer {
@@ -77,6 +121,8 @@ export interface SignetOffer {
     /** Payer badge must belong to an account issued by an agent identity provider. */
     agentAccount?: boolean;
   };
+  /** The merchant takes signed counter-offers on this quote (core/negotiation.ts), for up to this many rounds. */
+  negotiable?: { maxRounds: number };
 }
 
 export interface PayRequestHeaders {
@@ -104,6 +150,8 @@ export interface ReceiptBody {
   /** Hash of the owner-signed mandate the merchant checked. */
   mandateHash?: string;
   settledAt: string;
+  /** Pay on delivery (core/hold.ts): `txHash` funded this lock; `paid` is held until the agent captures. */
+  hold?: { lockId: string; until: string };
 }
 
 export interface Receipt extends ReceiptBody {

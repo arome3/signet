@@ -1,6 +1,7 @@
 import { AccountAddress, signMessage, verifyMessageSignature, type AccountTransactionSignature } from "@concordium/web-sdk";
 import type { ConcordiumGRPCClient } from "@concordium/web-sdk";
 import type { AccountProver, AccountVerifier } from "../core/types.js";
+import { reviewed } from "./reviewed-signer.js";
 import type { LoadedAccount } from "./config.js";
 
 /** Signs Signet challenges with a Concordium account's keys (Concordium message-signing scheme). */
@@ -10,6 +11,8 @@ export class ConcordiumAccountProver implements AccountProver {
     return this.acc.address;
   }
   async sign(message: string): Promise<AccountTransactionSignature> {
+    // A key held by ccd-signer is shown the message itself, not just its digest.
+    reviewed(this.acc.signer)?.reviewMessage(message);
     return signMessage(this.acc.accountAddress, message, this.acc.signer);
   }
 }

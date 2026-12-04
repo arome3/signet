@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { AutoConsent } from "../src/core/consent.js";
-import { checkSignedMandate, evaluateMandate, mandateHash, signMandate, signSpend, utcDay } from "../src/core/mandate.js";
+import { checkSignedMandate, evaluateMandate, mandateHash, parseMandate, signMandate, signSpend, utcDay } from "../src/core/mandate.js";
 import { signAs } from "../src/core/signing.js";
 import { adaMandate, buildMockScenario, USDR, type Scenario } from "../demo/scenario.js";
 import { craftPay, post, quote } from "./helpers.js";
@@ -9,6 +9,13 @@ import { craftPay, post, quote } from "./helpers.js";
 const OVER_LIMIT = [{ sku: "eggs", qty: 7 }];
 
 describe("owner-signed mandate (unit)", () => {
+  it("a mandate without merchantPolicy still requires verified badges (defaults applied inside the default)", () => {
+    const m = parseMandate({ version: 1, agent: "AgentBadge1", owner: "OwnerAcct1", asset: "USDR", perPaymentLimit: "1", dailyLimit: "2", hardLimit: "3", validUntil: "2099-01-01T00:00:00Z" });
+    expect(m.merchantPolicy).toEqual({ requireVerifiedBadge: true, requireBusinessOwner: false, allowlist: [] });
+    // The hash of a parsed mandate must not depend on whether defaults were written out.
+    expect(mandateHash(m)).toBe(mandateHash(parseMandate({ ...m, merchantPolicy: { requireVerifiedBadge: true } })));
+  });
+
   it("only the named owner can sign", async () => {
     const s = await buildMockScenario();
     try {

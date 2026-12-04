@@ -7,9 +7,10 @@
  *   | wallet_set_nonce u64 LE (8) | deadline ms u64 LE (8) | contract index, subindex u64 LE (16) | genesis hash (32)
  *
  * The signature goes in the parameter as serialized AccountSignatures inside a u32-length byte string
- * (the registry MCP's `build_set_agent_wallet` adds the length). The MCP's own
- * `set_agent_wallet_canonical_bytes` returns an older 122-byte layout without owner and nonce, which the
- * deployed contract rejects (InvalidAgentWalletProof, -7212).
+ * (the registry MCP's `build_set_agent_wallet` adds the length). Until 11 Nov 2026 the MCP's
+ * `set_agent_wallet_canonical_bytes` returned an older 122-byte layout the contract rejects (-7212); after
+ * Signet's report it returns this 162-byte message (checked byte-identical for token 1060). Signet still
+ * builds the message itself, so what the wallet signs never depends on a third-party server.
  */
 export const SET_AGENT_WALLET_TAG = "CIS-8004/v1/setAgentWallet";
 

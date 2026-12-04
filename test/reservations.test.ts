@@ -47,7 +47,7 @@ describe("spend reservations", () => {
     expect(eggs.status === "denied" && eggs.stage).toBe("consent");
     expect(eggs.status === "denied" && eggs.reasons).toContain("daily_limit_exceeded");
     const eggsCheck = s.kitLedger.all.filter((e) => e.type === "mandate_check").at(-1)!;
-    expect(eggsCheck.data).toMatchObject({ decision: "consent", spentToday: USDR(45) + USDR(4.3) }); // held at reservation time
+    expect(eggsCheck.data).toMatchObject({ decision: "consent", spentToday: String(USDR(45) + USDR(4.3)) }); // held at reservation time (ledger data is canonical: bigints as strings)
 
     owner.release(true);
     expect((await champagne).status).toBe("paid");
@@ -119,7 +119,8 @@ describe("spend reservations", () => {
     } satisfies AttributeProver;
 
     const wine = s.kit.purchase(s.shopUrl, [{ sku: "wine", qty: 1 }]); // 12: inside the mandate when it starts
-    await new Promise((r) => setTimeout(r, 30));
+    // Wait for the wine to reserve (not a fixed sleep: under load it can take longer than any guess).
+    for (let i = 0; i < 200 && s.kit.reservedToday() !== USDR(12); i++) await new Promise((r) => setTimeout(r, 10));
     expect(s.kit.reservedToday()).toBe(USDR(12));
     const champagne = await s.kit.purchase(s.shopUrl, CHAMPAGNE); // 45 + 12 held: owner approves
     expect(champagne.status).toBe("paid");
