@@ -75,7 +75,7 @@ describe("Verifiable Intent export of a Signet mandate", () => {
     expect(verify(pay(), { now: new Date(now.getTime() + 3600_000) }).errors).toEqual(expect.arrayContaining(["l3a_expired", "l3b_expired"]));
     expect(verify(pay(), { merchantAud: "https://elsewhere.example" }).errors).toContain("l3b_aud");
     const p = pay();
-    expect(verify({ l3a: p.l3a, l3b: pay({ checkoutJwt: offer().replace(/.$/, "A") }).l3b }).errors).toContain("transaction_id_not_checkout");
+    expect(verify({ l3a: p.l3a, l3b: pay({ checkoutJwt: offer().replace(/.$/, (c) => (c === "A" ? "B" : "A")) }).l3b }).errors).toContain("transaction_id_not_checkout");
   });
 
   it("a constraint type VI does not register is a violation in an open mandate (so Signet exports none)", () => {

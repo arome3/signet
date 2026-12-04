@@ -157,7 +157,7 @@ describe("pay on delivery on Base through the escrow, Signet's operator run by t
     expect(check(p, withExtra({ hold: { ...(req.extra as { hold: object }).hold, orderHash: hashOf({ other: 1 }) } }))).toMatchObject({ ok: false, reason: "escrow_salt_not_order" });
     // The merchant edits the deadline after the payer signed: the nonce no longer matches.
     expect(check(p, withExtra({ refundDeadline: Number((req.extra as { refundDeadline: number }).refundDeadline) + 1 }))).toMatchObject({ ok: false, reason: "invalid_auth_capture_evm_nonce_mismatch" });
-    expect(check(p, { ...req, payTo: t.merchant.address.replace(/.$/, "0") })).toMatchObject({ ok: false, reason: "invalid_auth_capture_evm_nonce_mismatch" });
+    expect(check(p, { ...req, payTo: t.merchant.address.replace(/.$/, (c) => (c === "0" ? "1" : "0")) })).toMatchObject({ ok: false, reason: "invalid_auth_capture_evm_nonce_mismatch" });
     // A signature by someone else for the payer's address.
     const forged = { ...p, payload: { ...p.payload, authorization: { ...(p.payload.authorization as object), from: t.merchant.address } } } as PaymentPayload;
     expect(check(forged)).toMatchObject({ ok: false, reason: "bad_authorization_signature" });
