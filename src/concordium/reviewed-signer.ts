@@ -35,7 +35,7 @@ export interface ReviewingSigner {
    * there (the password goes to the signer, never to Signet); otherwise the unlock command is reported and the
    * run waits up to `waitMs`. Returns the state at the end; callers refuse to run while it is still locked.
    */
-  prepare?(o: { interactive: boolean; waitMs: number; onWaiting?: (unlockCommand: string) => void }): Promise<SignerState>;
+  prepare?(o: { interactive: boolean; waitMs: number; onWaiting?: (unlockCommand: string) => void; onStillLocked?: () => void }): Promise<SignerState>;
 }
 
 /** Where the agent's key is and whether it can sign now. */

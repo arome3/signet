@@ -28,6 +28,8 @@ export interface OwnerOrder {
   metered?: boolean;
   /** Bought by a sub-agent this many delegation links below the owner's agent. */
   delegated?: number;
+  /** Bought by another of the owner's agents (e.g. "your external agent"), from its own log and mandate. */
+  by?: string;
   /** The merchant promised a refund bond; `ok` is set once the agent has checked the lock on chain. */
   bond?: { ok?: boolean; issues: string[]; lockId?: string };
   /** Pay on delivery: held in a lock, then captured for what arrived; the rest came back. */

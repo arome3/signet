@@ -167,5 +167,12 @@ describe("the app shows every feature (offline)", () => {
     app = await mockApp(0);
     const s = await run("external");
     expect(s.activity[0].text).toMatch(/^Ada's external agent \(an Ethereum key bound to her account in CIS-8\) paid 2.50 USDR for bread/);
+    // Its order is on the owner's page, labelled, from the external agent's own log; its evidence opens there too.
+    const orders = (s as unknown as { orders: { orderId: string; status: string; by?: string }[] }).orders;
+    const ext = orders.find((o) => o.by === "your external agent");
+    expect(ext).toMatchObject({ status: "paid" });
+    expect((await fetch(`${app.url}/evidence/${ext!.orderId}`)).status).toBe(200);
+    const page = await (await fetch(app.url)).text();
+    expect(page).toContain("'<span class=\"pill jas\">Bought by ' + esc(o.by)");
   });
 });

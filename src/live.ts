@@ -98,6 +98,8 @@ export async function unlockAgentKey(agentKey: ReviewingSigner | undefined, o: {
     interactive,
     waitMs: Number(process.env.CCD_SIGNER_UNLOCK_WAIT_SECONDS ?? 300) * 1000,
     onWaiting: (cmd) => log(`Agent key: in ccd-signer, locked. Unlock it from another terminal (waiting):\n  ${cmd}`),
+    // CCD Agent Kit 0.0.1 reports a wrong storage password as "unlock failed: invalid-json".
+    onStillLocked: () => log("Agent key: still locked. If the signer said \"invalid-json\", the password was wrong (the kit words it that way)."),
   });
   if (s.state === "locked") throw new Error("the agent's key in ccd-signer is still locked; nothing was signed");
   log(`Agent key: in ccd-signer, ${s.state === "unlocked" ? "unlocked" : "state unknown (signing will tell)"}.`);
