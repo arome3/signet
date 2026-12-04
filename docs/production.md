@@ -72,7 +72,8 @@ Nothing in the protocol depends on testnet.
    - *Until then:* the cap is the agent's balance, so all three checks (agent, merchant, chain) stay in place.
 
 4. **Hosting.**
-   - *Merchant:* runs its own x402 facilitator and sponsor; nobody hosts one for Concordium. The plan is a
+   - *Merchant:* runs its own x402 facilitator and sponsor (Concordium also offers a hosted facilitator, by
+     API key; Signet keeps its own so the merchant's checks run before settlement). The plan is a
      Cloudflare Worker with a Durable Object for the ledger and order state.
    - *Public verifier:* a static site.
    - *Agent:* runs where the owner runs it, through the MCP server (`npm run mcp`) or the Claude Agent SDK.
@@ -154,6 +155,14 @@ Nothing in the protocol depends on testnet.
 | An LLM agent is manipulated | No defence depends on the model: the agent's tools cannot name a payee or an amount, and the merchant and the chain re-check everything (`npm run demo:attacks`) |
 
 ## 7. Explorer links (testnet)
+
+- Accounts: [agent](https://ccdexplorer.io/testnet/account/4UYEuowPxPRBVzuHsECy4UwMxprgyTQd74B7HRuFsCYPohJEM3),
+  [owner](https://ccdexplorer.io/testnet/account/4GUEJchoC3Qs8s9NC9QEkHXTq9Kjgoc4YAcWDajCtdmHuZqUUa),
+  [merchant, Arnen Technologies (Global FinReg)](https://ccdexplorer.io/testnet/account/41pmE4y6CvmYcAVXDX9V46SCPGv7Qam3UEFSqwBBsjBqZD8dPg),
+  [merchant pay wallet](https://ccdexplorer.io/testnet/account/48anhLDhNqJqeQS9gnf88bktx8q97sWa58Ez8TgHuMcweMrsNw).
+- **Claude, agent key in ccd-signer (23 Nov 2026)**: 4.30 EUDemo for sourdough and milk, within the limits, signed in
+  Concordium's signer after a person unlocked it:
+  https://ccdexplorer.io/testnet/transaction/1d29353d61095dea1595ae177a90ca9a2e66fa32a7269d70a03502fda8707354
 
 - Live payments, each with a `signet:<orderHash>` memo:
   - https://ccdexplorer.io/testnet/transaction/55f657bf8be9993a713480532fd914340e849c4474d7334edc453d135735e539
