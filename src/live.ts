@@ -17,7 +17,7 @@ import { ConcordiumChainReader, ConcordiumSpendReader } from "./concordium/chain
 import { DnsDomainVerifier } from "./concordium/domain.js";
 import type { SignedDirectory } from "./core/directory.js";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { grpcClient, loadConfig, loadWalletExport } from "./concordium/config.js";
+import { grpcClient, loadConfig, loadWalletExport, type LoadedAccount } from "./concordium/config.js";
 import { ConcordiumPresentationChecker, ConcordiumProofRequester } from "./concordium/proofs.js";
 import { ConcordiumRail, ccdTransferWithMemo, pltTransferWithMemo } from "./concordium/rail.js";
 import { loadAsset } from "./concordium/asset.js";
@@ -70,8 +70,8 @@ export const businessIssuers = (network: keyof typeof GLOBAL_FINREG_IDP, env: Re
  * it signs every order with the key; merchants check the key's CIS-8 binding to the owner on chain.
  * The key file is checked (private matches public) and never printed.
  */
-function externalAgent(): { id: string; key: ExternalKey; privateKey: string } | undefined {
-  if (process.env.SIGNET_EXTERNAL_AGENT !== "1") return undefined;
+function externalAgent(force?: boolean): { id: string; key: ExternalKey; privateKey: string } | undefined {
+  if (!(force ?? process.env.SIGNET_EXTERNAL_AGENT === "1")) return undefined;
   const path = process.env.EXTERNAL_AGENT_KEY_FILE ?? "keys/external-agent.json";
   const k = JSON.parse(readFileSync(path, "utf8")) as ExternalKey & { privateKey: string };
   if (externalPublicKey(k.privateKey, k.keyType) !== k.publicKey) throw new Error(`${path}: private key does not match its public key`);
@@ -98,18 +98,30 @@ export async function unlockAgentKey(agentKey: ReviewingSigner | undefined, o: {
     interactive,
     waitMs: Number(process.env.CCD_SIGNER_UNLOCK_WAIT_SECONDS ?? 300) * 1000,
     onWaiting: (cmd) => log(`Agent key: in ccd-signer, locked. Unlock it from another terminal (waiting):\n  ${cmd}`),
+    // CCD Agent Kit 0.0.1 reports a wrong storage password as "unlock failed: invalid-json".
+    onStillLocked: () => log("Agent key: still locked. If the signer said \"invalid-json\", the password was wrong (the kit words it that way)."),
   });
   if (s.state === "locked") throw new Error("the agent's key in ccd-signer is still locked; nothing was signed");
   log(`Agent key: in ccd-signer, ${s.state === "unlocked" ? "unlocked" : "state unknown (signing will tell)"}.`);
 }
 
-export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string; wallet?: PresentationWallet } = {}) {
+/** Whether this machine has an external agent set up: its key file and the mandate the owner signed for it. */
+export function externalAgentReady(): boolean {
+  return existsSync(process.env.EXTERNAL_AGENT_KEY_FILE ?? "keys/external-agent.json") && existsSync(process.env.EXTERNAL_MANDATE_FILE ?? "out/external-mandate.signed.json");
+}
+
+/**
+ * `external`: run as the external (EVM-key) agent whatever SIGNET_EXTERNAL_AGENT says. `agent`: pay from this
+ * already-loaded account (e.g. Kit's, already unlocked in ccd-signer) instead of loading the agent account again.
+ */
+export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string; wallet?: PresentationWallet; external?: boolean; agent?: LoadedAccount } = {}) {
   const cfg = loadConfig();
   const grpc = grpcClient(cfg);
   // AGENT_SIGNER=ccd-signer: the agent's key stays in Concordium's ccd-signer (CCD Agent Kit), unlocked by a
   // person; Signet holds only the address and shows the signer every transaction and message it signs.
   const agent =
-    process.env.AGENT_SIGNER === "ccd-signer"
+    opts.agent ??
+    (process.env.AGENT_SIGNER === "ccd-signer"
       ? ccdSignerAccount(
           need("AGENT_ACCOUNT"),
           grpc,
@@ -126,9 +138,9 @@ export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string
                 onLocked: (cmd) => console.error(`ccd-signer is locked. A person unlocks it from another terminal:\n  ${cmd}`),
               }),
         )
-      : loadWalletExport(need("AGENT_WALLET_FILE"));
+      : loadWalletExport(need("AGENT_WALLET_FILE")));
   const sponsor = process.env.ANCHOR_SPONSOR_WALLET_FILE ? loadWalletExport(process.env.ANCHOR_SPONSOR_WALLET_FILE) : undefined;
-  const ext = externalAgent();
+  const ext = externalAgent(opts.external);
   const badge = ext ? ext.id : need("AGENT_BADGE");
   // Signed by the owner with `npm run mandate:sign`; its hash must be the badge's `signet.mandate` metadata.
   // External agent: signed with `npm run external-agent -- mandate`; its hash is in the key's CIS-8 registration.
@@ -173,7 +185,7 @@ export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string
     anchor: new ConcordiumAnchorSink(cfg, grpc, agent, sponsor),
     logs: process.env.WITNESS_VKEYS ? { witnessVkeys: process.env.WITNESS_VKEYS.split(",").map((v) => v.trim()), requireWitness: process.env.SIGNET_REQUIRE_WITNESS === "1" } : undefined,
   });
-  return { cfg, grpc, buyer, ledger, badge, mandate, directory: directory.listings, prover: agentProver, ownerPage, agentKey: reviewed(agent.signer)?.signer, anchorSink: new ConcordiumAnchorSink(cfg, grpc, agent, sponsor), chain: new ConcordiumChainReader(cfg, grpc), registry: new ConcordiumRegistry(cfg, grpc), verifier: new ConcordiumAccountVerifier(grpc) };
+  return { cfg, grpc, agent, buyer, ledger, badge, mandate, directory: directory.listings, prover: agentProver, ownerPage, agentKey: reviewed(agent.signer)?.signer, anchorSink: new ConcordiumAnchorSink(cfg, grpc, agent, sponsor), chain: new ConcordiumChainReader(cfg, grpc), registry: new ConcordiumRegistry(cfg, grpc), verifier: new ConcordiumAccountVerifier(grpc) };
 }
 
 export function liveMerchant(catalog: CatalogItem[], opts: { ledgerFile?: string; deliver?: (order: Order) => { sku: string; qty: number }[] } = {}) {
