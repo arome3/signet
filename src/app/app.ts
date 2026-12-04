@@ -155,7 +155,11 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
   // The app IS the owner's page: approvals are cards answered in the owner's wallet there, never a
   // terminal prompt (which a server, or a background run, cannot answer).
   process.env.OWNER_APPROVAL = "wallet";
-  const { liveBuyer, liveMerchant, unlockAgentKey } = await import("../live.js");
+  const { liveBuyer, liveMerchant, unlockAgentKey, externalAgentReady } = await import("../live.js");
+  // The owner's external agent (an EVM key bound to the owner in CIS-8), if set up on this machine: FreshMart
+  // then accepts external agents, checking the key's binding on chain for every payment.
+  const withExternal = externalAgentReady();
+  if (withExternal) process.env.SIGNET_EXTERNAL_AGENTS ??= "1";
   const { explorerTx, loadWalletExport } = await import("../concordium/config.js");
   const { ConcordiumStopSwitch } = await import("../concordium/stop.js");
   let shortNext = false;
@@ -166,14 +170,19 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
   const server = shop.app.listen(shopPort, "127.0.0.1");
   const merchantUrl = process.env.MERCHANT_URL ?? `http://127.0.0.1:${shopPort}`;
 
-  // Live: no data agent runs on testnet yet, so the agent-to-agent task is offered offline only.
-  const backend = { agentName: process.env.AGENT_NAME ?? "Kit", network: "Concordium testnet", decimals: 6, tasks: TASKS.filter((t) => !["compare", "pod", "bargain", "hire", "external"].includes(t.id)) } as OwnerBackend;
+  // Live: no data agent runs on testnet yet, so the agent-to-agent task is offered offline only. The external
+  // agent's task is offered once its key and mandate are set up (npm run external-agent).
+  const offline = ["compare", "pod", "bargain", "hire", ...(withExternal ? [] : ["external"])];
+  const backend = { agentName: process.env.AGENT_NAME ?? "Kit", network: "Concordium testnet", decimals: 6, tasks: TASKS.filter((t) => !offline.includes(t.id)) } as OwnerBackend;
   // Public: OWNER_PAGE_URL (e.g. https://owner.arnen.ai) turns on wallet sign-in; only the mandate's owner gets in.
   const ownerSignIn = publicSignIn(process.env.OWNER_PAGE_URL, `${backend.agentName}'s owner page`);
   const page = new OwnerConsole(backend, { signIn: ownerSignIn?.(() => [kit.mandate.mandate.owner], () => kit.verifier) });
   const kit = liveBuyer({ wallet: page });
   // The agent's key in ccd-signer: unlocked once, here, before the page takes tasks.
   await unlockAgentKey(kit.agentKey).catch((e) => (server.close(), Promise.reject(e)));
+  // The external agent pays from the account named in its CIS-8 registration (signet.payer): Kit's, so it
+  // reuses Kit's already-unlocked account and its spending counts in the same budget.
+  const ext = withExternal ? liveBuyer({ wallet: page, external: true, agent: kit.agent, ledgerFile: process.env.EXTERNAL_AGENT_LEDGER_FILE ?? "out/external-agent-ledger.jsonl" }) : undefined;
   const ref = kit.mandate.mandate.credential;
   const owner = process.env.OWNER_WALLET_FILE ? loadWalletExport(process.env.OWNER_WALLET_FILE) : undefined;
   const sw = ref ? new ConcordiumStopSwitch(kit.grpc, kit.mandate.mandate.owner, ref, owner?.signer) : undefined;
@@ -189,7 +198,18 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
     stop: sw && owner ? () => sw.stop() : undefined,
     resume: sw && owner ? () => sw.resume() : undefined,
     walletTx: sw ? { plan: (k: "stop" | "resume") => sw.plan(k), settle: (k: "stop" | "resume", tx: string) => sw.settle(k, tx) } : undefined,
-    runTask: (id: string) => runTask(kit.buyer, merchantUrl, id, { shortNext: (on) => (shortNext = on) }),
+    runTask: (id: string) =>
+      runTask(kit.buyer, merchantUrl, id, {
+        shortNext: (on) => (shortNext = on),
+        external: ext
+          ? async () => {
+              const o = await ext.buyer.purchase(merchantUrl, [{ sku: "bread", qty: 1 }]);
+              return o.status === "paid"
+                ? `Your external agent (an Ethereum key bound to your account in CIS-8) paid ${money(o.receipt.paid, 6, o.receipt.asset)} for bread; FreshMart checked the binding on chain.`
+                : `Your external agent was refused: ${o.reasons.join(", ")}.`;
+            }
+          : undefined,
+      }),
     // The dispute file, signed by the agent's account, with FreshMart's receipt proof and clearing record.
     disputeFile: async (id: string) => {
       const clearing = await fetch(new URL(`/orders/${encodeURIComponent(id)}/clearing`, merchantUrl)).then((r) => (r.ok ? r.json() : undefined)).catch(() => undefined);
