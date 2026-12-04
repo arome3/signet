@@ -52,7 +52,7 @@ More links are in [`docs/production.md`](docs/production.md#7-explorer-links-tes
 | **Sponsored transactions** | The merchant sponsors each payment, so agents and owners hold no CCD for fees | Live |
 | **Protocol-Level Tokens** | Payments in EUDemo, an EU stablecoin with an allow list; token rules checked before signing | Live |
 | **Web3 ID (CIS-4) credential** | The mandate is a revocable credential: **Stop** is one revocation, checked by every merchant | Live |
-| **CIS-8 external keys** | External agents on Base or XDC pay under the owner's mandate | Registration dry run accepted on chain; payments offline |
+| **CIS-8 external keys** | An agent that is an Ethereum key, bound to the owner's verified account, pays under the owner's mandate; the merchant checks the binding on chain for every payment | Live on Concordium; Base and XDC payments offline |
 | **CCD Agent Kit (ccd-signer)** | The agent's key never leaves Concordium's signer, which a person unlocks | Live |
 | **RegisterData anchors** | The merchant's hash-chained ledger and witnessed log checkpoints are anchored on chain | Live |
 | **Protocol-Level Locks** | Pay on delivery and metered sessions: hold, capture what arrived, release the rest | Devnet dry run; testnet in Jan 2027 |
@@ -245,14 +245,17 @@ the badge, owner, payment wallet and network it names must be the ones on chain.
 - **Claude paying with its key in Concordium's signer** (23 Nov 2026): Claude bought sourdough and milk
   from FreshMart for 4.30 EUDemo, with the agent's key held in ccd-signer from the CCD Agent Kit, unlocked by
   a person ([transaction](https://ccdexplorer.io/testnet/transaction/1d29353d61095dea1595ae177a90ca9a2e66fa32a7269d70a03502fda8707354)).
+- **External agent, live** (4 Dec 2026): an Ethereum key bound to the owner's account in CIS-8
+  ([registration](https://ccdexplorer.io/testnet/transaction/406759d255d923810bd832cc4381bbc0546c296505033d8e4442a4268ad14628))
+  bought bread from FreshMart for 2.50 EUDemo under its own owner-signed mandate; FreshMart checked the binding
+  on chain and sponsored the fee ([payment](https://ccdexplorer.io/testnet/transaction/a483b9200aa4307f054fb59cd7f35f46f13bc9c0d14fc89d73df139b453fe4b2)).
 - **Wallet sign-in** for the owner page and merchant console: served beyond this machine only behind a
   signature from an allowed Concordium account (single-use challenge, HttpOnly session, anti-forgery token on
   every change); without it they answer on loopback only.
 - **Public verifier live** at https://signet.arnen.ai (23 Nov 2026): a static site on Cloudflare, no
   server and no secrets; real testnet receipts verify in the browser and a tampered copy fails three checks.
   Deploy: `npm run web:deploy`.
-- **Dry-run accepted on chain, not yet sent**: the CIS-8 registration of the external agent (testnet), the
-  mandate lock and a pay-on-delivery hold (devnet).
+- **Dry-run accepted on chain, not yet sent**: the mandate lock and a pay-on-delivery hold (devnet).
 - **Offline only so far**: pay on delivery, metered sessions and refund bonds (locks reach testnet in January
   2027), company mode, delegation, negotiation, Base payments (needs Base Sepolia USDC), the hosted MCP server.
 

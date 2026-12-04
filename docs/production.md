@@ -160,6 +160,11 @@ Nothing in the protocol depends on testnet.
   [owner](https://ccdexplorer.io/testnet/account/4GUEJchoC3Qs8s9NC9QEkHXTq9Kjgoc4YAcWDajCtdmHuZqUUa),
   [merchant, Arnen Technologies (Global FinReg)](https://ccdexplorer.io/testnet/account/41pmE4y6CvmYcAVXDX9V46SCPGv7Qam3UEFSqwBBsjBqZD8dPg),
   [merchant pay wallet](https://ccdexplorer.io/testnet/account/48anhLDhNqJqeQS9gnf88bktx8q97sWa58Ez8TgHuMcweMrsNw).
+- **External agent through CIS-8 (4 Dec 2026)**: an Ethereum key (Base Sepolia namespace) bound to the owner's
+  account, with its mandate hash and payer in the registration's metadata, then a 2.50 EUDemo payment under that
+  mandate, the binding checked by FreshMart on chain, the fee sponsored by the merchant:
+  - registerExternalKey: https://ccdexplorer.io/testnet/transaction/406759d255d923810bd832cc4381bbc0546c296505033d8e4442a4268ad14628
+  - payment: https://ccdexplorer.io/testnet/transaction/a483b9200aa4307f054fb59cd7f35f46f13bc9c0d14fc89d73df139b453fe4b2
 - **Claude, agent key in ccd-signer (23 Nov 2026)**: 4.30 EUDemo for sourdough and milk, within the limits, signed in
   Concordium's signer after a person unlocked it:
   https://ccdexplorer.io/testnet/transaction/1d29353d61095dea1595ae177a90ca9a2e66fa32a7269d70a03502fda8707354
