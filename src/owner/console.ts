@@ -27,6 +27,11 @@ export interface OwnerBackend {
   mandate: SignedMandate;
   /** The agent's ledger, read fresh on every call (a live run may be appending from another process). */
   ledger(): AuditLedger;
+  /**
+   * The owner's other agents (e.g. an external agent bound in CIS-8), each with its own log and mandate. Their
+   * orders are listed too, labelled; the allowance and alerts stay this agent's.
+   */
+  otherAgents?: () => { label: string; mandate: SignedMandate; ledger: AuditLedger }[];
   explorer?: (tx: string) => string;
   /** When the page raises the refusal-rate alert (default: 3 or more refusals, at least half of attempts, in 60 minutes). */
   refusalAlert?: RefusalAlertPolicy;
@@ -187,17 +192,21 @@ export class OwnerConsole implements PresentationWallet {
     app.get("/.well-known/http-message-signatures-directory", directory);
     app.get("/agents/:badge", (req, res) => (req.params.badge === this.b.mandate.mandate.agent ? directory(req, res) : res.status(404).type("text/plain").send("No such agent.")));
     app.get("/evidence/:orderId", read, (req, res) => {
-      const ledger = this.b.ledger();
-      if (!ledger.all.some((e) => e.orderId === req.params.orderId)) return res.status(404).type("text/plain").send("No such order.");
-      const md = evidenceMarkdown(buildEvidencePack(ledger, req.params.orderId, { mandate: this.b.mandate }), this.b.decimals);
+      const found = this.findOrder(req.params.orderId);
+      if (!found) return res.status(404).type("text/plain").send("No such order.");
+      const md = evidenceMarkdown(buildEvidencePack(found.ledger, req.params.orderId, { mandate: found.mandate }), this.b.decimals);
       res.type("html").send(evidenceHtml(req.params.orderId, md));
     });
     app.get("/dispute/:orderId", read, async (req, res) => {
       const id = req.params.orderId;
-      const ledger = this.b.ledger();
-      if (!ledger.all.some((e) => e.orderId === id)) return res.status(404).type("text/plain").send("No such order.");
+      const found = this.findOrder(id);
+      if (!found) return res.status(404).type("text/plain").send("No such order.");
       try {
-        const file = this.b.disputeFile ? await this.b.disputeFile(id) : await buildDisputeFile(ledger, id, { side: "agent", badge: this.b.mandate.mandate.agent, mandate: this.b.mandate });
+        // The signed dispute file is this agent's; another agent's order gets the unsigned file from its own log.
+        const file =
+          found.own && this.b.disputeFile
+            ? await this.b.disputeFile(id)
+            : await buildDisputeFile(found.ledger, id, { side: "agent", badge: found.mandate.mandate.agent, mandate: found.mandate });
         res.setHeader("Content-Disposition", `attachment; filename="signet-dispute-${id.replace(/[^A-Za-z0-9_-]/g, "")}.json"`);
         res.type("application/json").send(JSON.stringify(file, null, 2));
       } catch (e) {
@@ -205,6 +214,14 @@ export class OwnerConsole implements PresentationWallet {
       }
     });
     return app;
+  }
+
+  /** The log and mandate holding this order: this agent's, or one of the owner's other agents'. */
+  private findOrder(orderId: string): { ledger: AuditLedger; mandate: SignedMandate; own: boolean } | undefined {
+    const own = this.b.ledger();
+    if (own.all.some((e) => e.orderId === orderId)) return { ledger: own, mandate: this.b.mandate, own: true };
+    for (const a of this.b.otherAgents?.() ?? []) if (a.ledger.all.some((e) => e.orderId === orderId)) return { ledger: a.ledger, mandate: a.mandate, own: false };
+    return undefined;
   }
 
   private walletBundle(): string | undefined {
@@ -233,7 +250,10 @@ export class OwnerConsole implements PresentationWallet {
     } catch {
       credential = "unverifiable";
     }
-    const snap = ownerSnapshot(this.b.ledger().all, this.b.mandate, new Date(), this.b.refusalAlert);
+    const own = ownerSnapshot(this.b.ledger().all, this.b.mandate, new Date(), this.b.refusalAlert);
+    // Orders by the owner's other agents, labelled, newest first with this agent's.
+    const others = (this.b.otherAgents?.() ?? []).flatMap((a) => ownerSnapshot(a.ledger.all, a.mandate, new Date()).orders.map((o) => ({ ...o, by: a.label })));
+    const snap = others.length ? { ...own, orders: [...own.orders, ...others].sort((a, b) => (a.at < b.at ? 1 : -1)) } : own;
     const explorer = this.b.explorer;
     return {
       ...snap,
@@ -550,6 +570,7 @@ function render() {
       m.domain ? '<span class="pill jas">' + esc(m.domain) + '</span>' : "",
       o.bond ? (o.bond.ok ? pill("ok", "check", "Refund bonded on chain") : o.bond.ok === false ? pill("bad", "x", "Refund bond missing") : pill("hold", "clock", "Refund bond promised")) : "",
       o.delegated ? '<span class="pill jas">Bought by a sub-agent, ' + o.delegated + ' link' + (o.delegated === 1 ? "" : "s") + ' down</span>' : "",
+      o.by ? '<span class="pill jas">Bought by ' + esc(o.by) + '</span>' : "",
       m.track ? pill(m.track.arbiterForBuyer ? "hold" : "ok", m.track.arbiterForBuyer ? "clock" : "check", "Track record: " + m.track.ordersPaid + " orders, " + m.track.complaints + " complaint" + (m.track.complaints === 1 ? "" : "s") + ", " + m.track.arbiterForBuyer + " lost to the arbiter" + (m.track.witnessed ? " (witnessed)" : "")) : "",
     ].join("");
     const facts = [];

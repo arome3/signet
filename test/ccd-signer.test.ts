@@ -215,6 +215,16 @@ describe("unlocking the signer before a run", () => {
     expect(runs).toEqual([["service", "signer", "unlock", "--instance", "ab12"]]);
   });
 
+  it("says so after each prompt that leaves the key locked (the kit words a wrong password as invalid-json)", async () => {
+    const runs: string[][] = [];
+    let stillLocked = 0;
+    // connect, status, then locked after the first try and unlocked after the second
+    const s = await signer(["locked", "locked", "locked", "unlocked"], runs).prepare({ interactive: true, waitMs: 0, onStillLocked: () => stillLocked++ });
+    expect(s.state).toBe("unlocked");
+    expect(runs).toHaveLength(2);
+    expect(stillLocked).toBe(1);
+  });
+
   it("without a terminal, reports the unlock command and waits until a person unlocks it", async () => {
     const told: string[] = [];
     const runs: string[][] = [];

@@ -158,7 +158,7 @@ export class CcdSignerMcp implements ReviewingSigner {
     return s;
   }
 
-  async prepare(o: { interactive: boolean; waitMs: number; onWaiting?: (unlockCommand: string) => void }): Promise<SignerState> {
+  async prepare(o: { interactive: boolean; waitMs: number; onWaiting?: (unlockCommand: string) => void; onStillLocked?: () => void }): Promise<SignerState> {
     let s = await this.status();
     if (s.state !== "locked") return s;
     const instance = s.instance;
@@ -169,6 +169,7 @@ export class CcdSignerMcp implements ReviewingSigner {
       for (let i = 0; i < 3 && s.state === "locked"; i++) {
         await run(["service", "signer", "unlock", "--instance", instance]);
         s = await this.status();
+        if (s.state === "locked") o.onStillLocked?.();
       }
       if (s.state !== "locked") return s;
     }

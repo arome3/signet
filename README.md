@@ -29,6 +29,37 @@ and watch it fail.
 agent refuses outside its mandate, the merchant refuses without proof, and the chain refuses what the
 balance, nonce or lock forbids. Then clearing settles what happens if the order still goes wrong.
 
+## Concordium in Signet
+
+**Your existing agent, made accountable.** Signet wraps agents people already run; it does not replace them.
+A Claude agent (Agent SDK) or any MCP client calls Signet's tools unchanged. An agent that lives on Base or
+XDC keeps its Ethereum key: the key is bound to the owner's verified Concordium account (CIS-8). The agent then
+pays in USDC on its own chain, while its limits and Stop stay on Concordium.
+
+**See it on chain:** Claude bought groceries from FreshMart on 23 Nov 2026, with the agent's key held in
+Concordium's own signer (ccd-signer), within the owner's limits:
+[transaction](https://ccdexplorer.io/testnet/transaction/1d29353d61095dea1595ae177a90ca9a2e66fa32a7269d70a03502fda8707354)
+· [agent account](https://ccdexplorer.io/testnet/account/4UYEuowPxPRBVzuHsECy4UwMxprgyTQd74B7HRuFsCYPohJEM3).
+More links are in [`docs/production.md`](docs/production.md#7-explorer-links-testnet).
+
+| Concordium component | What Signet does with it | On testnet |
+|---|---|---|
+| **Concordium ID** | Owner and agent hold Concordium testnet IP identities; the merchant, Arnen Technologies, is a company verified by **Global FinReg** | Live |
+| **Verify & Access** | 18+ proof bound to one order (Verify & Pay); owner approvals as proofs signed in the owner's own wallet; ZK company proof (legal name, country) | Age and approvals live; company proof offline |
+| **Agent Registry and Verified by Concordium badge** | Both agent and merchant hold badges. The owner owns the agent's badge. Cards are pinned and must agree with the chain. The mandate hash is published on the badge, and the merchant's pay wallet is set with `setAgentWallet` | Live |
+| **Agent Registry MCP server** | Registry reads and transaction building through the hosted MCP; Signet's own MCP server lets any agent framework use Signet | Live |
+| **x402** (`@x402/concordium`) | `exact` payments carrying a `signet:<orderHash>` memo; the merchant runs its own facilitator; signed offers and receipts | Live |
+| **Sponsored transactions** | The merchant sponsors each payment, so agents and owners hold no CCD for fees | Live |
+| **Protocol-Level Tokens** | Payments in EUDemo, an EU stablecoin with an allow list; token rules checked before signing | Live |
+| **Web3 ID (CIS-4) credential** | The mandate is a revocable credential: **Stop** is one revocation, checked by every merchant | Live |
+| **CIS-8 external keys** | An agent that is an Ethereum key, bound to the owner's verified account, pays under the owner's mandate; the merchant checks the binding on chain for every payment | Live on Concordium; Base and XDC payments offline |
+| **CCD Agent Kit (ccd-signer)** | The agent's key never leaves Concordium's signer, which a person unlocks | Live |
+| **RegisterData anchors** | The merchant's hash-chained ledger and witnessed log checkpoints are anchored on chain | Live |
+| **Protocol-Level Locks** | Pay on delivery and metered sessions: hold, capture what arrived, release the rest | Devnet dry run; testnet in Jan 2027 |
+
+Anyone can check a receipt against the chain at [signet.arnen.ai](https://signet.arnen.ai). The route to
+mainnet and real users is in [`docs/production.md`](docs/production.md).
+
 ## Adopt in one step, speak the standards
 
 - **Merchants**: put any existing route behind Signet with one line,
@@ -159,7 +190,7 @@ chargebacks, manual refunds, and agents blocked from paying at all).
 
 ```bash
 npm install
-npm test               # 494 tests: unit, property, model-based, chaos, end-to-end
+npm test               # 505 tests: unit, property, model-based, chaos, end-to-end
 npm run demo           # 9 scenarios on a local mock of Concordium
 npm run demo:attacks   # "try to break it": 9 published attacks, a compromised agent, all refused
 npm run app            # owner page http://127.0.0.1:4040, merchant console :4041
@@ -203,7 +234,7 @@ A badge also needs its Agent Card to agree with the chain: the card's hash must 
 the badge, owner, payment wallet and network it names must be the ones on chain. A pinned card that goes stale
 (say the wallet moved) is refused, so an A2A client can't be pointed at an old payment account.
 
-## Status (18 Nov 2026)
+## Status (4 Dec 2026)
 
 - **Live on testnet, in EUDemo** (an EU stablecoin with an allow list): payments inside the limits, an
   over-limit payment approved in the owner's Browser Wallet, an 18+ proof, a short delivery refunded after the
@@ -211,11 +242,20 @@ the badge, owner, payment wallet and network it names must be the ones on chain.
   an AP2 mandate the merchant required and a log checkpoint the agent required to be witnessed, and 11 receipts
   verified against the chain. Earlier rounds in CCD. The merchant is Arnen Technologies (verified by Global
   FinReg); it receives through its badge's allow-listed pay wallet. Transactions: `docs/production.md`.
+- **Claude paying with its key in Concordium's signer** (23 Nov 2026): Claude bought sourdough and milk
+  from FreshMart for 4.30 EUDemo, with the agent's key held in ccd-signer from the CCD Agent Kit, unlocked by
+  a person ([transaction](https://ccdexplorer.io/testnet/transaction/1d29353d61095dea1595ae177a90ca9a2e66fa32a7269d70a03502fda8707354)).
+- **External agent, live** (4 Dec 2026): an Ethereum key bound to the owner's account in CIS-8
+  ([registration](https://ccdexplorer.io/testnet/transaction/406759d255d923810bd832cc4381bbc0546c296505033d8e4442a4268ad14628))
+  bought bread from FreshMart for 2.50 EUDemo under its own owner-signed mandate; FreshMart checked the binding
+  on chain and sponsored the fee ([payment](https://ccdexplorer.io/testnet/transaction/a483b9200aa4307f054fb59cd7f35f46f13bc9c0d14fc89d73df139b453fe4b2)).
+- **Wallet sign-in** for the owner page and merchant console: served beyond this machine only behind a
+  signature from an allowed Concordium account (single-use challenge, HttpOnly session, anti-forgery token on
+  every change); without it they answer on loopback only.
 - **Public verifier live** at https://signet.arnen.ai (23 Nov 2026): a static site on Cloudflare, no
   server and no secrets; real testnet receipts verify in the browser and a tampered copy fails three checks.
   Deploy: `npm run web:deploy`.
-- **Dry-run accepted on chain, not yet sent**: the CIS-8 registration of the external agent (testnet), the
-  mandate lock and a pay-on-delivery hold (devnet).
+- **Dry-run accepted on chain, not yet sent**: the mandate lock and a pay-on-delivery hold (devnet).
 - **Offline only so far**: pay on delivery, metered sessions and refund bonds (locks reach testnet in January
   2027), company mode, delegation, negotiation, Base payments (needs Base Sepolia USDC), the hosted MCP server.
 
