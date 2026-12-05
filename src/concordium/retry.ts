@@ -9,19 +9,24 @@
 export interface RetryOptions {
   tries?: number;
   baseMs?: number;
+  /** Told once a read finally fails (default: stderr), so a fail-closed refusal can be traced to its cause. */
+  log?: (message: string) => void;
 }
 
 export function isTransient(e: unknown): boolean {
   const err = e as { code?: unknown; message?: unknown } | undefined;
   if (err?.code === "UNAVAILABLE") return true;
-  return typeof err?.message === "string" && /\b(ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT)\b/.test(err.message);
+  if (typeof err?.message !== "string") return false;
+  // A connection the network dropped while idle: grpc-js reports the reset stream or GOAWAY as INTERNAL.
+  return /\b(ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|RST_STREAM|GOAWAY)\b|Connection dropped|No connection established/.test(err.message);
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export function withReadRetries<T extends object>(client: T, opts: RetryOptions = {}): T {
-  const tries = Math.max(1, opts.tries ?? 3);
-  const baseMs = opts.baseMs ?? 400;
+  const tries = Math.max(1, opts.tries ?? 4);
+  const baseMs = opts.baseMs ?? 500;
+  const log = opts.log ?? ((m: string) => console.error(m));
   return new Proxy(client, {
     get(target, prop, receiver) {
       const v = Reflect.get(target, prop, receiver);
@@ -37,7 +42,11 @@ export function withReadRetries<T extends object>(client: T, opts: RetryOptions 
             try {
               return await pending;
             } catch (e) {
-              if (attempt >= tries || !isTransient(e)) throw e;
+              if (attempt >= tries || !isTransient(e)) {
+                const err = e as { code?: unknown; message?: unknown };
+                if (err?.code !== "NOT_FOUND") log(`[signet] chain read ${prop} failed after ${attempt} ${attempt === 1 ? "try" : "tries"}: ${String(err?.code ?? "")} ${String(err?.message ?? e).slice(0, 200)}`);
+                throw e;
+              }
               await sleep(baseMs * 2 ** (attempt - 1));
               pending = call();
             }

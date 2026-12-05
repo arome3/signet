@@ -57,9 +57,20 @@ function contractRef(v: string): string {
   return `${c.index},${c.subindex}`;
 }
 
+/**
+ * Keep the node connection alive while idle: a merchant waits minutes for an owner's approval on the phone,
+ * and the first reads after that ran into a connection the network had dropped (refusals: spend proof
+ * unverifiable, token decimals lookup failed). A ping a minute is gentle; grpc-js backs off if a server objects.
+ */
+export const GRPC_CHANNEL_OPTIONS = {
+  "grpc.keepalive_time_ms": 60_000,
+  "grpc.keepalive_timeout_ms": 20_000,
+  "grpc.keepalive_permit_without_calls": 1,
+} as const;
+
 export function grpcClient(cfg: LiveConfig): ConcordiumGRPCNodeClient {
   // Reads are retried on transient transport errors; sends never are (see retry.ts).
-  return withReadRetries(new ConcordiumGRPCNodeClient(cfg.grpcHost, cfg.grpcPort, credentials.createSsl(), { timeout: 15000 }));
+  return withReadRetries(new ConcordiumGRPCNodeClient(cfg.grpcHost, cfg.grpcPort, credentials.createSsl(), { timeout: 15000, clientOptions: { ...GRPC_CHANNEL_OPTIONS } }));
 }
 
 export interface LoadedAccount {
