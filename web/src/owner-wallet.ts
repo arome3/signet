@@ -6,6 +6,7 @@
 import { AccountTransactionType, CcdAmount, ContractAddress, Energy, ReceiveName } from "@concordium/web-sdk";
 import { SignClient } from "@walletconnect/sign-client";
 import QRCode from "qrcode";
+import { IDENTITY_ONLY, namesAnAccount, presentationFrom } from "./id-app.js";
 
 interface WalletTxPlan {
   kind: "stop" | "resume";
@@ -68,13 +69,6 @@ function walletConnect() {
   return wcClient;
 }
 
-/** The ID App's answer, as the presentation JSON the server checks (a string or a wrapped object is unwrapped). */
-export function presentationFrom(res: unknown): unknown {
-  const v = typeof res === "string" ? JSON.parse(res) : res;
-  if (v && typeof v === "object" && "verifiablePresentation" in v) return presentationFrom((v as { verifiablePresentation: unknown }).verifiablePresentation);
-  if (!v || typeof v !== "object") throw new Error("The ID App sent no proof");
-  return v;
-}
 
 export async function presentWithIdApp(
   request: unknown,
@@ -94,7 +88,12 @@ export async function presentWithIdApp(
       ...((typeof request === "string" ? JSON.parse(request) : request) as Record<string, unknown>),
       metadata: { appName: "Signet", description: opts.title, url: location.origin, icons: [] },
     };
-    return presentationFrom(await client.request({ topic: session.topic, chainId: chain, request: { method: VP_V1, params } }));
+    const vp = presentationFrom(await client.request({ topic: session.topic, chainId: chain, request: { method: VP_V1, params } }));
+    // The ID app answers with an identity-based credential, which names no account. Approvals must come from
+    // the mandate owner's account, so stop here (the card stays open for the Browser Wallet) rather than
+    // telling the owner "approved" and the merchant refusing afterwards.
+    if (!namesAnAccount(vp)) throw new Error(IDENTITY_ONLY);
+    return vp;
   } finally {
     client.disconnect({ topic: session.topic, reason: { code: 6000, message: "Approval answered" } }).catch(() => undefined);
   }

@@ -492,6 +492,7 @@ function renderApprovals() {
       '<details><summary>Exact text you approve</summary><p>' + esc(a.text) + '</p></details>' +
       '<div class="row"><button class="primary" data-approve="' + esc(a.id) + '">' + btn + '</button>' + (a.kind === "wallet" && window.signetWallet && window.signetWallet.idApp ? '<button data-idapp="' + esc(a.id) + '">Approve with Concordium ID app</button>' : "") + '<button data-decline="' + esc(a.id) + '">Decline</button></div>' +
       '<div class="idapp" data-qr="' + esc(a.id) + '" hidden></div>' +
+      (a.kind === "wallet" && window.signetWallet && window.signetWallet.idApp ? '<p class="caption">The ID app proves you are a verified person, not yet that you hold the owner account, so payments still need your Concordium wallet.</p>' : "") +
       '<p class="caption" data-status="' + esc(a.id) + '">' + (a.kind === "wallet" ? "Your wallet proves this from your verified identity with zero knowledge. Nothing about you is revealed." : "Offline demo: the mock wallet makes the proof when you approve.") + '</p></div>';
   }).join(""));
 }

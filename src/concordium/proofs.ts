@@ -66,17 +66,18 @@ export class ConcordiumPresentationChecker implements PresentationChecker {
       req = VerificationRequestV1.fromJSON(request as VerificationRequestV1.JSON);
       pres = VerifiablePresentationV1.fromJSON(presentation as VerifiablePresentationV1.JSON);
     } catch (e) {
+      console.error(`[signet] presentation unreadable: ${(e as Error).message}`);
       return { ok: false, error: `unreadable: ${(e as Error).message}`, subjects: [] };
     }
     const id = "signet-" + randomHex(8);
     let auditAnchorTx: string | undefined;
     if (this.auditAccount) {
       const r = await VerificationAuditRecordV1.createAndAnchor(id, req, pres, this.grpc, { metadata: { sender: this.auditAccount.accountAddress, signer: this.auditAccount.signer }, info }, { network: net });
-      if (r.type !== "success") return { ok: false, error: r.error.message, subjects: [] };
+      if (r.type !== "success") return (console.error(`[signet] presentation check failed: ${r.error.message}`), { ok: false, error: r.error.message, subjects: [] });
       auditAnchorTx = TransactionHash.toHexString(r.result.anchorTransactionRef);
     } else {
       const r = await VerificationAuditRecordV1.createChecked(id, req, pres, this.grpc, net);
-      if (r.type !== "success") return { ok: false, error: r.error.message, subjects: [] };
+      if (r.type !== "success") return (console.error(`[signet] presentation check failed: ${r.error.message}`), { ok: false, error: r.error.message, subjects: [] });
     }
     // Proofs are valid for this request. Map each account credential to the account that holds it.
     const subjects: CheckedPresentation["subjects"] = [];
