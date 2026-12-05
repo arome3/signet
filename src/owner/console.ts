@@ -106,7 +106,7 @@ export class OwnerConsole implements PresentationWallet {
       // 'wasm-unsafe-eval': the Concordium wallet's injected provider compiles WebAssembly in the page.
       res.setHeader(
         "Content-Security-Policy",
-        "default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self'; img-src 'self' data:",
+        "default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self' wss://relay.walletconnect.org wss://relay.walletconnect.com https://verify.walletconnect.org https://verify.walletconnect.com https://pulse.walletconnect.org; frame-src https://verify.walletconnect.org https://verify.walletconnect.com; img-src 'self' data:",
       );
       res.setHeader("X-Frame-Options", "DENY");
       res.setHeader("Referrer-Policy", "no-referrer");
@@ -395,6 +395,9 @@ main[data-locked]>:not(.keep){display:none}
 .sheet{margin-top:24px;padding:24px;border:1px solid var(--line);border-top:3px solid var(--brass);border-radius:14px;background:var(--raised);box-shadow:var(--shadow)}
 .sheet h2{font-size:19px;margin:6px 0 4px}
 .sheet p{margin:4px 0}
+.idapp{margin-top:14px;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+.idapp img{width:232px;height:232px;border-radius:10px;background:#fff;padding:8px;border:1px solid var(--line)}
+.idapp p{max-width:34ch}
 code.cmd{display:block;margin-top:10px;padding:10px 12px;border-radius:8px;background:var(--line);overflow-wrap:anywhere;user-select:all}
 details{margin:12px 0}
 details summary{cursor:pointer;color:var(--muted);font-size:13px}
@@ -487,7 +490,8 @@ function renderApprovals() {
     const btn = a.kind === "wallet" ? "Approve in Concordium wallet" : "Approve";
     return '<div class="sheet" data-id="' + esc(a.id) + '"><div class="label">Waiting for you · ' + esc(kind) + '</div><h2>' + head + '</h2><p>' + esc(c.summary) + '</p>' + why +
       '<details><summary>Exact text you approve</summary><p>' + esc(a.text) + '</p></details>' +
-      '<div class="row"><button class="primary" data-approve="' + esc(a.id) + '">' + btn + '</button><button data-decline="' + esc(a.id) + '">Decline</button></div>' +
+      '<div class="row"><button class="primary" data-approve="' + esc(a.id) + '">' + btn + '</button>' + (a.kind === "wallet" && window.signetWallet && window.signetWallet.idApp ? '<button data-idapp="' + esc(a.id) + '">Approve with Concordium ID app</button>' : "") + '<button data-decline="' + esc(a.id) + '">Decline</button></div>' +
+      '<div class="idapp" data-qr="' + esc(a.id) + '" hidden></div>' +
       '<p class="caption" data-status="' + esc(a.id) + '">' + (a.kind === "wallet" ? "Your wallet proves this from your verified identity with zero knowledge. Nothing about you is revealed." : "Offline demo: the mock wallet makes the proof when you approve.") + '</p></div>';
   }).join(""));
 }
@@ -675,7 +679,7 @@ document.addEventListener("click", async (ev) => {
     try { await post("/api/tasks/" + encodeURIComponent(el.dataset.task)); } catch (e) { $("msg").textContent = e.message; }
     return load();
   }
-  const id = el.dataset.approve || el.dataset.decline;
+  const id = el.dataset.approve || el.dataset.decline || el.dataset.idapp;
   if (!id) return;
   const a = S.approvals.find((x) => x.id === id);
   const st = document.querySelector('[data-status="' + id + '"]');
@@ -683,6 +687,23 @@ document.addEventListener("click", async (ev) => {
   const lock = () => sheet && sheet.querySelectorAll("button").forEach((b) => (b.disabled = true));
   try {
     if (el.dataset.decline) { lock(); await post("/api/approvals/" + id, { approved: false }); }
+    else if (el.dataset.idapp && a && a.kind === "wallet") {
+      const box = document.querySelector('[data-qr="' + id + '"]');
+      el.disabled = true;
+      st.textContent = "Starting a secure link to the ID app…";
+      const network = /mainnet/i.test(S.network) ? "mainnet" : /testnet/i.test(S.network) ? "testnet" : S.network;
+      const vp = await window.signetWallet.presentWithIdApp(a.request, {
+        network, title: a.title,
+        show: (link, qr) => {
+          box.innerHTML = '<img alt="QR code: scan with the Concordium ID app" src="' + qr + '"><p>Scan with the <b>Concordium ID</b> app, then approve there. On this phone? <a href="' + esc(link) + '">Open the ID app</a>.</p>';
+          box.hidden = false;
+          st.textContent = "Waiting for the ID app…";
+        },
+        connected: () => { box.hidden = true; st.textContent = "Connected. Approve the request in the ID app…"; },
+      });
+      lock(); st.textContent = "Proof made. Sending it to your agent…";
+      await post("/api/approvals/" + id, { presentation: vp });
+    }
     else if (a && a.kind === "wallet") {
       st.textContent = "Connect this page in your wallet if asked, then approve…";
       const w = await provider();

@@ -75,6 +75,20 @@ describe("owner page", () => {
     expect((await fetch(`${url}/evidence/ord_nope`)).status).toBe(404);
   });
 
+  it("lets the page reach the WalletConnect relay for ID App approvals, and nothing else new", async () => {
+    s = await buildMockScenario({ credential: true });
+    c = consoleFor(s);
+    const url = await c.start(0);
+    const r = await fetch(url);
+    const csp = r.headers.get("content-security-policy")!;
+    const connect = /connect-src ([^;]+)/.exec(csp)![1].trim().split(/\s+/);
+    expect(connect).toEqual(["'self'", "wss://relay.walletconnect.org", "wss://relay.walletconnect.com", "https://verify.walletconnect.org", "https://verify.walletconnect.com", "https://pulse.walletconnect.org"]);
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).not.toMatch(/\*|http:/);
+    // The ID App button is offered only when the page's helper says it can reach the ID App.
+    expect(await r.text()).toContain("window.signetWallet && window.signetWallet.idApp");
+  });
+
   it("escapes everything in rendered evidence", () => {
     const html = markdownToHtml('# A <script>alert(1)</script>\n- **b** `c<d>`\n| x | y |\n|---|---|\n| <i> | 2 |');
     expect(html).not.toContain("<script>");

@@ -46,14 +46,17 @@
     "@anthropic-ai/claude-agent-sdk": "^0.3.325",
     "@concordium/web-sdk": "12.0.2",
     "@modelcontextprotocol/sdk": "^1.20.0",
+    "@walletconnect/sign-client": "^2.26.1",
     "@x402/concordium": "2.30.0",
     "@x402/core": "2.30.0",
     "express": "^4.21.2",
+    "qrcode": "^1.5.4",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/express": "^4.17.21",
     "@types/node": "^22.10.0",
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^18.3.31",
     "@types/react-dom": "^18.3.7",
     "@vitejs/plugin-react": "^4.7.0",
