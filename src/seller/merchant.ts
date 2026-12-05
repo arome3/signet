@@ -1,3 +1,4 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import express, { type Request, type Response } from "express";
 import { decodePaymentSignatureHeader, encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/core/http";
 import type { PaymentPayload, PaymentRequired, PaymentRequirements, SettleResponse } from "@x402/core/types";
@@ -203,6 +204,22 @@ export interface MerchantView {
  * an accountable owner, checks age-restricted baskets with zero-knowledge attribute proofs, and
  * settles through the facilitator (sponsored Concordium transaction, so buyers never hold CCD).
  */
+/**
+ * Header bound for merchant servers. A payment the owner approved carries the anchored request and the ZK
+ * presentation in X-SIGNET-CONSENT beside the x402 payment, badge proof and mandate; with an ID App proof that
+ * passed Node's default of 16 KB (the first live ID App approval was refused with 431). Still bounded.
+ */
+export const MERCHANT_MAX_HEADER_BYTES = 64 * 1024;
+
+/** Listen like `app.listen`, with the merchant's header bound; resolves once listening. */
+export function listenMerchant(app: (req: IncomingMessage, res: ServerResponse) => void, port: number, host: string): Promise<Server> {
+  return new Promise((resolve, reject) => {
+    const server = createServer({ maxHeaderSize: MERCHANT_MAX_HEADER_BYTES }, app);
+    server.once("error", reject);
+    server.listen(port, host, () => (server.off("error", reject), resolve(server)));
+  });
+}
+
 export function createMerchantApp(cfg: SellerConfig) {
   const policy: SellerPolicy = { requireAgentAccount: false, allowHumanBackedAgents: true, ...cfg.policy };
   /** Orders, used payment signatures and spend received per agent; persisted when cfg.stateFile is set. */

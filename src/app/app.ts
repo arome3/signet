@@ -9,6 +9,7 @@ import { MOCK_IDP } from "../mock/world.js";
 import { runTask, TASKS } from "./tasks.js";
 import { WalletSignIn } from "../core/signin.js";
 import type { AccountVerifier } from "../core/types.js";
+import { listenMerchant } from "../seller/merchant.js";
 
 /** The merchant console's port: MERCHANT_CONSOLE_PORT, else the owner page's port + 1 (4041); 0 stays 0 (tests). */
 const merchantPort = (ownerPort: number) => Number(process.env.MERCHANT_CONSOLE_PORT ?? (ownerPort ? ownerPort + 1 : 0));
@@ -168,7 +169,7 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
     deliver: (order) => order.lines.map((l) => ({ sku: l.sku, qty: shortNext && l.sku === "eggs" && l.qty >= 2 ? l.qty - 1 : l.qty })),
   });
   const shopPort = Number(process.env.MERCHANT_PORT ?? 4021);
-  const server = shop.app.listen(shopPort, "127.0.0.1");
+  const server = await listenMerchant(shop.app, shopPort, "127.0.0.1");
   const merchantUrl = process.env.MERCHANT_URL ?? `http://127.0.0.1:${shopPort}`;
 
   // Live: no data agent runs on testnet yet, so the agent-to-agent task is offered offline only. The external

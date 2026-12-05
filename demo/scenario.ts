@@ -17,7 +17,7 @@ import type { Order } from "../src/core/protocol.js";
 import { exportAp2 } from "../src/core/ap2.js";
 import { SignetBuyer, type DeliveryOutcome, type PurchaseOutcome } from "../src/buyer/agent.js";
 import { buildDirectory, signListing } from "../src/core/directory.js";
-import { catalogListing, createMerchantApp, type CatalogItem } from "../src/seller/merchant.js";
+import { catalogListing, createMerchantApp, listenMerchant, type CatalogItem } from "../src/seller/merchant.js";
 import { MOCK_CIS8, MOCK_IDP, MockWorld } from "../src/mock/world.js";
 import { cis8Proof, externalAddress, externalAgentId, externalPublicKey, META_MANDATE, META_PAYER, type ExternalKey } from "../src/core/external-agent.js";
 import { randomPrivateKey } from "../src/core/secp256k1.js";
@@ -109,12 +109,8 @@ export function adaMandate(agent: string, owner: string): Mandate {
 }
 
 async function listen(app: ReturnType<typeof createMerchantApp>, port = 0): Promise<{ url: string; server: Server }> {
-  return new Promise((resolve) => {
-    const server = app.listen(port, "127.0.0.1", () => {
-      const { port } = server.address() as AddressInfo;
-      resolve({ url: `http://127.0.0.1:${port}`, server });
-    });
-  });
+  const server = await listenMerchant(app, port, "127.0.0.1");
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, server };
 }
 
 /**
