@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 import { randomHex } from "../core/canonical.js";
 import { issuerIndex, MAX_DATE, pastDate } from "../core/proofs.js";
 import type { AtomicStatement, CheckedPresentation, PresentationChecker, ProofRequester, ProofSpec } from "../core/types.js";
+import { sendRegisterData } from "./anchor.js";
 import type { LiveConfig, LoadedAccount } from "./config.js";
 
 /**
@@ -39,8 +40,13 @@ export class ConcordiumProofRequester implements ProofRequester {
         }
       })
       .getClaims();
-    const req = await VerificationRequestV1.createAndAnchor(this.grpc, { sender: this.anchorAccount.accountAddress, signer: this.anchorAccount.signer }, { given: ctx.given, requested: ctx.requested }, claims, spec.info);
-    return req.toJSON();
+    // What VerificationRequestV1.createAndAnchor does, with the anchor sent the way Signet sends every
+    // transaction: a key in ccd-signer is shown the RegisterData itself before it signs (the SDK's helper
+    // signs a digest only, which ccd-signer is right to refuse).
+    const context = VerificationRequestV1.createContext({ given: ctx.given, requested: ctx.requested });
+    const anchor = VerificationRequestV1.createAnchor(context, claims, spec.info);
+    const tx = await sendRegisterData(this.grpc, this.anchorAccount, anchor, 60);
+    return VerificationRequestV1.create(context, claims, tx).toJSON();
   }
 }
 
