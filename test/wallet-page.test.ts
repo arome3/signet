@@ -41,6 +41,17 @@ describe("owner wallet page (Browser Wallet transport)", () => {
     expect(await page.present({}, { title: "t", text: "x" })).toBeUndefined();
   });
 
+  it("the bare address points to the terminal and never names the waiting request", async () => {
+    const o = open();
+    void page!.present({}, { title: "t", text: "x" });
+    await o.ready;
+    const r = await fetch(new URL(o.url()).origin + "/", { redirect: "manual" });
+    expect(r.status).toBe(200);
+    const body = await r.text();
+    expect(body).toMatch(/^A request is waiting\. Open the full link printed in your terminal/);
+    expect(body).not.toContain(new URL(o.url()).pathname.split("/").pop()!);
+  });
+
   it("serves loopback only, with a strict content security policy", async () => {
     const o = open();
     void page!.present({}, { title: "t", text: "x" });

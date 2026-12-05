@@ -45,7 +45,7 @@ More links are in [`docs/production.md`](docs/production.md#7-explorer-links-tes
 | Concordium component | What Signet does with it | On testnet |
 |---|---|---|
 | **Concordium ID** | Owner and agent hold Concordium testnet IP identities; the merchant, Arnen Technologies, is a company verified by **Global FinReg** | Live |
-| **Verify & Access** | 18+ proof bound to one order (Verify & Pay); owner approvals as proofs signed in the owner's own wallet; ZK company proof (legal name, country) | Age and approvals live; company proof offline |
+| **Verify & Access** | 18+ proof bound to one order (Verify & Pay); owner approvals as proofs signed in the owner's own wallet; ZK company proof (legal name, country) | Live |
 | **Agent Registry and Verified by Concordium badge** | Both agent and merchant hold badges. The owner owns the agent's badge. Cards are pinned and must agree with the chain. The mandate hash is published on the badge, and the merchant's pay wallet is set with `setAgentWallet` | Live |
 | **Agent Registry MCP server** | Registry reads and transaction building through the hosted MCP; Signet's own MCP server lets any agent framework use Signet | Live |
 | **x402** (`@x402/concordium`) | `exact` payments carrying a `signet:<orderHash>` memo; the merchant runs its own facilitator; signed offers and receipts | Live |
@@ -234,7 +234,7 @@ A badge also needs its Agent Card to agree with the chain: the card's hash must 
 the badge, owner, payment wallet and network it names must be the ones on chain. A pinned card that goes stale
 (say the wallet moved) is refused, so an A2A client can't be pointed at an old payment account.
 
-## Status (4 Dec 2026)
+## Status (5 Dec 2026)
 
 - **Live on testnet, in EUDemo** (an EU stablecoin with an allow list): payments inside the limits, an
   over-limit payment approved in the owner's Browser Wallet, an 18+ proof, a short delivery refunded after the
@@ -249,6 +249,12 @@ the badge, owner, payment wallet and network it names must be the ones on chain.
   ([registration](https://ccdexplorer.io/testnet/transaction/406759d255d923810bd832cc4381bbc0546c296505033d8e4442a4268ad14628))
   bought bread from FreshMart for 2.50 EUDemo under its own owner-signed mandate; FreshMart checked the binding
   on chain and sponsored the fee ([payment](https://ccdexplorer.io/testnet/transaction/a483b9200aa4307f054fb59cd7f35f46f13bc9c0d14fc89d73df139b453fe4b2)).
+- **Company proof, live** (5 Dec 2026): Arnen Technologies proved its legal name and country
+  (ARNEN TECHNOLOGIES LIMITED, NG) from its Global FinReg company identity, in its own Browser Wallet, with zero
+  knowledge: nothing else is revealed. The request is anchored on chain
+  ([transaction](https://ccdexplorer.io/testnet/transaction/c03423d979fc51907fd44aa2e27e060b17d41fe47108bd6cb312dd1d9e19d543));
+  FreshMart serves the proof at `/.well-known/signet-company`, and the buyer's agent checks it against the chain
+  before paying.
 - **Wallet sign-in** for the owner page and merchant console: served beyond this machine only behind a
   signature from an allowed Concordium account (single-use challenge, HttpOnly session, anti-forgery token on
   every change); without it they answer on loopback only.

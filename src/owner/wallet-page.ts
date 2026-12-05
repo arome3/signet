@@ -35,6 +35,11 @@ export class BrowserWalletPage implements PresentationWallet {
       next();
     });
     app.use(express.json({ limit: "512kb" }));
+    // The bare address says where the request is, but never names it: the single-use link is the only
+    // thing that keeps other pages from answering, so it appears only in the terminal.
+    app.get("/", (_req, res) =>
+      res.type("text/plain").send(this.pending.size ? "A request is waiting. Open the full link printed in your terminal (it ends in /r/ and a long code)." : "No request is waiting."),
+    );
     app.get("/r/:id", (req, res) => {
       const p = this.pending.get(req.params.id);
       if (!p) return res.status(404).type("text/plain").send("This request was answered or has expired.");

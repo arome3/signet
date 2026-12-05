@@ -160,6 +160,9 @@ Nothing in the protocol depends on testnet.
   [owner](https://ccdexplorer.io/testnet/account/4GUEJchoC3Qs8s9NC9QEkHXTq9Kjgoc4YAcWDajCtdmHuZqUUa),
   [merchant, Arnen Technologies (Global FinReg)](https://ccdexplorer.io/testnet/account/41pmE4y6CvmYcAVXDX9V46SCPGv7Qam3UEFSqwBBsjBqZD8dPg),
   [merchant pay wallet](https://ccdexplorer.io/testnet/account/48anhLDhNqJqeQS9gnf88bktx8q97sWa58Ez8TgHuMcweMrsNw).
+- **Company proof (5 Dec 2026)**: Arnen Technologies proved legalName and legalCountry from its Global FinReg
+  identity (identity provider 4) in the Browser Wallet; the anchored request (CCDVRA):
+  https://ccdexplorer.io/testnet/transaction/c03423d979fc51907fd44aa2e27e060b17d41fe47108bd6cb312dd1d9e19d543
 - **External agent through CIS-8 (4 Dec 2026)**: an Ethereum key (Base Sepolia namespace) bound to the owner's
   account, with its mandate hash and payer in the registration's metadata, then a 2.50 EUDemo payment under that
   mandate, the binding checked by FreshMart on chain, the fee sponsored by the merchant:
