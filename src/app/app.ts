@@ -185,6 +185,8 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
   // The external agent pays from the account named in its CIS-8 registration (signet.payer): Kit's, so it
   // reuses Kit's already-unlocked account and its spending counts in the same budget.
   const ext = withExternal ? liveBuyer({ wallet: page, external: true, agent: kit.agent, ledgerFile: process.env.EXTERNAL_AGENT_LEDGER_FILE ?? "out/external-agent-ledger.jsonl" }) : undefined;
+  // Same account, so each one's spend proof lists the other's transactions too (live ledgers, kept current).
+  if (ext) (kit.buyer.sharePayerWith(ext.ledger), ext.buyer.sharePayerWith(kit.ledger));
   const ref = kit.mandate.mandate.credential;
   const owner = process.env.OWNER_WALLET_FILE ? loadWalletExport(process.env.OWNER_WALLET_FILE) : undefined;
   const sw = ref ? new ConcordiumStopSwitch(kit.grpc, kit.mandate.mandate.owner, ref, owner?.signer) : undefined;

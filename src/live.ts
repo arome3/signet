@@ -185,6 +185,11 @@ export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string
     anchor: new ConcordiumAnchorSink(cfg, grpc, agent, sponsor),
     logs: process.env.WITNESS_VKEYS ? { witnessVkeys: process.env.WITNESS_VKEYS.split(",").map((v) => v.trim()), requireWitness: process.env.SIGNET_REQUIRE_WITNESS === "1" } : undefined,
   });
+  // Kit and the owner's external agent pay from one account: each spend proof must also list the other's
+  // transactions (merchants require every transaction the account sent). One process sharing both live
+  // ledgers (the app) calls sharePayerWith itself; a lone run reads the other's ledger as it is now.
+  const otherLedger = ext ? (process.env.AGENT_LEDGER_FILE ?? "out/agent-ledger.jsonl") : (process.env.EXTERNAL_AGENT_LEDGER_FILE ?? "out/external-agent-ledger.jsonl");
+  if (otherLedger !== (opts.ledgerFile ?? process.env.AGENT_LEDGER_FILE ?? "out/agent-ledger.jsonl") && existsSync(otherLedger)) buyer.sharePayerWith(new AuditLedger(otherLedger));
   return { cfg, grpc, agent, buyer, ledger, badge, mandate, directory: directory.listings, prover: agentProver, ownerPage, agentKey: reviewed(agent.signer)?.signer, anchorSink: new ConcordiumAnchorSink(cfg, grpc, agent, sponsor), chain: new ConcordiumChainReader(cfg, grpc), registry: new ConcordiumRegistry(cfg, grpc), verifier: new ConcordiumAccountVerifier(grpc) };
 }
 

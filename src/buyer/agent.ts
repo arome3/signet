@@ -13,7 +13,7 @@ import { checkBond, type LockBook } from "../core/bond.js";
 import { captureAmount, checkHold, HOLD_SCHEME, holdExtraIssues } from "../core/hold.js";
 import { SETTLEMENT_UNKNOWN } from "../core/settlement.js";
 import { agentCounter, MAX_ROUNDS, signCounter } from "../core/negotiation.js";
-import type { AuditLedger } from "../core/ledger.js";
+import type { AuditLedger, LedgerEntry } from "../core/ledger.js";
 import { H, type DigitalDelivery, type MandateHeader, type Order, type Receipt, type ReceiptProof, type SignetOffer } from "../core/protocol.js";
 import { receiptBody } from "../core/receipt.js";
 import { verifySigned } from "../core/signing.js";
@@ -300,17 +300,22 @@ export class SignetBuyer {
     const account = this.cfg.prover.account;
     const seen = new Set<string>();
     const txs: string[] = [];
-    for (const e of this.cfg.ledger.all) {
+    // Other agents paying from this same account: their transactions count too (only with chain reads, which
+    // keep just the ones this account sent; their actors are not ours, so the actor rule below is waived).
+    const shared = this.cfg.spendReader ? this.payerLedgers.flatMap((l) => l.all.map((e) => ({ e, own: false }))) : [];
+    for (const { e, own } of [...this.cfg.ledger.all.map((e) => ({ e, own: true })), ...shared]) {
+      const mine = (actor: string) => !own || actor === this.cfg.badge;
       // Our payments, our log anchors, and approval-request anchors when our own account paid for them
       // (the chain check below keeps only transactions this account actually sent).
       const h = e.type === "consent_result" ? e.data.requestAnchorTx : e.type === "clearing" ? e.data.captureTx : e.data.txHash;
       const ours =
-        (e.type === "payment_settled" && e.actor === this.cfg.badge && e.data.direction !== "in") ||
-        (e.type === "payment_unknown" && e.actor === this.cfg.badge) ||
-        (e.type === "clearing" && e.data.event === "captured" && e.actor === this.cfg.badge) ||
-        (e.type === "anchor" && e.actor === this.cfg.badge) ||
-        (e.type === "delegation" && e.actor === this.cfg.badge) ||
-        (e.type === "consent_result" && e.actor === this.cfg.badge);
+        mine(e.actor) &&
+        ((e.type === "payment_settled" && e.data.direction !== "in") ||
+          e.type === "payment_unknown" ||
+          (e.type === "clearing" && e.data.event === "captured") ||
+          e.type === "anchor" ||
+          e.type === "delegation" ||
+          e.type === "consent_result");
       if (!ours || typeof h !== "string" || seen.has(h)) continue;
       seen.add(h);
       if (this.cfg.spendReader) {
@@ -320,6 +325,17 @@ export class SignetBuyer {
       txs.push(h);
     }
     return { v: 1, account, txs };
+  }
+
+  private readonly payerLedgers: { all: readonly LedgerEntry[] }[] = [];
+
+  /**
+   * Another Signet agent pays from this agent's account (the owner's external agent names it in CIS-8): its
+   * ledger's transactions from this account go into this agent's spend proof, which merchants require to
+   * list everything the account sent since the mandate's spendFrom.
+   */
+  sharePayerWith(ledger: { all: readonly LedgerEntry[] }) {
+    if (ledger !== this.cfg.ledger && !this.payerLedgers.includes(ledger)) this.payerLedgers.push(ledger);
   }
 
   private readonly logViews = new Map<string, LogView>();
