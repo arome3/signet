@@ -5,13 +5,13 @@
  *
  * The key file is created on first start (Ed25519; secret, never printed); the witness's vkey is printed
  * for buyers to pin. State (last cosigned size and root per log) is kept in WITNESS_STATE_FILE.
- * Deployed, the same Witness class runs in a Cloudflare Worker with a Durable Object as its store.
+ * Hosted, the same Witness class runs in a Cloudflare Worker with a Durable Object as its store (worker.ts).
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import express from "express";
 import { generateHolderKey, type HolderKey } from "../core/credential.js";
-import { Witness, type WitnessStore } from "../core/witness.js";
+import { parseWitnessLogs, Witness, type WitnessStore } from "../core/witness.js";
 
 if (existsSync(".env")) process.loadEnvFile(".env");
 const name = process.env.WITNESS_NAME ?? "witness.local";
@@ -22,16 +22,7 @@ if (!existsSync(keyFile)) {
   writeFileSync(keyFile, JSON.stringify(generateHolderKey(), null, 2) + "\n", { mode: 0o600 });
 }
 const key = JSON.parse(readFileSync(keyFile, "utf8")) as HolderKey;
-const logs = new Map(
-  (process.env.WITNESS_LOGS ?? "")
-    .split(",")
-    .map((x) => x.trim())
-    .filter(Boolean)
-    .map((x) => {
-      const at = x.indexOf("=");
-      return [x.slice(0, at), x.slice(at + 1)] as [string, string];
-    }),
-);
+const logs = parseWitnessLogs(process.env.WITNESS_LOGS);
 const state: Record<string, { size: number; root: string }> = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, "utf8")) : {};
 const store: WitnessStore = {
   get: async (o) => state[o],

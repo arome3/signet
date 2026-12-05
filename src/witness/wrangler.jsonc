@@ -1,0 +1,22 @@
+// The hosted witness on Cloudflare: https://witness.arnen.ai (deploy: npm run witness:deploy).
+// The key is a secret, set once and never in this file:
+//   jq -r .privateKey keys/witness-hosted.json | npx --yes wrangler@4 secret put WITNESS_KEY --config src/witness/wrangler.jsonc
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "signet-witness",
+  "main": "worker.ts",
+  // On or after 2026-08-04 node:crypto (Ed25519 sign/verify) is on by default.
+  "compatibility_date": "2026-10-13",
+  "routes": [{ "pattern": "witness.arnen.ai", "custom_domain": true }],
+  // Also on workers.dev: arnen.ai has Bot Fight Mode on, which challenges calls from servers (the merchant
+  // posts its checkpoints from AWS), and workers.dev is outside the zone. The witness's name stays witness.arnen.ai.
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": {
+    "WITNESS_NAME": "witness.arnen.ai",
+    // FreshMart's log and its public verifier key (from keys/merchant-log.json).
+    "WITNESS_LOGS": "freshmart.arnen.ai/signet-log=freshmart.arnen.ai/signet-log+b4388c8d+AW7dEieZIRMRSfdqFFgy3csqwUTq6cM1DZPOGDohwEK5"
+  },
+  "durable_objects": { "bindings": [{ "name": "WITNESS", "class_name": "WitnessObject" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["WitnessObject"] }]
+}

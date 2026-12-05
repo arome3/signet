@@ -24,6 +24,7 @@
     "ap2": "tsx scripts/ap2.ts",
     "vi": "tsx scripts/vi.ts",
     "witness": "tsx src/witness/server.ts",
+    "witness:deploy": "npx --yes wrangler@4 deploy --config src/witness/wrangler.jsonc",
     "evidence": "tsx scripts/evidence.ts",
     "web:dev": "vite --config web/vite.config.ts",
     "web:build": "vite build --config web/vite.config.ts",

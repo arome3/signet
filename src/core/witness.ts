@@ -31,6 +31,17 @@ export interface WitnessStore {
   put(origin: string, v: { size: number; root: string }): Promise<void>;
 }
 
+/** WITNESS_LOGS: "origin=vkey,origin=vkey" (a vkey contains "+" but never "=" before its key part). */
+export function parseWitnessLogs(s: string | undefined): Map<string, string> {
+  const logs = new Map<string, string>();
+  for (const x of (s ?? "").split(",").map((v) => v.trim()).filter(Boolean)) {
+    const at = x.indexOf("=");
+    if (at <= 0 || at === x.length - 1) throw new Error(`WITNESS_LOGS entry is not origin=vkey: ${x}`);
+    logs.set(x.slice(0, at), x.slice(at + 1));
+  }
+  return logs;
+}
+
 export function memoryWitnessStore(): WitnessStore {
   const m = new Map<string, { size: number; root: string }>();
   return { get: async (o) => m.get(o), put: async (o, v) => void m.set(o, v) };
