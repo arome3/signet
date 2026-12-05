@@ -8,7 +8,9 @@
   // On or after 2026-08-04 node:crypto (Ed25519 sign/verify) is on by default.
   "compatibility_date": "2026-10-13",
   "routes": [{ "pattern": "witness.arnen.ai", "custom_domain": true }],
-  "workers_dev": false,
+  // Also on workers.dev: arnen.ai has Bot Fight Mode on, which challenges calls from servers (the merchant
+  // posts its checkpoints from AWS), and workers.dev is outside the zone. The witness's name stays witness.arnen.ai.
+  "workers_dev": true,
   "preview_urls": false,
   "vars": {
     "WITNESS_NAME": "witness.arnen.ai",
