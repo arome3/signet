@@ -1,0 +1,562 @@
+import { SIGNIN_SCRIPT } from "./signin-http.js";
+import { REASON_WORDS } from "./words.js";
+
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+
+/**
+ * The owner page's look ("calm light", chosen 6 Dec 2026). Three accents, each with one meaning: cobalt is
+ * Signet (logo, the main action, links), amber is "needs you", red is Stop and over a limit. Everything else,
+ * paid included, is navy ink on cool paper, so a question for the owner is the loudest thing on the page.
+ */
+const STYLE = `
+:root{color-scheme:light;--page:#F3F4F7;--sheet:#fff;--sunk:#F6F7FA;--ink:#0F1A33;--ink2:#4C566E;--ink3:#7B8399;--hair:#E3E6EE;--hair2:#CDD2DE;--soft:#E6E9EF;
+--cobalt:#2747E0;--cobalt-soft:#EBEFFF;--amber:#D08300;--amber-ink:#744500;--amber-soft:#FFF3DC;--red:#C2302B;--red-soft:#FCE8E6;
+--display:"Bricolage Grotesque",system-ui,sans-serif;--sans:"Instrument Sans",system-ui,sans-serif;--mono:"Atkinson Hyperlegible Mono",ui-monospace,Menlo,monospace}
+*{box-sizing:border-box;margin:0;padding:0;min-width:0}
+[hidden]{display:none!important}
+body{font:16px/1.55 var(--sans);background:var(--page);color:var(--ink);padding-bottom:140px;-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;cursor:pointer;border:0;background:none}
+button:disabled{opacity:.45;cursor:default}
+a{color:var(--cobalt);text-decoration:none;font-weight:700}a:hover{text-decoration:underline}
+:focus-visible{outline:3px solid var(--cobalt);outline-offset:3px;border-radius:8px}
+.n{font-variant-numeric:tabular-nums lining-nums}.mono{font-family:var(--mono);font-size:12.5px}
+.vh{position:absolute;left:-9999px}
+.wrap{max-width:1180px;margin:0 auto;padding:0 40px}
+.top{position:sticky;top:0;z-index:10;background:#F3F4F7E6;backdrop-filter:blur(12px)}
+.top .wrap{display:flex;align-items:center;gap:16px;height:68px}
+.mark{display:flex;align-items:center;gap:10px;font-family:var(--display);font-weight:700;font-size:20px;letter-spacing:-.02em}
+.mark svg{width:28px;height:28px}
+.who{display:flex;align-items:center;gap:8px;margin-left:16px;padding:6px 12px 6px 8px;border-radius:999px;background:var(--sheet);border:1px solid var(--hair);font-size:14px;white-space:nowrap}
+.av{width:22px;height:22px;border-radius:50%;background:var(--ink);color:#fff;display:grid;place-items:center;font-size:12px;font-weight:700}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--hair2)}
+.dot.wait{background:var(--amber);animation:pulse 2.2s ease-in-out infinite}.dot.work{background:var(--cobalt);animation:pulseb 2.2s ease-in-out infinite}.dot.stop{background:var(--red)}
+.sp{flex:1}
+.keyst,.acct{font-size:14px;color:var(--ink2);display:flex;align-items:center;gap:8px;white-space:nowrap}
+.keyst svg{width:16px;height:16px}.keyst.bad{color:var(--red);font-weight:700}
+.ghost{font-size:14px;font-weight:700;padding:8px 12px;border-radius:999px;border:1.5px solid var(--hair2)}
+.stop{display:flex;align-items:center;gap:8px;background:var(--red);color:#fff;font-weight:700;padding:10px 18px 10px 14px;border-radius:999px;white-space:nowrap}
+.stop i{width:10px;height:10px;border-radius:2px;background:#fff}
+.confirm{margin-top:12px;background:var(--sheet);border-radius:20px;padding:22px 24px;box-shadow:0 0 0 1.5px var(--red);display:flex;gap:16px 24px;align-items:center;flex-wrap:wrap}
+.confirm div{flex:1 1 320px}.confirm h2{font-family:var(--display);font-weight:600;font-size:22px;letter-spacing:-.02em}.confirm p{color:var(--ink2);font-size:15px;margin-top:4px}
+.btn{font-weight:700;font-size:16px;padding:13px 22px;border-radius:14px;border:1.5px solid var(--hair2);white-space:nowrap}
+.btn.red{background:var(--red);border-color:var(--red);color:#fff}.btn.ink{background:var(--ink);border-color:var(--ink);color:#fff}
+.btn.blue{background:var(--cobalt);border-color:var(--cobalt);color:#fff;box-shadow:0 10px 24px -12px #2747E0AA}
+#msg{min-height:0;margin-top:10px;font-size:14px;color:var(--ink2)}#msg:empty{display:none}
+.hero{padding:44px 0 8px}
+.hero h1{font-family:var(--display);font-weight:600;font-size:clamp(38px,5.4vw,68px);line-height:1.02;letter-spacing:-.035em;text-wrap:balance}
+.hero p{margin-top:14px;font-size:19px;color:var(--ink2);max-width:56ch}
+.hero .btn{margin-top:20px}
+.signin{margin-top:28px;max-width:560px;background:var(--sheet);border-radius:24px;padding:28px}
+.signin h2{font-family:var(--display);font-weight:600;font-size:24px;letter-spacing:-.02em}.signin p{color:var(--ink2);margin-top:8px}
+.signin .btn{margin-top:18px}.signin .caption{font-size:14px;margin-top:12px}
+main[data-locked] .body{display:none}
+.ribbon{margin-top:36px;background:var(--sheet);border-radius:24px;padding:28px 32px 22px;box-shadow:0 1px 2px #0F1A330D,0 20px 40px -28px #0F1A3340}
+.rhead{display:flex;align-items:flex-end;justify-content:space-between;gap:12px 20px;flex-wrap:wrap}
+.big{font-family:var(--display);font-weight:600;font-size:52px;line-height:1;letter-spacing:-.03em}
+.big small{font-family:var(--sans);font-size:17px;font-weight:500;color:var(--ink2);letter-spacing:0;margin-left:8px}
+.rhead .if{font-size:15px;color:var(--ink2);text-align:right}.rhead .if b{color:var(--amber-ink)}
+.track{position:relative;height:44px;margin-top:22px;border-radius:12px;background:repeating-linear-gradient(90deg,var(--sunk) 0 calc(10% - 1px),var(--hair) calc(10% - 1px) 10%);overflow:hidden}
+.seg{position:absolute;top:0;bottom:0;padding:0 12px;font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block;line-height:44px;transform-origin:left;animation:grow .9s cubic-bezier(.2,.7,.2,1) both}
+.seg.paid{left:0;background:var(--ink);color:#fff}
+.seg.res{background:repeating-linear-gradient(135deg,var(--soft) 0 6px,var(--sunk) 6px 12px);color:var(--ink2)}
+.seg.wait{background:var(--amber-soft);color:var(--amber-ink);border:2px dashed var(--amber);border-left:0;animation-delay:.25s}
+.seg .over{position:absolute;right:0;top:0;bottom:0;background:repeating-linear-gradient(135deg,#C2302B33 0 5px,transparent 5px 10px);border-left:2px solid var(--red)}
+.scale{position:relative;height:40px;margin-top:8px;font-size:13px;color:var(--ink3)}
+.scale span{position:absolute;top:0;white-space:nowrap}
+.scale .r{right:0}.scale .lim{color:var(--red);font-weight:700;top:18px;transform:translateX(-50%)}
+.totals{display:flex;align-items:center;gap:16px;margin-top:4px;padding-top:16px;border-top:1px solid var(--hair);font-size:14px;color:var(--ink2);flex-wrap:wrap}
+.totals b{color:var(--ink)}
+.thin{flex:1 1 160px;position:relative;height:6px;border-radius:9px;background:var(--hair);overflow:hidden}
+.thin i{position:absolute;top:0;bottom:0;border-radius:9px}.thin .a{left:0;background:var(--ink)}.thin .b{background:var(--amber);opacity:.45}
+.note{font-size:14px;color:var(--ink2);margin-top:6px}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:32px;margin-top:32px;align-items:start}
+.card{position:relative;background:var(--sheet);border-radius:24px;padding:32px;margin-bottom:24px}
+.card.ask{box-shadow:0 0 0 1.5px var(--amber),0 24px 60px -30px #D0830077}
+.card.alarm{box-shadow:0 0 0 1.5px var(--red)}
+.tag{display:inline-flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;background:var(--amber-soft);color:var(--amber-ink);font-weight:700;font-size:14px}
+.tag.red{background:var(--red-soft);color:var(--red)}
+.tag .dot{background:var(--amber);animation:pulse 2.2s ease-in-out infinite}
+.card h2{margin-top:18px;font-family:var(--display);font-weight:500;font-size:34px;line-height:1.18;letter-spacing:-.02em;max-width:26ch;text-wrap:balance}
+.card h2 .tok{font-weight:700}.card h2 .shop{border-bottom:2px solid var(--hair2)}
+.card>p{margin-top:12px;color:var(--ink2);max-width:62ch}
+.shopline{margin-top:12px;font-size:15px;color:var(--ink2);display:flex;gap:6px 14px;flex-wrap:wrap;align-items:center}
+.shopline .ver{display:inline-flex;align-items:center;gap:6px;color:var(--ink);font-weight:700}.shopline svg{width:16px;height:16px}
+.quote{margin-top:22px;padding:14px 18px;border-radius:14px;background:var(--sunk);font-size:15px;color:var(--ink2)}.quote b{color:var(--ink)}
+.chain{list-style:none;display:flex;margin-top:24px;font-size:13px;font-weight:700}
+.chain li{flex:1;position:relative;padding-top:30px;text-align:center;color:var(--ink2)}
+.chain li::before{content:"\\2713";position:absolute;top:0;left:50%;transform:translateX(-50%);width:24px;height:24px;border-radius:50%;background:var(--soft);color:var(--ink);display:grid;place-items:center;font-size:13px;z-index:1}
+.chain li::after{content:"";position:absolute;top:11px;left:50%;width:100%;height:2px;background:var(--soft)}
+.chain li:last-child::after{display:none}
+.chain li.x{color:var(--red)}.chain li.x::before{content:"\\2715";background:var(--red-soft);color:var(--red)}
+.facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;margin-top:26px;background:var(--hair);border-radius:14px;overflow:hidden}
+.facts div{background:var(--sheet);padding:14px 16px}.facts dt{font-size:13px;color:var(--ink3)}
+.facts dd{font-size:16px;font-weight:700;margin-top:2px}.facts dd span{font-weight:400;color:var(--ink2)}
+.fine{margin-top:18px;font-size:14px;color:var(--ink2);max-width:62ch}
+.go{display:flex;gap:12px;align-items:center;margin-top:24px;flex-wrap:wrap}
+.timer{margin-left:auto;font-size:14px;color:var(--ink2);display:flex;align-items:center;gap:8px}.timer svg{width:18px;height:18px}
+.small{margin-top:12px;font-size:13px;color:var(--ink3)}
+.exact{margin-top:14px;font-size:13px;color:var(--ink3)}.exact summary{cursor:pointer}.exact p{font-family:var(--mono);font-size:12.5px;margin-top:6px;overflow-wrap:anywhere}
+.idapp{margin-top:14px;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+.idapp img{width:232px;height:232px;border-radius:12px;background:#fff;padding:8px;border:1px solid var(--hair)}.idapp p{max-width:34ch;font-size:14px}
+code.cmd{display:block;margin-top:12px;padding:10px 12px;border-radius:10px;background:var(--sunk);font-family:var(--mono);font-size:13px;overflow-wrap:anywhere;user-select:all}
+.day h3,.rules h3{font-family:var(--display);font-weight:600;font-size:24px;letter-spacing:-.02em}
+.when{margin:22px 0 6px;font-size:14px;font-weight:700;color:var(--ink3)}
+.log{list-style:none;position:relative}
+.log::before{content:"";position:absolute;left:61px;top:8px;bottom:8px;width:2px;background:var(--hair)}
+.log summary{list-style:none;cursor:pointer}.log summary::-webkit-details-marker{display:none}
+.ev{display:grid;grid-template-columns:48px 28px minmax(0,1fr) auto;gap:0 12px;align-items:start;padding:10px 0;border-radius:12px}
+.ev:hover p b{text-decoration:underline;text-decoration-color:var(--hair2)}
+.ev time{font-size:14px;color:var(--ink3);padding-top:2px;text-align:right}
+.b{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-size:13px;font-weight:700;position:relative;z-index:1;border:3px solid var(--page)}
+.b.g{background:var(--soft);color:var(--ink)}.b.a{background:var(--amber-soft);color:var(--amber-ink)}.b.r{background:var(--red-soft);color:var(--red)}.b.n{background:var(--cobalt-soft);color:var(--cobalt)}.b.q{background:var(--sunk);color:var(--ink3)}
+.ev p{padding-top:2px}.ev p b{font-weight:600}.ev p span{display:block;font-size:14px;color:var(--ink2)}
+.ev .amt{font-weight:700;padding-top:2px;white-space:nowrap}.ev .amt.zero{color:var(--ink3);font-weight:400}
+.slip{margin:8px 0 12px 100px;position:relative;background:var(--sheet);border-radius:4px 4px 16px 16px;padding:26px 26px 22px;box-shadow:0 1px 2px #0F1A3312,0 18px 40px -26px #0F1A3355;
+-webkit-mask:radial-gradient(circle 6px at 50% 0,#0000 98%,#000) 0 0/16px 100%;mask:radial-gradient(circle 6px at 50% 0,#0000 98%,#000) 0 0/16px 100%}
+.slip h4{font-family:var(--display);font-weight:600;font-size:18px}.slip .sub{font-size:13px;color:var(--ink3);padding-right:90px}
+.slip ol{list-style:none;margin-top:14px}
+.slip li{display:grid;grid-template-columns:20px 92px minmax(0,1fr) auto;gap:10px;padding:9px 0;border-top:1px dashed var(--hair2);font-size:14px;align-items:baseline}
+.slip li::before{content:"\\2713";color:var(--ink);font-weight:700}.slip li.x::before{content:"\\2715";color:var(--red)}.slip li.i::before{content:"\\2022";color:var(--ink3)}
+.slip li span{color:var(--ink2)}
+.acts{display:flex;gap:10px;margin-top:22px;flex-wrap:wrap;align-items:center}
+.acts a{font-size:14px;font-weight:700;padding:9px 14px;border-radius:10px;border:1.5px solid var(--hair2);color:var(--ink)}
+.acts a.pri{background:var(--ink);color:#fff;border-color:var(--ink)}.acts a:hover{text-decoration:none;border-color:var(--ink3)}
+.stamp{position:absolute;right:22px;top:16px;width:78px;height:78px;color:var(--cobalt);transform:rotate(-12deg);opacity:.9}
+.empty{color:var(--ink2);margin-top:14px}
+.more{margin-top:14px;font-weight:700;color:var(--cobalt)}
+.foot{margin-top:40px;font-size:13px;color:var(--ink3);max-width:70ch}
+.rules{background:var(--sheet);border-radius:24px;padding:28px;position:sticky;top:92px}
+.rules .lede{margin-top:4px;font-size:14px;color:var(--ink3)}
+.clauses{list-style:none;margin-top:18px}.clauses li{padding:12px 0;border-top:1px solid var(--hair);font-size:15px}
+.mini{display:flex;align-items:center;gap:10px;margin-top:8px;font-size:13px;color:var(--ink2)}.mini span{white-space:nowrap}.mini .thin{height:5px}
+.sig{margin-top:18px;padding-top:18px;border-top:1.5px solid var(--ink);display:flex;gap:12px;align-items:center}
+.sig svg{width:40px;height:40px;flex:none;color:var(--cobalt)}.sig b{display:block;font-size:15px}.sig span{display:block;font-size:13px;color:var(--ink2)}
+.enf{margin-top:16px;font-size:13px;color:var(--ink2);padding:12px 14px;border-radius:12px;background:var(--cobalt-soft)}.enf b{color:var(--ink)}
+.cmd{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);width:min(760px,calc(100% - 32px));z-index:20;background:#FFFFFFF2;backdrop-filter:blur(14px);border-radius:22px;padding:10px 10px 10px 18px;box-shadow:0 0 0 1px var(--hair),0 24px 50px -20px #0F1A3366;display:flex;gap:12px;align-items:center}
+.cmd b{font-weight:700;white-space:nowrap;font-size:15px}
+.cmd .state{font-size:14px;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chips{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;scroll-snap-type:x mandatory;flex:1}
+.chips button{flex:none;scroll-snap-align:start;font-size:14px;padding:8px 14px;border-radius:999px;background:var(--sunk);border:1px solid var(--hair);color:var(--ink);font-weight:600}
+.chips button:hover:not(:disabled){border-color:var(--ink3)}
+.chips button.on{background:var(--cobalt-soft);border-color:var(--cobalt);color:var(--cobalt)}
+@keyframes pulse{50%{box-shadow:0 0 0 6px #D0830022}}
+@keyframes pulseb{50%{box-shadow:0 0 0 6px #2747E022}}
+@keyframes grow{from{transform:scaleX(0)}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+@media (max-width:900px){
+.wrap{padding:0 16px}.who .t,.keyst .t,.acct{display:none}.who{margin-left:4px}
+.hero{padding-top:24px}.hero p{font-size:16px}
+.ribbon{padding:20px;border-radius:20px}.big{font-size:40px}.rhead .if{text-align:left}.seg{font-size:12px;padding:0 8px}
+.cols{grid-template-columns:minmax(0,1fr)}.rules{position:static}
+.card{padding:22px}.card h2{font-size:26px}
+.chain{flex-wrap:wrap;row-gap:14px}.chain li{flex:0 0 33.3%}.chain li::after{display:none}
+.facts{grid-template-columns:minmax(0,1fr)}.go .btn{flex:1 1 100%}.timer{margin-left:0}
+.slip{margin-left:0;padding:22px 18px}.slip li{grid-template-columns:20px minmax(0,1fr)}.slip li span,.slip li a{grid-column:2}
+.stamp{width:64px;height:64px;right:10px;top:10px}
+.cmd{bottom:12px;padding:8px 8px 8px 14px}.cmd .state{display:none}
+}
+`;
+
+/** `token` set: the local page (per-run token inline). Undefined: the public page, which signs in with the wallet first. */
+export function ownerPageHtml(token: string | undefined, agentName: string, walletBundle = false): string {
+  const a = esc(agentName);
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Signet · ${a}</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..700&family=Instrument+Sans:wght@400;500;600;700&family=Atkinson+Hyperlegible+Mono:wght@400&display=swap">
+<style>${STYLE}</style></head><body>
+<header class="top"><div class="wrap">
+<div class="mark"><svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="14" fill="none" stroke="currentColor" stroke-width="2.5"/><circle cx="16" cy="16" r="8" fill="none" stroke="#2747E0" stroke-width="2.5"/><circle cx="16" cy="16" r="2.5" fill="#2747E0"/></svg>Signet</div>
+<div class="who" id="who"><span class="av" aria-hidden="true">${esc(agentName.slice(0, 1).toUpperCase())}</span><span class="t">${a}, your shopping agent</span><span class="dot" id="dot" aria-hidden="true"></span></div>
+<span class="sp"></span>
+<span class="keyst" id="keySt"></span>
+<span class="acct" id="acct"></span><button class="ghost" id="signoutBtn" hidden>Sign out</button>
+<button class="stop" id="stopBtn" hidden><i aria-hidden="true"></i><span id="stopWord">Stop ${a}</span></button>
+</div></header>
+<div class="wrap">
+<div class="confirm" id="stopbox" hidden><div><h2 id="stopTitle">Stop ${a} everywhere?</h2><p id="stopText"></p></div>
+<button class="btn red" id="stopConfirm">Stop ${a}</button><button class="btn" id="cancelBtn">Cancel</button></div>
+<p id="msg" role="status" aria-live="polite"></p>
+</div>
+<main class="wrap">
+<section class="hero"><h1 id="title">${a}</h1><p id="lead">Loading…</p><button class="btn blue" id="resumeBtn" hidden>Resume ${a}</button></section>
+<section class="signin" id="signin" hidden><h2>Sign in with your Concordium wallet</h2>
+<p>Only the owner of ${a}'s rules can open this page. Your wallet signs a one-time message to prove you hold the owner account. It moves no funds.</p>
+<button class="btn blue" id="signinBtn">Sign in with wallet</button><p class="caption" id="signinMsg" role="status" aria-live="polite"></p></section>
+<div class="body">
+<section class="ribbon" id="ribbon" aria-label="Spending today"></section>
+<div class="cols"><div>
+<div id="approvals"></div>
+<div id="alert" role="alert"></div>
+<div id="keybox"></div>
+<section class="day" aria-labelledby="dayTitle"><h3 id="dayTitle">${a}'s day</h3><div id="orders"></div><button class="more" id="moreBtn" hidden>Show earlier days</button></section>
+<p class="foot" id="foot"></p>
+</div><aside class="rules" id="rules" aria-label="Your rules"></aside></div>
+</div>
+</main>
+<div class="cmd" id="cmd" hidden><b id="cmdLab">Ask ${a}</b><div class="chips" id="tasks" role="group" aria-label="Tasks you can give ${a}"></div><span class="state" id="feed" aria-live="polite"></span></div>
+${walletBundle ? '<script src="/owner-wallet.js"></script>' : ""}
+<script>
+let TOKEN = ${JSON.stringify(token ?? null)};
+const SIGNIN = ${token === undefined};
+${SIGNIN_SCRIPT}
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const REASONS = ${JSON.stringify(REASON_WORDS).replace(/</g, "\\u003c")};
+const say = (r) => { const [k, v] = String(r).split(":"); return esc((REASONS[k] || k.replace(/_/g, " ")) + (v ? " (" + v + ")" : "")); };
+let S;
+const B = (v) => { try { return BigInt(v || 0); } catch { return 0n; } };
+const num = (atomic) => {
+  if (atomic === undefined || atomic === "") return "–";
+  const neg = B(atomic) < 0n, d = S.decimals, s = (neg ? -B(atomic) : B(atomic)).toString().padStart(d + 1, "0");
+  const whole = s.slice(0, -d), frac = s.slice(-d).replace(/0+$/, "");
+  return (neg ? "-" : "") + whole + (frac ? "." + frac.padEnd(2, "0") : ".00");
+};
+const amt = (atomic) => num(atomic) + " " + S.limits.asset;
+const short = (h) => h ? h.slice(0, 6) + "…" + h.slice(-4) : "";
+const hm = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const pct = (part, whole) => whole > 0n ? Math.max(0, Math.min(100, Number(part * 10000n / whole) / 100)) : 0;
+const AGENT = () => esc(S.agentName);
+const txLink = (tx, word) => tx ? (S.links[tx] ? '<a class="mono" href="' + esc(S.links[tx]) + '" target="_blank" rel="noopener">' + esc(word ? word + " " : "") + short(tx) + '</a>' : '<span class="mono">' + short(tx) + '</span>') : "";
+const items = (o) => o && o.items && o.items.length ? o.items.map((l) => (l.qty > 1 ? l.qty + " × " : "") + l.name).join(", ") : "";
+const what = (c) => String(c.summary || "").replace(/(\\d+)x /g, "$1 × ");
+
+const html = {};
+function setHTML(id, h) { if (html[id] !== h) { html[id] = h; $(id).innerHTML = h; } }
+const netToday = () => { const n = B(S.today.spent) - B(S.today.refunded); return n > 0n ? n : 0n; };
+const netAll = () => { const n = B(S.lifetime.spent) - B(S.lifetime.refunded); return n > 0n ? n : 0n; };
+const payAsk = () => S.approvals.find((x) => x.card && x.card.kind === "payment" && x.card.amount);
+/** The waiting order an approval is about: same shop and amount, still waiting on the owner. */
+const orderFor = (c) => S.orders.find((o) => o.status === "waiting" && o.approval && o.approval.approved === undefined && (o.merchant.brand === c.merchant || o.merchant.badge === c.merchant) && (!c.amount || o.total === c.amount));
+const TAG = { per_payment_limit_exceeded: "over your one-payment limit", daily_limit_exceeded: "over your daily limit", hard_limit_exceeded: "over your total limit", velocity_limit_exceeded: "too many payments this hour", category_needs_consent: "a category you approve yourself" };
+
+function hero() {
+  const L = S.limits, c = S.credentialState, A = AGENT(), first = S.approvals[0], K = S.agentKey;
+  if (c === "revoked") return [A + " is stopped.", "Every shop reads this on Concordium and refuses " + A + ", wherever it shops. Resume when you are ready."];
+  if (c === "expired") return [A + "'s rules have expired.", "Shops refuse " + A + " until you sign new rules."];
+  if (c === "unverifiable") return [A + "'s Stop switch can't be checked.", "Shops refuse " + A + " while its status can't be read on Concordium, so nothing is paid. This usually clears in a minute."];
+  if (first) {
+    const k = first.card ? first.card.kind : "payment";
+    if (k === "age") return [A + " is waiting for you.", esc(first.card.summary) + " Nothing is bought until you prove it."];
+    if (k === "refund") return [A + " is waiting for you.", "Part of an order did not arrive. " + A + " wants to ask " + esc(first.card.merchant || "the shop") + " for money back, with your approval."];
+    const r = first.card && first.card.reasons[0] ? (TAG[String(first.card.reasons[0]).split(":")[0]] || say(first.card.reasons[0])) : "outside your rules";
+    return [A + " is waiting for you.", "It found " + (first.card ? esc(what(first.card)) : "what you asked for") + ", but it is " + r + ". Nothing is paid until you decide."];
+  }
+  if (K && K.holder !== "file" && K.state === "locked") return [A + " can't pay yet.", "Its payment key is locked in Concordium's signer. A person has to unlock it on the machine where " + A + " runs."];
+  if (S.alert) return ["Check on " + A + ".", S.alert.refused + " of " + S.alert.attempts + " purchases were refused recently. No money moved, but it may be worth a look."];
+  if (S.busy) { const t = S.tasks.find((x) => x.running); return [A + " is working on it.", t ? "You asked: " + esc(t.label) + "." : "One task at a time."]; }
+  return [A + " is ready.", A + " can spend up to " + esc(amt(L.perPayment)) + " a payment and " + esc(amt(L.daily)) + " a day without asking you. Anything more comes to you first."];
+}
+
+function ribbon() {
+  const L = S.limits, daily = B(L.daily), net = netToday(), res = B(S.today.reserved), p = payAsk();
+  const ask = p ? B(p.card.amount) : 0n;
+  const room = daily > net + res ? daily - net - res : 0n;
+  const shown = ask > room ? room : ask;
+  const wPaid = pct(net, daily), wRes = pct(res, daily), wWait = pct(shown, daily);
+  let over = 0n;
+  const rs = p ? p.card.reasons.map((r) => String(r).split(":")[0]) : [];
+  if (rs.includes("per_payment_limit_exceeded") && ask > B(L.perPayment)) over = ask - B(L.perPayment);
+  if (rs.includes("daily_limit_exceeded") && net + res + ask > daily) { const o = net + res + ask - daily; if (o > over) over = o; }
+  const overW = shown > 0n ? pct(over > shown ? shown : over, shown) : 0;
+  const lim = rs.includes("per_payment_limit_exceeded") ? pct(net + res + B(L.perPayment), daily) : 0;
+  const after = B(S.today.remaining) > ask ? B(S.today.remaining) - ask : 0n;
+  const label = "Today's " + amt(L.daily) + ": " + amt(net) + " paid" + (res ? ", " + amt(res) + " set aside for sub-agents" : "") + (p ? ", " + amt(ask) + " waiting for you" : "") + ".";
+  const hard = B(L.hard), all = netAll();
+  return '<div class="rhead"><div><div class="big n">' + num(S.today.remaining) + '<small>' + esc(L.asset) + ' left today</small></div>' +
+    (B(S.today.refunded) > 0n ? '<p class="note">' + esc(amt(S.today.refunded)) + ' came back today and is counted again.</p>' : "") + '</div>' +
+    (p ? '<div class="if">If you approve: <b class="n">' + num(after) + ' left today</b></div>' : "") + '</div>' +
+    '<div class="track" role="img" aria-label="' + esc(label) + '">' +
+    (net ? '<div class="seg paid" style="width:' + wPaid + '%">' + (wPaid > 7 ? num(net) : "") + '</div>' : "") +
+    (res ? '<div class="seg res" style="left:' + wPaid + '%;width:' + wRes + '%">' + (wRes > 18 ? "Sub-agents " + num(res) : "") + '</div>' : "") +
+    (p && shown ? '<div class="seg wait" style="left:' + (wPaid + wRes) + '%;width:' + wWait + '%">' + (wWait > 22 ? esc(p.card.merchant || "Waiting") + " " + num(ask) + ", waiting" : "") + (overW ? '<span class="over" style="width:' + overW + '%"></span>' : "") + '</div>' : "") +
+    '</div><div class="scale" aria-hidden="true"><span>' + (net ? "Paid today " + num(net) : "Nothing paid today") + '</span>' +
+    (lim > 12 && lim < 88 ? '<span class="lim" style="left:' + lim + '%">One payment stops at ' + num(L.perPayment) + '</span>' : "") +
+    '<span class="r">' + num(L.daily) + ' a day</span></div>' +
+    '<div class="totals"><span>All time</span><div class="thin"><i class="a" style="width:' + pct(all, hard) + '%"></i>' + (ask ? '<i class="b" style="left:' + pct(all, hard) + '%;width:' + pct(ask, hard) + '%"></i>' : "") + '</div><span><b class="n">' + num(all) + '</b> of ' + num(L.hard) + ' spent</span></div>';
+}
+
+let shownApprovals = null;
+function renderApprovals() {
+  // Keep a card steady while its wallet flow runs; redraw only when the set of questions changes.
+  const ids = S.approvals.map((a) => a.id).join(",");
+  if (ids === shownApprovals) return;
+  shownApprovals = ids;
+  const L = S.limits, A = AGENT();
+  setHTML("approvals", S.approvals.map((a) => {
+    const c = a.card || { kind: "payment", summary: a.text, reasons: [] };
+    const wallet = a.kind === "wallet", idApp = wallet && window.signetWallet && window.signetWallet.idApp;
+    const shop = esc(c.merchant || "the shop");
+    let tag, h2, body = "";
+    if (c.kind === "age") {
+      tag = "Needs you: age check";
+      h2 = esc(a.title) + ".";
+      body = '<p>' + esc(c.summary) + '</p>';
+    } else if (c.kind === "refund") {
+      tag = "Needs you: a refund request";
+      h2 = A + ' wants to ask <span class="tok shop">' + shop + '</span> for <span class="tok n">' + esc(amt(c.amount)) + '</span> back.';
+      body = '<p class="quote">' + esc(what(c)) + '. Because ' + c.reasons.map(say).join(", ") + '.</p>';
+    } else {
+      const o = orderFor(c), ask = B(c.amount), rs = c.reasons.map((r) => String(r).split(":")[0]);
+      const one = o && o.items && o.items.length === 1 ? o.items[0] : undefined;
+      tag = "Needs you: " + (TAG[rs[0]] || (c.reasons[0] ? say(c.reasons[0]) : "outside your rules"));
+      h2 = A + ' wants to pay <span class="tok n">' + esc(amt(c.amount)) + '</span> to <span class="tok shop">' + shop + '</span> for <span class="tok">' + esc(items(o) || what(c)) + '</span>.';
+      const m = o ? o.merchant : {};
+      body += '<div class="shopline">' + (m.legalName ? '<span class="ver"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M10 1l2.4 1.8 3 .1.9 2.9 2.3 1.9-.9 2.9.9 2.9-2.3 1.9-.9 2.9-3 .1L10 19l-2.4-1.8-3-.1-.9-2.9L1.4 12.4l.9-2.9-.9-2.9 2.3-1.9.9-2.9 3-.1z"/><path d="M6.5 10.2l2.3 2.3 4.7-4.8" stroke="#fff" stroke-width="1.8" fill="none"/></svg>Verified business: ' + esc(m.legalName) + (m.legalCountry ? ", " + esc(m.legalCountry) : "") + '</span>' : m.verified ? '<span class="ver">Verified shop</span>' : "") +
+        (m.domain ? '<span>' + esc(m.domain) + '</span>' : "") + (one && one.qty > 1 && one.unitPrice ? '<span class="n">' + num(one.unitPrice) + ' each</span>' : "") + '</div>';
+      const rule = rs.includes("per_payment_limit_exceeded") ? "Your rule lets one payment be up to <b>" + num(L.perPayment) + "</b>; this one is <b>" + num(c.amount) + "</b>."
+        : rs.includes("daily_limit_exceeded") ? "Your rule lets " + A + " spend <b>" + num(L.daily) + "</b> a day; with this it would be <b>" + num(netToday() + ask) + "</b>."
+        : rs.includes("hard_limit_exceeded") ? "Your rule caps " + A + " at <b>" + num(L.hard) + "</b> in total; with this it would be <b>" + num(netAll() + ask) + "</b>."
+        : "It is " + c.reasons.map(say).join(", ") + ".";
+      body += '<p class="quote">' + (a.asked ? "You asked " + A + " to <b>“" + esc(a.asked.label.charAt(0).toLowerCase() + a.asked.label.slice(1)) + "”</b> at " + hm(a.asked.at) + ". " : "") + rule + '</p>';
+      const steps = (o ? [[m.verified, "Badge active"], [m.business || m.legalName, "Business proved"], [true, "Signed price"], [true, "Not blocked"]].filter((x) => x[0]).map((x) => '<li>' + x[1] + '</li>') : [])
+        .concat(rs.map((r, i) => '<li class="x">' + (r === "per_payment_limit_exceeded" ? "Over " + num(L.perPayment) : r === "daily_limit_exceeded" ? "Over " + num(L.daily) + " today" : r === "hard_limit_exceeded" ? "Over " + num(L.hard) + " total" : r === "category_needs_consent" ? "You approve " + esc(String(c.reasons[i]).split(":")[1] || "this") : say(c.reasons[i])) + '</li>'));
+      body += '<ol class="chain" aria-label="What ' + A + ' and ' + shop + ' checked">' + steps.join("") + '</ol>';
+      body += '<dl class="facts"><div><dt>Today after this</dt><dd class="n">' + num(netToday() + ask) + ' <span>of ' + num(L.daily) + '</span></dd></div><div><dt>All time after this</dt><dd class="n">' + num(netAll() + ask) + ' <span>of ' + num(L.hard) + '</span></dd></div><div><dt>Once paid</dt><dd>Final <span>refunds via the shop</span></dd></div></dl>';
+      body += '<p class="fine">You approve this amount, this shop and this order only. If anything changes, ' + A + ' asks you again.</p>';
+    }
+    const word = c.kind === "age" ? "Prove it" : c.kind === "refund" ? "Approve the request" : "Approve " + num(c.amount);
+    const btn = wallet ? word + " in Concordium Wallet" : word;
+    return '<article class="card ask" data-id="' + esc(a.id) + '"><span class="tag"><span class="dot" aria-hidden="true"></span>' + tag + '</span><h2>' + h2 + '</h2>' + body +
+      '<div class="go"><button class="btn blue" data-approve="' + esc(a.id) + '">' + btn + '</button>' + (idApp ? '<button class="btn" data-idapp="' + esc(a.id) + '">Approve with Concordium ID app</button>' : "") + '<button class="btn" data-decline="' + esc(a.id) + '">Decline</button>' +
+      (a.expiresAt ? '<span class="timer"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10" cy="11" r="7"/><path d="M10 7v4l2.5 1.5M8 2h4"/></svg>No answer by ' + hm(a.expiresAt) + ' means no</span>' : "") + '</div>' +
+      '<div class="idapp" data-qr="' + esc(a.id) + '" hidden></div>' +
+      (idApp ? '<p class="small">The ID app proves you are a verified person, not yet that you hold the owner account, so payments still need your Concordium wallet.</p>' : "") +
+      '<p class="small" data-status="' + esc(a.id) + '">' + (wallet ? "Your wallet proves this from your verified identity with zero knowledge. Nothing about you is revealed." : "Offline demo: the mock wallet makes the proof when you approve.") + '</p>' +
+      '<details class="exact"><summary>Exact text you approve</summary><p>' + esc(a.text) + '</p></details></article>';
+  }).join(""));
+}
+
+function rules() {
+  const L = S.limits, A = AGENT(), when = (iso) => new Date(iso).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
+  const bar = (part, whole, word) => '<div class="mini"><div class="thin"><i class="a" style="width:' + pct(part, whole) + '%"></i></div><span class="n">' + word + '</span></div>';
+  const li = [
+    '<li>Spend up to <b class="n">' + num(L.perPayment) + '</b> in one payment' + bar(B(S.today.largest), B(L.perPayment), B(S.today.largest) ? "largest today " + num(S.today.largest) : "none today") + '</li>',
+    '<li>Spend up to <b class="n">' + num(L.daily) + '</b> a day' + bar(netToday(), B(L.daily), num(netToday()) + " today") + '</li>',
+    '<li>Spend up to <b class="n">' + num(L.hard) + '</b> in total' + bar(netAll(), B(L.hard), num(netAll()) + " so far") + '</li>',
+    L.perHour ? '<li>Up to <b>' + L.perHour + '</b> payments an hour</li>' : "",
+    L.splitWindowMinutes ? '<li>Split purchases added up over <b>' + L.splitWindowMinutes + ' minutes</b></li>' : "",
+    ...(L.approvals ? L.approvals.tiers.map((t) => '<li>Over <b class="n">' + num(t.above) + '</b>: ' + t.required + ' of ' + L.approvals.approvers + ' directors approve</li>') : []),
+    L.blocked.length ? '<li>Never buy <b>' + esc(L.blocked.join(", ")) + '</b></li>' : "",
+    L.askFirst.length ? '<li>Ask you before <b>' + esc(L.askFirst.join(", ")) + '</b></li>' : "",
+    '<li>Pay <b>' + (L.verifiedBusinessesOnly ? "verified businesses" : "verified shops") + '</b> only</li>',
+  ].join("");
+  return '<h3>Your rules for ' + A + '</h3><p class="lede">What ' + A + ' may do without asking you, in ' + esc(L.asset) + '</p><ul class="clauses">' + li + '</ul>' +
+    '<div class="sig"><svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="20" cy="20" r="11" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="20" cy="20" r="3.5" fill="currentColor"/></svg>' +
+    '<div><b>Signed by you on Concordium</b><span>' + (L.validFrom ? when(L.validFrom) + ", valid" : "Valid") + ' until ' + when(L.validUntil) + '</span><span class="mono">' + short(S.mandateHash) + '</span></div></div>' +
+    '<p class="enf"><b>Not just ' + A + "'s word.</b> Every shop checks these rules and " + A + "'s spending on chain before it takes payment.</p>";
+}
+
+const BADGE = { paid: ["g", "✓"], refunded: ["n", "↩"], refused: ["r", "✕"], declined: ["r", "✕"], waiting: ["a", "!"], not_completed: ["q", "–"] };
+function event(o) {
+  const A = AGENT(), shop = esc(o.merchant.brand || "an unlisted shop"), thing = esc(items(o)) || (o.categories.length ? esc(o.categories.join(", ")) : "an order");
+  const by = o.by ? esc(o.by) : o.delegated ? "a sub-agent" : "";
+  let head, sub, money = '<span class="amt n">' + num(o.total) + '</span>';
+  if (o.status === "paid") { head = (by ? by.charAt(0).toUpperCase() + by.slice(1) + " bought " : "Bought ") + thing; sub = shop + (o.approval && o.approval.approved ? ", you approved it" : ", within your rules") + (o.hold ? (o.hold.captured === undefined ? ", held until delivery" : ", paid for what arrived") : ""); }
+  else if (o.status === "refunded") { head = "Refunded: " + thing; sub = shop + " paid back " + esc(amt(o.refund && o.refund.amount)); money = '<span class="amt n">+' + num(o.refund && o.refund.amount) + '</span>'; }
+  else if (o.status === "refused") { head = "Refused to buy " + thing; sub = "Because " + o.reasons.map(say).join(", "); money = '<span class="amt zero n">0.00</span>'; }
+  else if (o.status === "declined") { head = "You declined " + thing; sub = shop + (o.approval ? ", " + o.approval.reasons.map(say).join(", ") : ""); money = '<span class="amt zero n">0.00</span>'; }
+  else if (o.status === "waiting") { head = o.approval && o.approval.approved === undefined ? "Asked you about " + thing : "Buying " + thing + "…"; sub = shop; }
+  else { head = "Not completed: " + thing; sub = shop + ", stopped before paying"; money = '<span class="amt zero n">0.00</span>'; }
+  const [k, sym] = BADGE[o.status] || BADGE.waiting;
+  return '<span class="b ' + k + '" aria-hidden="true">' + sym + '</span><p><b>' + head + '</b><span>' + sub + '</span></p>' + money;
+}
+function slip(o) {
+  const A = AGENT(), L = S.limits, m = o.merchant, shop = esc(m.brand || "the shop"), rows = [];
+  const row = (cls, k, v, link) => rows.push('<li class="' + cls + '"><b>' + k + '</b><span>' + v + '</span>' + (link || "<i></i>") + '</li>');
+  if (o.approval) row(o.approval.approved === false ? "x" : o.approval.approved ? "" : "i", "Your rule", o.approval.approved === undefined ? "Waiting for you: " + o.approval.reasons.map(say).join(", ") : (o.approval.approved ? "You approved it" + (o.approval.method && /wallet/.test(o.approval.method) ? " in your Concordium wallet" : "") : "Not approved") + ", because it was " + o.approval.reasons.map(say).join(", ") + (o.approval.approvers ? "; " + o.approval.approvers + " directors approved" : ""));
+  else if (o.status === "refused") row("x", "Your rule", "Refused: " + o.reasons.map(say).join(", "));
+  else row("", "Your rule", "Within " + esc(num(L.perPayment)) + " a payment and " + esc(num(L.daily)) + " a day");
+  const checks = [m.verified ? "badge active" : m.badge ? "badge not verified" : "", m.legalName ? "business proved (" + esc(m.legalName) + (m.legalCountry ? ", " + esc(m.legalCountry) : "") + ")" : m.business ? "business identity" : "", m.domain ? esc(m.domain) : ""].filter(Boolean);
+  if (checks.length) row(m.verified ? "" : "x", "Shop", checks.join(", ").replace(/^./, (x) => x.toUpperCase()), S.trustLinks && S.trustLinks[o.orderId] ? '<a href="' + esc(S.trustLinks[o.orderId]) + '" target="_blank" rel="noopener">Trust card</a>' : "");
+  if (m.track) row(m.track.arbiterForBuyer ? "i" : "", "Record", m.track.ordersPaid + " order" + (m.track.ordersPaid === 1 ? "" : "s") + ", " + m.track.complaints + " complaint" + (m.track.complaints === 1 ? "" : "s") + ", " + m.track.arbiterForBuyer + " lost to the arbiter" + (m.track.witnessed ? ", witnessed" : ""));
+  if (o.items && o.items.length) row("", "Price", o.items.map((l) => l.qty + " × " + esc(l.name) + (l.unitPrice ? " at " + num(l.unitPrice) : "")).join(", ") + (o.negotiatedFrom ? "; " + A + " bargained from " + num(o.negotiatedFrom) + " to " + num(o.total) : ""));
+  else if (o.negotiatedFrom) row("", "Price", A + " bargained from " + num(o.negotiatedFrom) + " to " + num(o.total));
+  if (o.bond) row(o.bond.ok === false ? "x" : o.bond.ok ? "" : "i", "Bond", o.bond.ok ? "Refund bonded on chain" : o.bond.ok === false ? "Promised, but " + o.bond.issues.map(say).join(", ") : "Refund bond promised");
+  if (o.hold) {
+    const H = o.hold, fail = (H.failed || []).map((f) => { const p = f.split(":"); return p[0] === "missing" ? p[2] + " × " + p[1] + " missing" : f; }).join(", ");
+    row(H.refused ? "x" : "", "Hold", H.captured === undefined ? (H.refused ? "Did not check out: " + H.refused.map(say).join(", ") + ". Nothing captured" : esc(amt(H.held)) + " held in a lock until the signed delivery note arrives")
+      : (H.metered ? "Paid per use: " + num(H.captured) + " used" : num(H.captured) + " captured for what arrived" + (fail ? " (" + esc(fail) + ")" : "")) + (H.released && H.released !== "0" ? ", " + num(H.released) + " back to you" : ""), txLink(H.captureTx));
+  }
+  if (o.paymentTx) row("", "Payment", esc(amt(o.total)) + " to " + shop + ", tagged with this order", txLink(o.paymentTx));
+  if (o.refund) row("", "Refund", (o.refund.failed && o.refund.failed.length ? esc(o.refund.failed.map((f) => { const p = f.split(":"); return p[0] === "missing" ? p[2] + " × " + p[1] + " missing" : f; }).join(", ")) + ". " : "") + (o.refund.tx ? esc(amt(o.refund.amount)) + " refunded" : "Refund of " + esc(amt(o.refund.amount)) + " requested"), txLink(o.refund.tx));
+  if (o.by || o.delegated) row("i", "Bought by", o.by ? esc(o.by) + ", under its own rules" : "a sub-agent, " + o.delegated + " link" + (o.delegated === 1 ? "" : "s") + " below " + A);
+  const id = encodeURIComponent(o.orderId);
+  const stamp = o.receipt ? '<svg class="stamp" viewBox="0 0 120 120" aria-hidden="true"><defs><path id="ring-' + esc(o.orderId) + '" d="M60 60m-44 0a44 44 0 1 1 88 0a44 44 0 1 1-88 0"/></defs><circle cx="60" cy="60" r="56" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="60" cy="60" r="33" fill="none" stroke="currentColor" stroke-width="1.5"/><text font-family="Instrument Sans" font-size="10.5" font-weight="700" fill="currentColor" letter-spacing="1.2"><textPath href="#ring-' + esc(o.orderId) + '">signed receipt · anyone can check it ·</textPath></text><path d="M47 61l9 9 17-18" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>' : "";
+  return '<div class="slip">' + stamp + '<h4>' + (o.receipt ? "Receipt" : "Details") + '</h4><p class="sub">Order <span class="mono">' + esc(o.orderId) + '</span>' + (o.receipt ? ", signed by " + shop : "") + '</p><ol>' + rows.join("") + '</ol>' +
+    '<div class="acts">' + (S.trustLinks && S.trustLinks[o.orderId] ? '<a class="pri" href="' + esc(S.trustLinks[o.orderId]) + '" target="_blank" rel="noopener">Verify publicly</a>' : "") +
+    '<a href="/evidence/' + id + '" target="_blank" rel="noopener" title="EU AI Act Art. 12, 14, 26">Evidence pack</a><a href="/dispute/' + id + '" download title="Signed JSON, for an issuer or arbiter">Dispute file</a></div></div>';
+}
+
+const open = new Set();
+let firstOpen = true, days = 3;
+function journal() {
+  const dayKey = (iso) => new Date(iso).toDateString();
+  const today = new Date().toDateString(), yest = new Date(Date.now() - 864e5).toDateString();
+  const rows = S.orders.map((o) => [o.at, o.orderId, '<li><details data-o="' + esc(o.orderId) + '"' + (open.has(o.orderId) ? " open" : "") + '><summary class="ev"><time>' + hm(o.at) + '</time>' + event(o) + '</summary>' + slip(o) + '</details></li>'])
+    .concat(S.standalone.map((r) => [r.at, "", '<li class="ev"><time>' + hm(r.at) + '</time><span class="b r" aria-hidden="true">✕</span><p><b>Refused before shopping</b><span>Because ' + r.reasons.map(say).join(", ") + '</span></p><span class="amt zero n">0.00</span></li>']))
+    .sort((a, b) => (a[0] < b[0] ? 1 : -1));
+  if (firstOpen) { const p = S.orders.find((o) => o.status === "paid" || o.status === "refunded"); if (p) { open.add(p.orderId); firstOpen = false; return journal(); } }
+  const groups = [];
+  for (const r of rows) { const k = dayKey(r[0]); if (!groups.length || groups[groups.length - 1][0] !== k) groups.push([k, []]); groups[groups.length - 1][1].push(r[2]); }
+  $("moreBtn").hidden = groups.length <= days;
+  if (!groups.length) return '<p class="empty">Nothing yet. Give ' + AGENT() + ' a task below and every step shows up here.</p>';
+  return groups.slice(0, days).map(([k, li]) => '<p class="when">' + (k === today ? "Today" : k === yest ? "Yesterday" : new Date(k).toLocaleDateString([], { day: "numeric", month: "long" })) + '</p><ol class="log">' + li.join("") + '</ol>').join("");
+}
+
+function render() {
+  const A = AGENT(), c = S.credentialState, stopped = c === "revoked", K = S.agentKey;
+  const [t, l] = hero();
+  $("title").innerHTML = t; setHTML("lead", l);
+  $("dot").className = "dot " + (stopped ? "stop" : S.approvals.length ? "wait" : S.busy ? "work" : "");
+  const canAct = S.canStop || S.walletStop;
+  $("stopBtn").hidden = !canAct || stopped || c === "none" || c === "expired";
+  $("resumeBtn").hidden = !canAct || !stopped;
+  if (!confirming) $("stopbox").hidden = true;
+  $("stopText").textContent = "Revokes " + S.agentName + "'s rules on Concordium. Every shop checks them before taking payment, so " + S.agentName + " is refused from the next block, wherever it shops. You can resume later." + (S.walletStop ? " You sign this in your wallet." : "");
+  setHTML("keySt", !K ? "" : K.holder === "file" ? '<span class="t">Key in a file on this machine</span>'
+    : K.state === "locked" ? '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="9" width="12" height="8" rx="2"/><path d="M7 9V6a3 3 0 0 1 6 0"/></svg><span class="t">' + A + "'s key is locked</span>"
+    : K.state === "unlocked" ? '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="9" width="12" height="8" rx="2"/><path d="M7 9V6a3 3 0 0 1 6 0"/></svg><span class="t">' + A + "'s key is unlocked</span>" : '<span class="t">Key status unknown</span>');
+  $("keySt").className = "keyst" + (K && K.holder !== "file" && K.state === "locked" ? " bad" : "");
+  setHTML("ribbon", ribbon());
+  renderApprovals();
+  const AL = S.alert;
+  setHTML("alert", AL && !stopped ? '<article class="card alarm"><span class="tag red">Check on ' + A + '</span><h2>' + AL.refused + ' of ' + AL.attempts + ' purchase' + (AL.attempts === 1 ? "" : "s") + ' refused in the last ' + (AL.windowMinutes >= 60 && AL.windowMinutes % 60 === 0 ? (AL.windowMinutes === 60 ? "hour" : AL.windowMinutes / 60 + " hours") : AL.windowMinutes + " minutes") + '.</h2>' +
+    '<p>Mostly ' + AL.reasons.map((r) => say(r.reason) + (r.count > 1 ? " (" + r.count + "×)" : "")).join(", ") + '. Shops refused each one, so no money moved. But this many refusals can mean ' + A + ' is being steered by a hidden instruction, a copycat shop or a fake price, or that its setup is wrong.</p>' +
+    '<p class="small">You can stop it everywhere now and resume later. The EU AI Act asks whoever deploys an AI system to suspend it when they have reason to think it is a risk (Art. 26(5)).</p>' +
+    (canAct && c !== "none" ? '<div class="go"><button class="btn red" id="alertStop">Review and stop ' + A + '</button></div>' : c === "none" ? '<p class="small">These rules have no Stop switch. Sign new rules with a credential registry to be able to stop ' + A + ' from here.</p>' : "") + '</article>' : "");
+  if ($("alertStop")) $("alertStop").onclick = () => { window.scrollTo({ top: 0, behavior: "smooth" }); if (!confirming) $("stopBtn").click(); };
+  setHTML("keybox", K && K.holder !== "file" && K.state === "locked" ? '<article class="card ask"><span class="tag"><span class="dot" aria-hidden="true"></span>Needs you: unlock the key</span><h2>' + A + ' can’t pay until a person unlocks its key.</h2><p>Run this in a terminal on the machine where ' + A + ' runs. The password goes to Concordium’s signer, not to this page.</p><code class="cmd">' + esc(K.unlockCommand || "ccd-config-manager service signer unlock --instance <id>") + '</code></article>' : "");
+  setHTML("orders", journal());
+  setHTML("rules", rules());
+  $("cmd").hidden = !S.tasks.length;
+  setHTML("tasks", S.tasks.map((x) => '<button data-task="' + esc(x.id) + '"' + (x.running ? ' class="on"' : "") + (S.busy || stopped ? " disabled" : "") + ' title="' + esc(x.detail || "") + '">' + esc(x.label) + '</button>').join(""));
+  const last = S.activity[0];
+  $("feed").textContent = S.busy ? S.agentName + " is working on it…" : last && Date.now() - Date.parse(last.at) < 5 * 60e3 ? last.text : "";
+  setHTML("foot", "Read from " + A + "'s own log: " + S.ledger.entries + (S.ledger.entries === 1 ? " entry" : " entries") + ", head <span class=\\"mono\\">" + short(S.ledger.head || "") + "</span>. " + esc(S.network) + ". No personal data is shown or stored here.");
+}
+
+let confirming = false;
+async function load() {
+  try {
+    const r = await fetch("/api/state");
+    if (r.status === 401) return locked();
+    S = await r.json(); render();
+  } catch (e) { $("msg").textContent = "Could not load: " + e.message; }
+}
+// Public page: nothing private is shown until the owner signs in with their wallet.
+let timer;
+function locked() {
+  TOKEN = null; S = undefined; clearInterval(timer); timer = undefined;
+  document.querySelector("main").dataset.locked = "1";
+  $("signin").hidden = false; $("signoutBtn").hidden = true; $("acct").textContent = ""; $("stopBtn").hidden = true; $("cmd").hidden = true; $("resumeBtn").hidden = true;
+  $("title").textContent = "Sign in to see " + ${JSON.stringify(agentName).replace(/</g, "\\u003c")} + ".";
+  $("lead").textContent = "Its spending, your rules and anything waiting for you are private to you.";
+}
+function signedIn(j) {
+  TOKEN = j.csrf;
+  delete document.querySelector("main").dataset.locked;
+  $("signin").hidden = true; $("signoutBtn").hidden = false; $("signinMsg").textContent = "";
+  $("acct").textContent = "You: " + j.account.slice(0, 4) + "…" + j.account.slice(-4);
+}
+async function boot() {
+  if (SIGNIN) {
+    const r = await fetch("/api/session").catch(() => undefined);
+    if (!r || !r.ok) return locked();
+    signedIn(await r.json());
+  }
+  await load();
+  if (!timer) timer = setInterval(() => { if (!confirming && TOKEN !== null) load(); }, 2000);
+}
+$("signinBtn").onclick = async () => {
+  $("signinBtn").disabled = true; $("signinMsg").style.color = ""; $("signinMsg").textContent = "Approve the sign-in in your wallet…";
+  try { signedIn(await signInWithWallet("the owner of this agent")); await boot(); }
+  catch (e) { $("signinMsg").textContent = String((e && e.message) || e); $("signinMsg").style.color = "var(--red)"; }
+  $("signinBtn").disabled = false;
+};
+$("signoutBtn").onclick = async () => { await fetch("/api/signout", { method: "POST" }).catch(() => {}); locked(); };
+async function post(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "x-signet-owner": TOKEN, "content-type": "application/json" }, body: JSON.stringify(body || {}) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+const lockAll = (v) => ["stopBtn", "stopConfirm", "resumeBtn", "cancelBtn"].forEach((id) => ($(id).disabled = v));
+$("stopBtn").onclick = () => { confirming = true; $("stopbox").hidden = false; $("msg").textContent = ""; $("stopConfirm").focus(); };
+$("cancelBtn").onclick = () => { confirming = false; $("stopbox").hidden = true; $("msg").textContent = ""; };
+$("stopConfirm").onclick = async () => {
+  lockAll(true); $("msg").textContent = S.walletStop ? "Sign Stop in your wallet…" : "Revoking on Concordium…";
+  try { const j = await act("stop"); $("msg").innerHTML = "Stopped. " + (j.explorer ? '<a href="' + esc(j.explorer) + '" target="_blank" rel="noopener">See the transaction</a>' : ""); }
+  catch (e) { $("msg").textContent = "Not stopped: " + e.message; }
+  confirming = false; $("stopbox").hidden = true; lockAll(false); await load();
+};
+// Stop and Resume: signed in the owner's wallet when the page can (the server only plans and dry-runs),
+// otherwise by the server with an owner key (offline demo, or a key file on this machine).
+async function act(kind) {
+  if (!S.walletStop || !window.signetWallet) return post("/api/" + kind);
+  const plan = await post("/api/wallet-tx/" + kind + "/plan");
+  const tx = await window.signetWallet.sendPlanned(plan);
+  $("msg").textContent = "Sent from your wallet. Waiting for Concordium to finalize…";
+  return post("/api/wallet-tx/" + kind + "/settle", { tx });
+}
+$("resumeBtn").onclick = async () => {
+  lockAll(true); $("msg").textContent = S.walletStop ? "Sign Resume in your wallet…" : "Restoring on Concordium…";
+  try { const j = await act("resume"); $("msg").innerHTML = "Resumed. " + (j.explorer ? '<a href="' + esc(j.explorer) + '" target="_blank" rel="noopener">See the transaction</a>' : ""); }
+  catch (e) { $("msg").textContent = "Not resumed: " + e.message; }
+  lockAll(false); await load();
+};
+$("moreBtn").onclick = () => { days += 7; html.orders = null; render(); };
+document.addEventListener("toggle", (ev) => { const d = ev.target; if (d && d.dataset && d.dataset.o) { if (d.open) open.add(d.dataset.o); else open.delete(d.dataset.o); } }, true);
+function provider(timeout = 4000) {
+  return new Promise((resolve, reject) => {
+    if (window.concordium) return resolve(window.concordium);
+    const t = setTimeout(() => (window.concordium ? resolve(window.concordium) : reject(new Error("Concordium wallet not found in this browser"))), timeout);
+    window.addEventListener("concordium#initialized", () => { clearTimeout(t); resolve(window.concordium); }, { once: true });
+  });
+}
+document.addEventListener("click", async (ev) => {
+  const el = ev.target.closest("button");
+  if (!el) return;
+  if (el.dataset.task) {
+    el.disabled = true;
+    try { await post("/api/tasks/" + encodeURIComponent(el.dataset.task)); } catch (e) { $("msg").textContent = e.message; }
+    return load();
+  }
+  const id = el.dataset.approve || el.dataset.decline || el.dataset.idapp;
+  if (!id) return;
+  const a = S.approvals.find((x) => x.id === id);
+  const st = document.querySelector('[data-status="' + id + '"]');
+  const card = document.querySelector('.card[data-id="' + id + '"]');
+  const lock = () => card && card.querySelectorAll("button").forEach((b) => (b.disabled = true));
+  try {
+    if (el.dataset.decline) { lock(); await post("/api/approvals/" + id, { approved: false }); }
+    else if (el.dataset.idapp && a && a.kind === "wallet") {
+      const box = document.querySelector('[data-qr="' + id + '"]');
+      el.disabled = true;
+      st.textContent = "Starting a secure link to the ID app…";
+      const network = /mainnet/i.test(S.network) ? "mainnet" : /testnet/i.test(S.network) ? "testnet" : S.network;
+      const vp = await window.signetWallet.presentWithIdApp(a.request, {
+        network, title: a.title,
+        show: (link, qr) => {
+          box.innerHTML = '<img alt="QR code: scan with the Concordium ID app" src="' + qr + '"><p>Scan with the <b>Concordium ID</b> app, then approve there. On this phone? <a href="' + esc(link) + '">Open the ID app</a>.</p>';
+          box.hidden = false;
+          st.textContent = "Waiting for the ID app…";
+        },
+        connected: () => { box.hidden = true; st.textContent = "Connected. Approve the request in the ID app…"; },
+      });
+      lock(); st.textContent = "Proof made. Sending it to " + S.agentName + "…";
+      await post("/api/approvals/" + id, { presentation: vp });
+    }
+    else if (a && a.kind === "wallet") {
+      st.textContent = "Connect this page in your wallet if asked, then approve…";
+      const w = await provider();
+      await w.requestAccounts(); // the wallet answers proof requests only from connected sites
+      const vp = await w.requestVerifiablePresentationV1(a.request);
+      lock(); st.textContent = "Proof made. Sending it to " + S.agentName + "…";
+      await post("/api/approvals/" + id, { presentation: typeof vp.toJSON === "function" ? vp.toJSON() : vp });
+    } else { lock(); await post("/api/approvals/" + id, { approved: true }); }
+    shownApprovals = null; await load();
+  } catch (e) { if (st) { st.textContent = String((e && e.message) || e); st.style.color = "var(--red)"; } }
+});
+boot();
+</script></body></html>`;
+}

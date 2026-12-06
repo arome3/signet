@@ -173,6 +173,7 @@ describe("the app shows every feature (offline)", () => {
     expect(ext).toMatchObject({ status: "paid" });
     expect((await fetch(`${app.url}/evidence/${ext!.orderId}`)).status).toBe(200);
     const page = await (await fetch(app.url)).text();
-    expect(page).toContain("'<span class=\"pill jas\">Bought by ' + esc(o.by)");
+    // The page names the buyer in the order's line and on its receipt ("Your external agent bought …").
+    expect(page).toContain('o.by ? esc(o.by) + ", under its own rules"');
   });
 });

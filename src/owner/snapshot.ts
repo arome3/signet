@@ -37,6 +37,8 @@ export interface OwnerOrder {
   reasons: string[];
   paymentTx?: string;
   refund?: { amount?: string; tx?: string; failed?: string[] };
+  /** What was bought (from the agent's private order record; added by the owner page, absent once erased). */
+  items?: { name: string; qty: number; unitPrice: string }[];
   /** The merchant's signed receipt (its hash) and where it was bought: the order's trust card link. */
   receipt?: { hash: string; merchantUrl?: string };
 }
@@ -69,10 +71,12 @@ export interface OwnerSnapshot {
   agent: string;
   owner: string;
   mandateHash: string;
-  limits: { asset: string; perPayment: string; daily: string; hard: string; perHour?: number; splitWindowMinutes?: number; approvals?: { approvers: number; tiers: { above: string; required: number }[] }; validUntil: string; blocked: string[]; askFirst: string[]; allowed: string[]; verifiedBusinessesOnly: boolean };
+  limits: { asset: string; perPayment: string; daily: string; hard: string; perHour?: number; splitWindowMinutes?: number; approvals?: { approvers: number; tiers: { above: string; required: number }[] }; validFrom?: string; validUntil: string; blocked: string[]; askFirst: string[]; allowed: string[]; verifiedBusinessesOnly: boolean };
   credential: { registry?: string; holderKey?: string };
   /** reserved: daily slices set aside for sub-agents (core/delegation.ts); their spending is inside it. */
-  today: { day: string; spent: string; refunded: string; remaining: string; reserved?: string };
+  today: { day: string; spent: string; refunded: string; remaining: string; reserved?: string; largest: string };
+  /** Every payment in the mandate's currency since the log began, and what came back: the hard limit's view. */
+  lifetime: { spent: string; refunded: string };
   orders: OwnerOrder[];
   /** Refusals that happened before any order existed (for example the agent's own credential check). */
   standalone: { at: string; reasons: string[] }[];
@@ -121,6 +125,9 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
   let refunded = 0n;
   let reserved = 0n;
   let subSpent = 0n;
+  let largest = 0n;
+  let allSpent = 0n;
+  let allRefunded = 0n;
 
   const order = (e: LedgerEntry) => {
     let o = orders.get(e.orderId!);
@@ -194,8 +201,10 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
         o.status = "paid";
         o.paymentTx = String(d.txHash ?? "");
         if (d.held === true) o.hold = { held: String(d.amount ?? ""), lockId: d.lockId as string | undefined, ...(o.metered ? { metered: true } : {}) };
+        if (d.asset === m.asset) allSpent += big(d.amount);
         if (utcDay(new Date(e.ts)) === day && d.asset === m.asset) {
           spent += big(d.amount);
+          if (big(d.amount) > largest) largest = big(d.amount);
           if (o.delegated) subSpent += big(d.amount);
         }
         break;
@@ -209,6 +218,7 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
         if (o.hold && d.event === "captured") Object.assign(o.hold, { captured: String(d.captured ?? ""), captureTx: d.captureTx as string | undefined, failed: strs(d.failed) });
         if (o.hold && d.event === "capture_acknowledged" && typeof d.released === "string") {
           o.hold.released = d.released;
+          allRefunded += big(d.released);
           if (utcDay(new Date(e.ts)) === day) refunded += big(d.released);
         }
         if (o.hold && d.event === "capture_refused") o.hold.refused = strs(d.issues);
@@ -217,6 +227,7 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
         if (d.state === "refunded") {
           o.status = "refunded";
           o.refund = { ...(o.refund ?? {}), tx: d.refundTx as string | undefined };
+          allRefunded += big(o.refund.amount);
           if (utcDay(new Date(e.ts)) === day) refunded += big(o.refund.amount);
         }
         break;
@@ -243,6 +254,7 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
       perHour: m.maxPaymentsPerHour,
       splitWindowMinutes: m.splitWindowMinutes,
       approvals: m.approvals ? { approvers: m.approvals.approvers.length, tiers: m.approvals.tiers } : undefined,
+      validFrom: m.validFrom,
       validUntil: m.validUntil,
       blocked: m.blockedCategories,
       askFirst: m.consentCategories,
@@ -253,8 +265,9 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
     // Sub-agents spend inside their reserved slices, so the slice (not their spending) counts against the day.
     today: (() => {
       const used = net - (subSpent < net ? subSpent : net) + reserved;
-      return { day, spent: spent.toString(), refunded: refunded.toString(), remaining: (daily > used ? daily - used : 0n).toString(), ...(reserved ? { reserved: reserved.toString() } : {}) };
+      return { day, spent: spent.toString(), refunded: refunded.toString(), remaining: (daily > used ? daily - used : 0n).toString(), largest: largest.toString(), ...(reserved ? { reserved: reserved.toString() } : {}) };
     })(),
+    lifetime: { spent: allSpent.toString(), refunded: allRefunded.toString() },
     orders: [...orders.values()].sort((a, b) => (a.at < b.at ? 1 : -1)),
     ...(() => {
       const alert = refusalAlert([...orders.values()], [...standalone, ...otherRefusals], now, alertPolicy);

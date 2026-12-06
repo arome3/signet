@@ -41,6 +41,46 @@ describe("owner page", () => {
     expect(BigInt(snap.today.spent)).toBe(2_500_000n + 6_400_000n);
     expect(BigInt(snap.today.refunded)).toBe(3_200_000n);
     expect(BigInt(snap.today.remaining)).toBe(50_000_000n - (8_900_000n - 3_200_000n));
+    // The rules panel: the largest single payment today, and spending since the log began (the hard limit's view).
+    expect(BigInt(snap.today.largest)).toBe(6_400_000n);
+    expect(snap.lifetime).toEqual({ spent: "8900000", refunded: "3200000" });
+  });
+
+  it("shows the owner what each order bought, from the agent's private order record", async () => {
+    s = await buildMockScenario({ credential: true });
+    expect((await s.kit.purchase(s.shopUrl, [{ sku: "bread", qty: 1 }, { sku: "milk", qty: 2 }])).status).toBe("paid");
+    c = consoleFor(s);
+    const state = await c.state();
+    expect(state.orders[0].items?.map((l) => [l.qty, typeof l.name, /^\d+$/.test(l.unitPrice)])).toEqual([
+      [1, "string", true],
+      [2, "string", true],
+    ]);
+    // Erased (right to erasure): the order stays, its lines are gone.
+    const req = s.kitLedger.all.find((e) => e.type === "request")!;
+    s.kitLedger.forget(req.seq);
+    expect((await c.state()).orders[0].items).toBeUndefined();
+  });
+
+  it("an approval says which task led to it and when no answer means no", async () => {
+    s = await buildMockScenario({ credential: true });
+    let page!: OwnerConsole;
+    page = new OwnerConsole({
+      agentName: "Kit",
+      network: "test",
+      decimals: 6,
+      mandate: s.signedMandate,
+      ledger: () => s.kitLedger,
+      credentialStatus: async () => "active",
+      tasks: [{ id: "eggs7", label: "Buy 7 boxes of eggs" }],
+      runTask: async () => ((await page.confirm({ title: "Approve", text: "t", card: { kind: "payment", merchant: "FreshMart", amount: "22400000", asset: "USDR", summary: "7x Eggs", reasons: ["per_payment_limit_exceeded"] } })) ? "paid" : "declined"),
+    });
+    c = page;
+    const url = await page.start(0);
+    const token = /let TOKEN = "([0-9a-f]+)"/.exec(await (await fetch(url)).text())![1];
+    expect((await fetch(`${url}/api/tasks/eggs7`, { method: "POST", headers: { "x-signet-owner": token } })).status).toBe(200);
+    const [a] = (await page.state()).approvals;
+    expect(a.asked?.label).toBe("Buy 7 boxes of eggs");
+    expect(Date.parse(a.expiresAt) - Date.parse(a.at)).toBe(10 * 60_000);
   });
 
   it("Stop needs the page's token, then every merchant refuses the agent until Resume", async () => {
