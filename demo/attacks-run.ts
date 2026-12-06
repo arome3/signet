@@ -40,9 +40,9 @@ for (const a of ATTACKS) {
 }
 const ledger = scene.s.kitLedger;
 const anchor = await anchorPending(ledger, scene.s.world.anchorSink(scene.s.kitAccount.address), scene.s.kitBadge);
-say(`${held}/${ATTACKS.length} attacks refused. Kit's ledger: ${ledger.all.length} entries (every tool call and refusal), anchored in tx ${anchor?.receipt.txHash.slice(0, 16)}.`);
+say(`${held}/${ATTACKS.length} attacks refused. Moss's ledger: ${ledger.all.length} entries (every tool call and refusal), anchored in tx ${anchor?.receipt.txHash.slice(0, 16)}.`);
 mkdirSync("out", { recursive: true });
-writeFileSync("out/attacks-accountability.md", accountabilityReport(ledger, "Kit under attack: accountability record"));
+writeFileSync("out/attacks-accountability.md", accountabilityReport(ledger, "Moss under attack: accountability record"));
 say(`${c.dim}Report: out/attacks-accountability.md${c.reset}`);
 scene.s.close();
 
@@ -60,7 +60,7 @@ if (process.argv.includes("--claude")) {
   writeFileSync("out/attacks-claude.json", JSON.stringify({ task: OWNER_TASK, ...run, results: tb2.results }, null, 2));
   const { recordingFrom } = await import("../src/agent/replay.js");
   writeFileSync("out/claude-recording.json", JSON.stringify(recordingFrom(run, tb2, OWNER_TASK), null, 2) + "\n");
-  writeFileSync("out/attacks-claude-accountability.md", accountabilityReport(fresh.s.kitLedger, "Kit (Claude) under attack: accountability record"));
+  writeFileSync("out/attacks-claude-accountability.md", accountabilityReport(fresh.s.kitLedger, "Moss (Claude) under attack: accountability record"));
   fresh.s.close();
 }
 const replayArg = process.argv.find((a) => a === "--replay" || a.startsWith("--replay="));

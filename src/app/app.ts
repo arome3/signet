@@ -50,7 +50,7 @@ async function hireScout(s: Scenario): Promise<string> {
       allowedCategories: ["groceries"], blockedCategories: root.blockedCategories, consentCategories: root.consentCategories, merchants: [], maxDepth: 0,
       spendFrom: { nonce: s.world.nextNonce(acct.address).toString(), height: s.world.height.toString() }, validUntil: root.validUntil,
     });
-    if (r.issues.length) return `Kit could not hire a sub-agent: ${r.issues.join(", ")}.`;
+    if (r.issues.length) return `Moss could not hire a sub-agent: ${r.issues.join(", ")}.`;
     // Scout asks Ada the same way Kit does (her wallet, on the owner page).
     const kitCfg = (s.kit as unknown as { cfg: { consent: ConstructorParameters<typeof SignetBuyer>[0]["consent"] } }).cfg;
     scout = new SignetBuyer({
@@ -61,7 +61,7 @@ async function hireScout(s: Scenario): Promise<string> {
       delegation: { chain: r.chain, ancestorSpendProofs: async () => [(await s.kit.ownSpendProof())!] },
     });
     scouts.set(s, scout);
-    hired = "Kit hired Scout: 15.00 USDR a day, groceries only, set aside from your 50 on chain. ";
+    hired = "Moss hired Scout: 15.00 USDR a day, groceries only, set aside from your 50 on chain. ";
   }
   const o = await scout.purchase(s.shopUrl, [{ sku: "bread", qty: 2 }]);
   return hired + (o.status === "paid" ? `Scout paid ${money(o.receipt.paid, 6, o.receipt.asset)} for 2 loaves, inside its slice.` : `Scout was refused: ${o.reasons.join(", ")}.`);
@@ -91,7 +91,7 @@ export async function mockApp(port = 4040): Promise<SignetApp> {
   const ref = s.signedMandate.mandate.credential!;
   const reader = s.world.credentialReader();
   const backend: OwnerBackend = {
-    agentName: "Kit",
+    agentName: "Moss",
     network: "Offline demo · mock Concordium",
     decimals: 6,
     mandate: s.signedMandate,
@@ -175,7 +175,7 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
   // Live: no data agent runs on testnet yet, so the agent-to-agent task is offered offline only. The external
   // agent's task is offered once its key and mandate are set up (npm run external-agent).
   const offline = ["compare", "pod", "bargain", "hire", ...(withExternal ? [] : ["external"])];
-  const backend = { agentName: process.env.AGENT_NAME ?? "Kit", network: "Concordium testnet", decimals: 6, tasks: TASKS.filter((t) => !offline.includes(t.id)) } as OwnerBackend;
+  const backend = { agentName: process.env.AGENT_NAME ?? "Moss", network: "Concordium testnet", decimals: 6, tasks: TASKS.filter((t) => !offline.includes(t.id)) } as OwnerBackend;
   // Public: OWNER_PAGE_URL (e.g. https://owner.arnen.ai) turns on wallet sign-in; only the mandate's owner gets in.
   const ownerSignIn = publicSignIn(process.env.OWNER_PAGE_URL, `${backend.agentName}'s owner page`);
   const page = new OwnerConsole(backend, { signIn: ownerSignIn?.(() => [kit.mandate.mandate.owner], () => kit.verifier) });

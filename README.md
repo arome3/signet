@@ -131,7 +131,7 @@ chargebacks, manual refunds, and agents blocked from paying at all).
   for that call), and pays only for what it used; the rest comes back at once.
 - **Negotiation in code**: up to three counter-offers signed by the agent, never above the first price; an
   agreed price is a merchant-signed discount on a new offer that passes every check.
-- **Agent to agent**: Kit pays a badge-verified data agent per use and gets signed data back.
+- **Agent to agent**: Moss pays a badge-verified data agent per use and gets signed data back.
 
 **Clearing**
 - Each offer carries a promise; the merchant signs a delivery note; a shortfall becomes an owner-approved
@@ -198,7 +198,7 @@ npm run formal         # TLA+ model check (needs Java; TLA_JAR or ~/.local/tla/t
 npm run formal:protocol # Tamarin proofs of the payment protocol (needs tamarin-prover)
 ```
 
-In the app, give Kit tasks and watch each part of Signet: paid inside the limits, an approval card in your
+In the app, give Moss tasks and watch each part of Signet: paid inside the limits, an approval card in your
 wallet, an age proof, a blocked category, a short delivery refunded, price comparisons bought per use from
 another agent, a pay-on-delivery order where only what arrived is paid, a basket bargained for at a market
 stall, a sub-agent hired with a slice of your budget set aside on chain, and your external agent paying.

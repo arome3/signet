@@ -17,7 +17,7 @@ say(`${c.dim}Mode: offline mock of Concordium (registry, identity, PLT, sponsore
 const s = await buildMockScenario({ walletProofs: true, credential: true, spendProof: true, witness: true, clearing: { shortDeliver: ["eggs"] }, signedOffers: true });
 const steps = [...STEPS, SHORT_DELIVERY_STEP, STOP_STEP];
 say(`Owner Ada (human identity)     ${c.dim}${s.ada.address}${c.reset}`);
-say(`Agent "Kit" badge              ${s.kitBadge}  ${c.dim}(owned by Ada; she approves and proves her age in her own wallet)${c.reset}`);
+say(`Agent "Moss" badge             ${s.kitBadge}  ${c.dim}(owned by Ada; she approves and proves her age in her own wallet)${c.reset}`);
 say(`Merchant FreshMart badge       ${s.shopBadge}  ${c.dim}(business identity)${c.reset}`);
 say(`Directory                      ${s.directory.directory.listings.map((l) => `${l.listing.brand} (${l.listing.domain})`).join(", ")} listed${s.refusedListings.map((r) => `; impostor "${r.brand}" refused: ${r.reasons.join(", ")}`).join("")}`);
 say(`Mandate ${c.dim}${s.kit.mandateHash.slice(0, 16)}${c.reset}: up to 20 USDR per payment, 50 USDR per day, never tobacco, verified businesses only`);
@@ -49,7 +49,7 @@ for (const [i, step] of steps.entries()) {
 const kitAnchor = await anchorPending(s.kitLedger, s.world.anchorSink(s.kitAccount.address), s.kitBadge);
 const shopAnchor = await anchorPending(s.merchantLedger, s.world.anchorSink(s.shop.address), s.shopBadge);
 say(`${c.bold}Accountability${c.reset}`);
-say(`   Kit ledger:       ${s.kitLedger.all.length} entries, chain ${s.kitLedger.verify().ok ? "verified" : "BROKEN"}, anchored root ${kitAnchor?.anchor.root.slice(0, 16)} in tx ${kitAnchor?.receipt.txHash.slice(0, 16)}`);
+say(`   Moss ledger:      ${s.kitLedger.all.length} entries, chain ${s.kitLedger.verify().ok ? "verified" : "BROKEN"}, anchored root ${kitAnchor?.anchor.root.slice(0, 16)} in tx ${kitAnchor?.receipt.txHash.slice(0, 16)}`);
 say(`   FreshMart ledger: ${s.merchantLedger.all.length} entries, chain ${s.merchantLedger.verify().ok ? "verified" : "BROKEN"}, anchored root ${shopAnchor?.anchor.root.slice(0, 16)} in tx ${shopAnchor?.receipt.txHash.slice(0, 16)}`);
 let verified = 0;
 for (const id of paidOrders) {
@@ -61,10 +61,10 @@ for (const id of paidOrders) {
 const cp = s.shopLog?.latest;
 await s.kit.publishLog();
 const kcp = s.kitLog?.latest;
-say(`   Kit log:          checkpoint size ${kcp?.checkpoint.size}, ${kcp?.witnessed ? "cosigned by witness " + s.witness?.name : "UNWITNESSED"}`);
-say(`   FreshMart log:    checkpoint size ${cp?.checkpoint.size}, ${cp?.witnessed ? "cosigned by witness " + s.witness?.name : "UNWITNESSED"}, anchored in tx ${cp?.anchorTx?.slice(0, 16)}; Kit checked consistency before every payment`);
+say(`   Moss log:         checkpoint size ${kcp?.checkpoint.size}, ${kcp?.witnessed ? "cosigned by witness " + s.witness?.name : "UNWITNESSED"}`);
+say(`   FreshMart log:    checkpoint size ${cp?.checkpoint.size}, ${cp?.witnessed ? "cosigned by witness " + s.witness?.name : "UNWITNESSED"}, anchored in tx ${cp?.anchorTx?.slice(0, 16)}; Moss checked consistency before every payment`);
 say(`   Receipts:         ${verified}/${paidOrders.length} verified (merchant signature, log entry, Merkle path to anchored root, anchor and payment on chain)`);
-say(`   Kit spent today:  ${formatAmount(s.kit.spentToday(), 6, "USDR")} of 150 USDR balance`);
+say(`   Moss spent today: ${formatAmount(s.kit.spentToday(), 6, "USDR")} of 150 USDR balance`);
 
 mkdirSync("out/evidence", { recursive: true });
 // One evidence pack per order Kit touched: paid, refunded or refused (EU AI Act Art. 12/14/26, voluntary).
@@ -79,7 +79,7 @@ for (const id of orderIds) {
   retainUntil = pack.retainUntil.slice(0, 10);
 }
 say(`   Evidence packs:   ${orderIds.length} orders (paid, refunded, refused) -> out/evidence/, kept until ${retainUntil}`);
-writeFileSync("out/kit-accountability.md", accountabilityReport(s.kitLedger, "Kit (shopping agent): accountability record"));
+writeFileSync("out/kit-accountability.md", accountabilityReport(s.kitLedger, "Moss (shopping agent): accountability record"));
 writeFileSync("out/freshmart-accountability.md", accountabilityReport(s.merchantLedger, "FreshMart (merchant agent): accountability record"));
 say(`   Reports written to out/kit-accountability.md and out/freshmart-accountability.md`);
 say(`\n${pass}/${steps.length} scenarios behaved as expected.`);

@@ -86,7 +86,7 @@ try {
   if (!only || only.has("stop")) {
     say(`\n${bold("6. Stop")}`);
     if (offline) await post("/api/stop");
-    else say(`   ${bold("→ your turn:")} on ${app.url} press "Stop Kit", confirm, and sign in your wallet.`);
+    else say(`   ${bold("→ your turn:")} on ${app.url} press "Stop Moss", confirm, and sign in your wallet.`);
     await until((x) => x.credentialState === "revoked");
     say("   ✓ the mandate credential is revoked on chain");
     results.push({ step: "stop", ok: true, got: "revoked", expected: "revoked" });

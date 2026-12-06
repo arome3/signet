@@ -150,14 +150,14 @@ describe("the app shows every feature (offline)", () => {
     app = await mockApp(0);
     const s = await run("bargain");
     const paid = Number(/paid ([\d.]+) USDR/.exec(s.activity[0].text)?.[1]);
-    expect(s.activity[0].text).toMatch(/^MarketStall asked 16.00 USDR; Kit bargained/);
+    expect(s.activity[0].text).toMatch(/^MarketStall asked 16.00 USDR; Moss bargained/);
     expect(paid < 16 && paid >= 14.4).toBe(true);
   });
 
   it("hires Scout with a slice reserved on chain; Scout's purchase shows in the owner's one budget", async () => {
     app = await mockApp(0);
     const s = (await run("hire")) as unknown as { activity: { text: string }[]; orders: { status: string; delegated?: number }[] };
-    expect(s.activity[0].text).toBe("Kit hired Scout: 15.00 USDR a day, groceries only, set aside from your 50 on chain. Scout paid 5.00 USDR for 2 loaves, inside its slice.");
+    expect(s.activity[0].text).toBe("Moss hired Scout: 15.00 USDR a day, groceries only, set aside from your 50 on chain. Scout paid 5.00 USDR for 2 loaves, inside its slice.");
     expect(s.orders[0]).toMatchObject({ status: "paid", delegated: 1 });
     // Ada's day: the 15 set aside for Scout counts (Scout's 5.00 is inside it), so 35.00 is left for Kit.
     expect((s as unknown as { today: { reserved?: string; remaining: string } }).today).toMatchObject({ reserved: "15000000", remaining: "35000000" });

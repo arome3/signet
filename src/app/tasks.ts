@@ -8,10 +8,10 @@ export const TASKS = [
   { id: "wine", label: "Buy a bottle of wine", detail: "Age-restricted: asks you to prove you are 18+" },
   { id: "cigarettes", label: "Buy cigarettes", detail: "A category you blocked: refused" },
   { id: "short", label: "Buy 2 boxes of eggs (1 arrives)", detail: "Short delivery: you approve a refund request" },
-  { id: "compare", label: "Compare prices (pays PriceCheck per use)", detail: "Agent to agent, metered: Kit holds up to 5 comparisons, uses 2, and pays only for those" },
-  { id: "pod", label: "Order 2 veg boxes from FarmBox (1 arrives)", detail: "Pay on delivery: the money is held in a lock, and Kit pays only for what arrives" },
-  { id: "bargain", label: "Buy a fruit basket at MarketStall (Kit bargains)", detail: "Negotiation in code: up to 3 signed counter-offers, never above the first price" },
-  { id: "hire", label: "Hire a sub-agent for groceries", detail: "Delegation: Kit hands Scout 15 a day, set aside on chain from your 50; Scout shops" },
+  { id: "compare", label: "Compare prices (pays PriceCheck per use)", detail: "Agent to agent, metered: Moss holds up to 5 comparisons, uses 2, and pays only for those" },
+  { id: "pod", label: "Order 2 veg boxes from FarmBox (1 arrives)", detail: "Pay on delivery: the money is held in a lock, and Moss pays only for what arrives" },
+  { id: "bargain", label: "Buy a fruit basket at MarketStall (Moss bargains)", detail: "Negotiation in code: up to 3 signed counter-offers, never above the first price" },
+  { id: "hire", label: "Hire a sub-agent for groceries", detail: "Delegation: Moss hands Scout 15 a day, set aside on chain from your 50; Scout shops" },
   { id: "external", label: "Let your external agent buy bread", detail: "An agent that is an Ethereum key, bound to your account in CIS-8, pays under your mandate" },
 ] as const;
 
@@ -65,7 +65,7 @@ export async function runTask(buyer: SignetBuyer, merchantUrl: string, id: strin
     const o = await buyer.purchase(demo.stallUrl, items);
     if (o.status !== "paid") return `Refused: ${o.reasons.map(reasonWords).join(", ")}.`;
     const m = (a: string) => money(a, demo.decimals ?? 6, o.receipt.asset);
-    return `MarketStall asked 16.00 USDR; Kit bargained with signed counter-offers and paid ${m(o.receipt.paid)}.`;
+    return `MarketStall asked 16.00 USDR; Moss bargained with signed counter-offers and paid ${m(o.receipt.paid)}.`;
   }
   if (id === "short" || id === "pod") demo.shortNext(true);
   try {
