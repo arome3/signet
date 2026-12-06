@@ -107,7 +107,7 @@ async function card(r: Role, uriArg?: string) {
   const acc = controller(r);
   const isAgent = r === "agent";
   const built = await mcp("build_agent_card", {
-    name: isAgent ? "Kit (Signet shopping agent)" : (process.env.MERCHANT_NAME ?? "FreshMart"),
+    name: isAgent ? "Moss (Signet shopping agent)" : (process.env.MERCHANT_NAME ?? "FreshMart"),
     description: isAgent
       ? "Shopping agent that pays only verified merchants, inside its owner's signed Signet mandate."
       : "Grocery merchant agent: quotes over x402, checks buyer badges, mandates and age, settles on Concordium.",
