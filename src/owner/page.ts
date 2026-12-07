@@ -49,6 +49,7 @@ a{color:var(--cobalt);text-decoration:none;font-weight:700}a:hover{text-decorati
 .signin{margin-top:28px;max-width:560px;background:var(--sheet);border-radius:24px;padding:28px}
 .signin h2{font-family:var(--display);font-weight:600;font-size:24px;letter-spacing:-.02em}.signin p{color:var(--ink2);margin-top:8px}
 .signin .btn{margin-top:18px}.signin .caption{font-size:14px;margin-top:12px}
+.card.ask{scroll-margin-top:88px}.card.ask.arrive{animation:arrive 1.4s ease-out 2}
 .lockart{display:none}
 main[data-locked]{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,440px);column-gap:64px;align-items:center}
 main[data-locked] .hero{grid-column:1;grid-row:1}main[data-locked] .signin{grid-column:1;grid-row:2;align-self:start}
@@ -149,6 +150,7 @@ code.cmd{display:block;margin-top:12px;padding:10px 12px;border-radius:10px;back
 @keyframes pulse{50%{box-shadow:0 0 0 6px #D0830022}}
 @keyframes pulseb{50%{box-shadow:0 0 0 6px #2747E022}}
 @keyframes grow{from{transform:scaleX(0)}}
+@keyframes arrive{from{outline:4px solid #D0830080;outline-offset:6px}to{outline:4px solid #D0830000;outline-offset:14px}}
 @keyframes seal{from{opacity:0;transform:scale(1.4) rotate(18deg)}}
 @keyframes blink{50%{opacity:.3}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
@@ -323,6 +325,7 @@ function ribbon() {
 }
 
 let shownApprovals = null;
+const seenAsks = new Set();
 function renderApprovals() {
   // Keep a card steady while its wallet flow runs; redraw only when the set of questions changes.
   const ids = S.approvals.map((a) => a.id).join(",");
@@ -381,6 +384,18 @@ function renderApprovals() {
       '<p class="small" data-status="' + esc(a.id) + '">' + (wallet ? (person ? "Scan a code with the Concordium ID app on your phone, then confirm there." : "Your wallet proves this from your verified identity with zero knowledge. Nothing about you is revealed.") : "Offline demo: the mock wallet makes the proof when you approve.") + '</p>' +
       '<details class="exact"><summary>Exact text you approve</summary><p>' + esc(a.text) + '</p></details></article>';
   }).join(""));
+  // A new question: bring it into view (the owner is often scrolled down at the task buttons) and pulse it twice.
+  const fresh = S.approvals.find((x) => !seenAsks.has(x.id));
+  S.approvals.forEach((x) => seenAsks.add(x.id));
+  const el = fresh && document.querySelector('.card.ask[data-id="' + CSS.escape(fresh.id) + '"]');
+  if (el) {
+    // Show the card from its top, but never leave its buttons under the floating "Ask" bar on a short screen.
+    const r = el.getBoundingClientRect(), go = el.querySelector(".go"), bar = innerHeight - 110;
+    const gb = go ? go.getBoundingClientRect().bottom : r.top;
+    const dy = gb - (r.top - 88) > bar ? gb - bar : r.top - 88;
+    if (r.top < 80 || gb > bar) scrollTo({ top: scrollY + dy, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    el.classList.add("arrive");
+  }
 }
 
 function rules() {
