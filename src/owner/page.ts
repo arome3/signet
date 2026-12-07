@@ -66,7 +66,12 @@ a{color:var(--cobalt);text-decoration:none;font-weight:700}a:hover{text-decorati
 .verdict{margin-top:10px;font-size:18px;font-weight:600}.preview.consent .verdict{color:var(--amber-ink)}.preview.deny .verdict{color:var(--red)}
 .intent{margin-top:8px;font-size:16px;color:var(--ink2)}.intent.ask{color:var(--amber-ink)}.intent.refuse{color:var(--red)}
 .fix{margin-top:6px;color:var(--ink2)}a.btn{display:inline-block;text-decoration:none;color:var(--ink)}
-details[data-o]{scroll-margin-top:88px}.card.ask{scroll-margin-top:88px}.card.ask.arrive{animation:arrive 1.4s ease-out 2}
+details[data-o]{scroll-margin-top:88px}.askhead{display:flex;align-items:center;gap:12px}.glyph{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;background:var(--amber-soft);color:var(--amber-ink);flex:none}.glyph svg{width:22px;height:22px}
+.card.ask.k-strong{box-shadow:0 0 0 1.5px var(--amber),0 0 0 7px var(--amber-soft),0 24px 60px -30px #D0830077}
+.card.ask.k-person{box-shadow:0 0 0 1.5px var(--amber),0 0 0 7px var(--amber-soft),0 24px 60px -30px #D0830077;background:linear-gradient(180deg,#FFFBF2,#fff 180px)}
+.card.ask.k-age{box-shadow:none;outline:2px dashed var(--amber);outline-offset:-2px}
+.card.ask.k-refund{background:linear-gradient(180deg,var(--amber-soft),#fff 150px)}.card.ask.k-refund .glyph{background:#fff}
+.card.ask{scroll-margin-top:88px}.card.ask.arrive{animation:arrive 1.4s ease-out 2}
 .lockart{display:none}
 main[data-locked]{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,440px);column-gap:64px;align-items:center}
 main[data-locked] .hero{grid-column:1;grid-row:1}main[data-locked] .signin{grid-column:1;grid-row:2;align-self:start}
@@ -156,6 +161,7 @@ code.cmd{display:block;margin-top:12px;padding:10px 12px;border-radius:10px;back
 .pbal{margin-top:4px;font-size:15px;color:var(--ink2)}.pbal b{font-family:var(--display);font-weight:600;font-size:30px;letter-spacing:-.02em;color:var(--ink);margin-right:4px}
 .pnote{margin-top:4px;font-size:14px;color:var(--ink2)}.purse.low .pnote{color:var(--amber-ink);font-weight:600}
 .paddr{margin-top:10px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:14px}.ghost.sm{font-size:13px;padding:5px 10px}
+.habit{margin-top:8px;font-size:13px;color:var(--cobalt);background:var(--cobalt-soft);padding:8px 10px;border-radius:10px}
 .rules .lede{margin-top:4px;font-size:14px;color:var(--ink3)}
 .clauses{list-style:none;margin-top:18px}.clauses li{padding:12px 0;border-top:1px solid var(--hair);font-size:15px}
 .mini{display:flex;align-items:center;gap:10px;margin-top:8px;font-size:13px;color:var(--ink2)}.mini span{white-space:nowrap}.mini .thin{height:5px}
@@ -348,6 +354,13 @@ function ribbon() {
     '<div class="totals"><span>All time</span><div class="thin"><i class="a" style="width:' + pct(all, hard) + '%"></i>' + (ask ? '<i class="b" style="left:' + pct(all, hard) + '%;width:' + pct(ask, hard) + '%"></i>' : "") + '</div><span><b class="n">' + num(all) + '</b> of ' + num(L.hard) + ' spent</span></div>';
 }
 
+const GLYPH = {
+  payment: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 16a8 8 0 0 1 16 0"/><path d="M12 16l4-5"/><path d="M18.5 9.5l1.5-1"/></svg>',
+  strong: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="6" width="9" height="12" rx="2"/><rect x="12" y="4" width="9" height="16" rx="2"/><path d="M15 15h3"/></svg>',
+  person: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="6" y="2.5" width="12" height="19" rx="3"/><circle cx="12" cy="10" r="2.5"/><path d="M8.5 16a4 4 0 0 1 7 0"/></svg>',
+  age: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="11" r="2"/><path d="M6 16a3 3 0 0 1 6 0M15 10h3M15 14h3"/></svg>',
+  refund: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 7H4v5"/><path d="M4 12a8 8 0 1 0 2.3-5.6L4 8"/></svg>',
+};
 let shownApprovals = null;
 const seenAsks = new Set();
 /** Outside systems that failed recently, in words: shown only while it matters, so a refusal has its cause. */
@@ -474,7 +487,9 @@ function renderApprovals() {
     const main = person && idApp
       ? '<button class="btn blue" data-idapp="' + esc(a.id) + '">Confirm in the ID app</button><button class="btn" data-approve="' + esc(a.id) + '">Use my browser wallet</button>'
       : '<button class="btn blue" data-approve="' + esc(a.id) + '">' + btn + '</button>';
-    return '<article class="card ask" data-id="' + esc(a.id) + '"><span class="tag"><span class="dot" aria-hidden="true"></span>' + tag + '</span><h2>' + h2 + '</h2>' + body +
+    // Each kind of question looks different (glyph, frame), so a familiar shape never stands in for reading it.
+    const kind = person ? "person" : c.kind === "age" ? "age" : c.kind === "refund" ? "refund" : (c.reasons || []).some((r) => r === "daily_limit_exceeded" || String(r).startsWith("category_needs_consent") || r === "split_purchase_suspected") ? "strong" : "payment";
+    return '<article class="card ask k-' + kind + '" data-id="' + esc(a.id) + '"><div class="askhead"><span class="glyph" aria-hidden="true">' + GLYPH[kind] + '</span><span class="tag"><span class="dot" aria-hidden="true"></span>' + tag + '</span></div><h2>' + h2 + '</h2>' + body +
       '<div class="go">' + main + '<button class="btn" data-decline="' + esc(a.id) + '">Decline</button>' +
       (a.expiresAt ? '<span class="timer"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10" cy="11" r="7"/><path d="M10 7v4l2.5 1.5M8 2h4"/></svg>No answer by ' + hm(a.expiresAt) + ' means no</span>' : "") + '</div>' +
       '<div class="idapp" data-qr="' + esc(a.id) + '" hidden></div>' +
@@ -512,12 +527,24 @@ function purse() {
     (low && S.topUpUrl ? '<a href="' + esc(S.topUpUrl) + '" target="_blank" rel="noopener">Get ' + esc(W.asset) + '</a>' : "") + '</p></section>';
 }
 
+/**
+ * An ask the owner always says yes to is noise: after 3 or more approvals of the same rule in 7 days and no
+ * decline, the rule says so, and suggests raising it next time the owner signs (asks should stay rare).
+ */
+function habit(reason) {
+  const week = Date.now() - 7 * 864e5;
+  const asks = (S.orders || []).filter((o) => o.approval && Date.parse(o.at) > week && (o.approval.reasons || []).includes(reason) && o.approval.approved !== undefined);
+  const yes = asks.filter((o) => o.approval.approved).length;
+  if (yes < 3 || yes !== asks.length) return "";
+  return '<p class="habit">You approved all ' + yes + " asks over this limit this week. If these are normal, raise it the next time you sign your rules, so " + AGENT() + " asks only about the unusual.</p>";
+}
+
 function rules() {
   const L = S.limits, A = AGENT(), when = (iso) => new Date(iso).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
   const bar = (part, whole, word) => '<div class="mini"><div class="thin"><i class="a" style="width:' + pct(part, whole) + '%"></i></div><span class="n">' + word + '</span></div>';
   const li = [
-    '<li>Spend up to <b class="n">' + num(L.perPayment) + '</b> in one payment' + bar(B(S.today.largest), B(L.perPayment), B(S.today.largest) ? "largest today " + num(S.today.largest) : "none today") + '</li>',
-    '<li>Spend up to <b class="n">' + num(L.daily) + '</b> a day' + bar(netToday(), B(L.daily), num(netToday()) + " today") + '</li>',
+    '<li>Spend up to <b class="n">' + num(L.perPayment) + '</b> in one payment' + bar(B(S.today.largest), B(L.perPayment), B(S.today.largest) ? "largest today " + num(S.today.largest) : "none today") + habit("per_payment_limit_exceeded") + '</li>',
+    '<li>Spend up to <b class="n">' + num(L.daily) + '</b> a day' + bar(netToday(), B(L.daily), num(netToday()) + " today") + habit("daily_limit_exceeded") + '</li>',
     '<li>Spend up to <b class="n">' + num(L.hard) + '</b> in total' + bar(netAll(), B(L.hard), num(netAll()) + " so far") + '</li>',
     L.perHour ? '<li>Up to <b>' + L.perHour + '</b> payments an hour</li>' : "",
     L.splitWindowMinutes ? '<li>Split purchases added up over <b>' + L.splitWindowMinutes + ' minutes</b></li>' : "",
