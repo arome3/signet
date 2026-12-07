@@ -53,6 +53,10 @@ export interface OwnerBackend {
   disputeFile?(orderId: string): Promise<DisputeFile>;
   /** Where the agent's payment key is held and whether it can sign now (live: key file or ccd-signer). */
   agentKey?(): Promise<AgentKeyState>;
+  /** The agent's own account and what it holds of the payment asset (atomic units), read from chain. */
+  agentWallet?(): Promise<{ address: string; balance: string; asset: string }>;
+  /** Where the owner can get more of the asset (e.g. a testnet faucet), shown with a low balance. */
+  topUpUrl?: string;
   /** The agent's request-signing seed (its credential holder key), to sign the key directory response. */
   agentKeySeed?(): string | undefined;
 }
@@ -97,6 +101,8 @@ export class OwnerConsole implements PresentationWallet {
   private readonly activity: { at: string; text: string; tone?: "ok" | "bad" }[] = [];
   private running?: string;
   private runningSince?: string;
+  /** The agent's balance, read at most every 20 s (and again after each task): chain reads are rationed. */
+  private wallet?: { at: number; v: { address: string; balance: string; asset: string } | { unreadable: true } };
   /** The last task the owner gave, kept after it ends so the page can show how it went. */
   private run?: { task: string; since: string; ended?: string; result?: string; ok?: boolean };
 
@@ -199,7 +205,7 @@ export class OwnerConsole implements PresentationWallet {
           this.note(r, "bad");
           end(r, false);
         })
-        .finally(() => (this.running = undefined));
+        .finally(() => ((this.running = undefined), (this.wallet = undefined)));
       res.json({ started: true });
     });
     // The agent's Web Bot Auth key directory: the URL its Signature-Agent header names (a public host serves
@@ -289,6 +295,8 @@ export class OwnerConsole implements PresentationWallet {
       walletStop: Boolean(this.b.walletTx) && this.walletBundle() !== undefined,
       tasks: (this.b.tasks ?? []).map((t) => ({ ...t, running: this.running === t.id })),
       busy: Boolean(this.running),
+      wallet: await this.agentWallet(),
+      topUpUrl: this.b.topUpUrl,
       progress: this.run
         ? progressOf(this.run, [ledger, ...(this.b.otherAgents?.() ?? []).map((a) => a.ledger)].flatMap((l) => l.all), { decimals: this.b.decimals, waitingForOwner: this.pending.size > 0 })
         : undefined,
@@ -306,6 +314,15 @@ export class OwnerConsole implements PresentationWallet {
           )
         : {},
     };
+  }
+
+  private async agentWallet() {
+    if (!this.b.agentWallet) return undefined;
+    if (!this.wallet || Date.now() - this.wallet.at > 20_000) {
+      const v = await this.b.agentWallet().catch(() => ({ unreadable: true as const }));
+      this.wallet = { at: Date.now(), v };
+    }
+    return this.wallet.v;
   }
 
   /** The owner's wallet, through this page: the request waits here until the owner proves it in the wallet. */

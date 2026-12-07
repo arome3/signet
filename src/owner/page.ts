@@ -143,6 +143,11 @@ code.cmd{display:block;margin-top:12px;padding:10px 12px;border-radius:10px;back
 .more{margin-top:14px;font-weight:700;color:var(--cobalt)}
 .foot{margin-top:40px;font-size:13px;color:var(--ink3);max-width:70ch}
 .rules{background:var(--sheet);border-radius:24px;padding:28px;position:sticky;top:92px}
+.purse{margin:-6px -6px 24px;padding:18px 20px;border-radius:18px;background:var(--sunk)}.purse.low{background:var(--amber-soft)}
+.purse h4{font-size:14px;font-weight:700;color:var(--ink2)}.purse.low h4{color:var(--amber-ink)}
+.pbal{margin-top:4px;font-size:15px;color:var(--ink2)}.pbal b{font-family:var(--display);font-weight:600;font-size:30px;letter-spacing:-.02em;color:var(--ink);margin-right:4px}
+.pnote{margin-top:4px;font-size:14px;color:var(--ink2)}.purse.low .pnote{color:var(--amber-ink);font-weight:600}
+.paddr{margin-top:10px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:14px}.ghost.sm{font-size:13px;padding:5px 10px}
 .rules .lede{margin-top:4px;font-size:14px;color:var(--ink3)}
 .clauses{list-style:none;margin-top:18px}.clauses li{padding:12px 0;border-top:1px solid var(--hair);font-size:15px}
 .mini{display:flex;align-items:center;gap:10px;margin-top:8px;font-size:13px;color:var(--ink2)}.mini span{white-space:nowrap}.mini .thin{height:5px}
@@ -430,6 +435,22 @@ function renderApprovals() {
   }
 }
 
+/** The agent's own account: what it can actually pay with, and a plain warning before it runs dry. */
+function purse() {
+  const W = S.wallet, L = S.limits, A = AGENT();
+  if (!W) return "";
+  if (W.unreadable) return '<section class="purse"><h4>' + A + "'s wallet</h4>" + '<p class="pnote">Its balance could not be read from Concordium just now.</p></section>';
+  const bal = B(W.balance), left = B(L.daily) - netToday(), per = B(L.perPayment);
+  const low = bal < per, can = bal < left ? bal : left > 0n ? left : 0n;
+  const note = bal === 0n ? A + " has nothing to pay with. Send " + esc(W.asset) + " to its account to keep shopping."
+    : low ? "Low: " + A + " can pay at most " + num(W.balance) + " now, less than one payment under your rules. Send " + esc(W.asset) + " to its account."
+    : A + " can spend up to " + num(can.toString()) + " more today.";
+  return '<section class="purse' + (low ? " low" : "") + '"><h4>' + A + "'s wallet</h4>" +
+    '<p class="pbal"><b class="n">' + num(W.balance) + '</b> ' + esc(W.asset) + '</p><p class="pnote">' + note + '</p>' +
+    '<p class="paddr"><span class="mono">' + short(W.address) + '</span><button class="ghost sm" data-copy="' + esc(W.address) + '">Copy address</button>' +
+    (low && S.topUpUrl ? '<a href="' + esc(S.topUpUrl) + '" target="_blank" rel="noopener">Get ' + esc(W.asset) + '</a>' : "") + '</p></section>';
+}
+
 function rules() {
   const L = S.limits, A = AGENT(), when = (iso) => new Date(iso).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
   const bar = (part, whole, word) => '<div class="mini"><div class="thin"><i class="a" style="width:' + pct(part, whole) + '%"></i></div><span class="n">' + word + '</span></div>';
@@ -444,7 +465,7 @@ function rules() {
     L.askFirst.length ? '<li>Ask you before <b>' + esc(L.askFirst.join(", ")) + '</b></li>' : "",
     '<li>Pay <b>' + (L.verifiedBusinessesOnly ? "verified businesses" : "verified shops") + '</b> only</li>',
   ].join("");
-  return '<h3>Your rules for ' + A + '</h3><p class="lede">What ' + A + ' may do without asking you, in ' + esc(L.asset) + '</p><ul class="clauses">' + li + '</ul>' +
+  return purse() + '<h3>Your rules for ' + A + '</h3><p class="lede">What ' + A + ' may do without asking you, in ' + esc(L.asset) + '</p><ul class="clauses">' + li + '</ul>' +
     '<div class="sig"><svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="20" cy="20" r="11" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="20" cy="20" r="3.5" fill="currentColor"/></svg>' +
     '<div><b>Signed by you on Concordium</b><span>' + (L.validFrom ? when(L.validFrom) + ", valid" : "Valid") + ' until ' + when(L.validUntil) + '</span><span class="mono">' + short(S.mandateHash) + '</span></div></div>' +
     '<p class="enf"><b>Not just ' + A + "'s word.</b> Every shop checks these rules and " + A + "'s spending on chain before it takes payment.</p>";
@@ -621,6 +642,10 @@ function provider(timeout = 4000) {
 document.addEventListener("click", async (ev) => {
   const el = ev.target.closest("button");
   if (!el) return;
+  if (el.dataset.copy) {
+    try { await navigator.clipboard.writeText(el.dataset.copy); el.textContent = "Copied"; } catch { el.textContent = el.dataset.copy; }
+    return;
+  }
   if (el.dataset.close) { closedRun = el.dataset.close; return renderNow(); }
   if (el.dataset.see) {
     const d = document.querySelector('details[data-o="' + CSS.escape(el.dataset.see) + '"]');

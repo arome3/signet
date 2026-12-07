@@ -61,3 +61,11 @@ export function formatAmount(atomic: bigint, decimals: number, symbol: string): 
   const frac = (a % base).toString().padStart(decimals, "0").replace(/0+$/, "").padEnd(2, "0");
   return `${neg ? "-" : ""}${whole}${decimals ? "." + frac : ""} ${symbol}`;
 }
+
+/** An account's balance of the payment asset, in atomic units (0 if it holds none). Throws if unreadable. */
+export async function accountBalance(grpc: ConcordiumGRPCClient, address: string, symbol: string): Promise<bigint> {
+  const info = await grpc.getAccountInfo(AccountAddress.fromBase58(address));
+  if (symbol.toUpperCase() === "CCD") return info.accountAmount.microCcdAmount;
+  const t = (info.accountTokens ?? []).find((x) => x.id.toString() === symbol);
+  return t ? BigInt(t.state.balance.value) : 0n;
+}

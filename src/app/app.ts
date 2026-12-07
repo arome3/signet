@@ -99,6 +99,7 @@ export async function mockApp(port = 4040): Promise<SignetApp> {
     otherAgents: s.base ? () => [{ label: "your external agent", mandate: s.base!.signedMandate, ledger: s.base!.ledger }] : undefined,
     credentialStatus: async () => (await reader.status(ref.registry, ref.holderKey)) ?? "unverifiable",
     agentKeySeed: () => s.credential?.holder.privateKey,
+    agentWallet: async () => ({ address: s.kitAccount.address, asset: "USDR", balance: s.world.balance(s.kitAccount.address, "USDR").toString() }),
     stop: async () => (s.stopKit(), undefined),
     resume: async () => (s.restoreKit(), undefined),
     tasks: [...TASKS],
@@ -164,6 +165,7 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
   if (withExternal) process.env.SIGNET_EXTERNAL_AGENTS ??= "1";
   const { explorerTx, loadWalletExport } = await import("../concordium/config.js");
   const { ConcordiumStopSwitch } = await import("../concordium/stop.js");
+  const { accountBalance } = await import("../concordium/asset.js");
   let shortNext = false;
   const shop = liveMerchant(CATALOG, {
     deliver: (order) => order.lines.map((l) => ({ sku: l.sku, qty: shortNext && l.sku === "eggs" && l.qty >= 2 ? l.qty - 1 : l.qty })),
@@ -199,6 +201,8 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
     verifierUrl: process.env.SIGNET_VERIFIER_URL,
     credentialStatus: async () => (sw ? sw.status() : ref ? "unverifiable" : "none"),
     agentKey: async () => (kit.agentKey?.status ? kit.agentKey.status() : { holder: "file", state: "unlocked" }),
+    agentWallet: async () => ({ address: kit.agent.address, asset: kit.cfg.asset, balance: (await accountBalance(kit.grpc, kit.agent.address, kit.cfg.asset)).toString() }),
+    topUpUrl: process.env.SIGNET_TOPUP_URL,
     // Stop and Resume are signed in the owner's wallet from the page; an owner key file is only a fallback.
     stop: sw && owner ? () => sw.stop() : undefined,
     resume: sw && owner ? () => sw.resume() : undefined,
