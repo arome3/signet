@@ -49,7 +49,16 @@ a{color:var(--cobalt);text-decoration:none;font-weight:700}a:hover{text-decorati
 .signin{margin-top:28px;max-width:560px;background:var(--sheet);border-radius:24px;padding:28px}
 .signin h2{font-family:var(--display);font-weight:600;font-size:24px;letter-spacing:-.02em}.signin p{color:var(--ink2);margin-top:8px}
 .signin .btn{margin-top:18px}.signin .caption{font-size:14px;margin-top:12px}
-.card.ask{scroll-margin-top:88px}.card.ask.arrive{animation:arrive 1.4s ease-out 2}
+.now{scroll-margin-top:88px;box-shadow:0 0 0 1.5px var(--cobalt),0 24px 60px -34px #2747E066}.now.end{box-shadow:0 1px 2px #0F1A330D}.now.end.bad{box-shadow:0 0 0 1.5px var(--red)}
+.nowhead{display:flex;align-items:center;justify-content:space-between;gap:12px}.now .tag{background:var(--cobalt-soft);color:var(--cobalt)}.now.end .tag{background:var(--soft);color:var(--ink)}.now.end.bad .tag{background:var(--red-soft);color:var(--red)}
+.secs{font-size:14px;color:var(--ink3)}.now h2{font-family:var(--display);font-weight:600;font-size:26px;letter-spacing:-.02em;margin-top:14px}
+.steps{list-style:none;margin-top:16px;display:grid;gap:10px}.steps li{display:grid;grid-template-columns:22px minmax(0,1fr);gap:12px;align-items:start;color:var(--ink2)}
+.steps li b{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-size:12px;background:var(--soft);color:var(--ink)}
+.steps li.now{color:var(--ink);font-weight:600}.steps li.now b{background:none;border:2.5px solid var(--cobalt-soft);border-top-color:var(--cobalt);animation:spin .9s linear infinite}
+.steps li.you{color:var(--amber-ink);font-weight:600}.steps li.you b{background:var(--amber-soft)}.steps li.you b::after{content:"";width:8px;height:8px;border-radius:50%;background:var(--amber);animation:pulse 2.2s ease-in-out infinite}
+.steps li.bad{color:var(--red)}.steps li.bad b{background:var(--red-soft);color:var(--red)}
+.now .res{margin-top:14px;font-weight:600}
+details[data-o]{scroll-margin-top:88px}.card.ask{scroll-margin-top:88px}.card.ask.arrive{animation:arrive 1.4s ease-out 2}
 .lockart{display:none}
 main[data-locked]{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,440px);column-gap:64px;align-items:center}
 main[data-locked] .hero{grid-column:1;grid-row:1}main[data-locked] .signin{grid-column:1;grid-row:2;align-self:start}
@@ -150,6 +159,7 @@ code.cmd{display:block;margin-top:12px;padding:10px 12px;border-radius:10px;back
 @keyframes pulse{50%{box-shadow:0 0 0 6px #D0830022}}
 @keyframes pulseb{50%{box-shadow:0 0 0 6px #2747E022}}
 @keyframes grow{from{transform:scaleX(0)}}
+@keyframes spin{to{transform:rotate(360deg)}}
 @keyframes arrive{from{outline:4px solid #D0830080;outline-offset:6px}to{outline:4px solid #D0830000;outline-offset:14px}}
 @keyframes seal{from{opacity:0;transform:scale(1.4) rotate(18deg)}}
 @keyframes blink{50%{opacity:.3}}
@@ -233,6 +243,7 @@ export function ownerPageHtml(token: string | undefined, agentName: string, wall
 <div class="body">
 <section class="ribbon" id="ribbon" aria-label="Spending today"></section>
 <div class="cols"><div>
+<div id="now"></div><p class="vh" id="nowSay" aria-live="polite"></p>
 <div id="approvals"></div>
 <div id="alert" role="alert"></div>
 <div id="keybox"></div>
@@ -326,6 +337,26 @@ function ribbon() {
 
 let shownApprovals = null;
 const seenAsks = new Set();
+let closedRun = null, showNow = false;
+function renderNow() {
+  const P = S.progress, A = AGENT();
+  if (!P || closedRun === P.since || (P.ended && Date.now() - Date.parse(P.ended) > 180e3)) { setHTML("now", ""); return; }
+  const end = Boolean(P.ended), bad = end && !P.ok;
+  const secs = Math.max(0, Math.round(((end ? Date.parse(P.ended) : Date.now()) - Date.parse(P.since)) / 1000));
+  const icon = { done: "✓", bad: "✕", now: "", you: "" };
+  const steps = P.steps.map((x) => '<li class="' + x.state + '"><b aria-hidden="true">' + icon[x.state] + '</b><span>' + esc(x.text) + '</span></li>').join("");
+  const tag = end ? (bad ? "Not done" : "Done") : A + " is on it";
+  setHTML("now", '<section class="card now' + (end ? " end" : "") + (bad ? " bad" : "") + '" aria-label="What ' + A + ' is doing"><div class="nowhead"><span class="tag">' + tag + '</span><span class="secs n">' + (end ? "took " : "") + secs + ' s</span></div>' +
+    '<h2>' + esc(P.task) + '</h2><ol class="steps">' + steps + '</ol>' +
+    (end ? '<p class="res">' + esc(P.result || "") + '</p><div class="go">' + (P.orderId && !bad ? '<button class="btn ink" data-see="' + esc(P.orderId) + '">See the receipt</button>' : "") + '<button class="btn" data-close="' + esc(P.since) + '">Close</button></div>' : "") + '</section>');
+  const cur = P.steps.filter((x) => x.state === "now" || x.state === "you").map((x) => x.text)[0] || (end ? P.result : "");
+  if ($("nowSay").textContent !== cur) $("nowSay").textContent = cur || "";
+  if (showNow) {
+    showNow = false;
+    const el = document.querySelector(".card.now"), r = el && el.getBoundingClientRect();
+    if (r && (r.top < 80 || r.top > innerHeight - 200)) el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+  }
+}
 function renderApprovals() {
   // Keep a card steady while its wallet flow runs; redraw only when the set of questions changes.
   const ids = S.approvals.map((a) => a.id).join(",");
@@ -390,10 +421,11 @@ function renderApprovals() {
   const el = fresh && document.querySelector('.card.ask[data-id="' + CSS.escape(fresh.id) + '"]');
   if (el) {
     // Show the card from its top, but never leave its buttons under the floating "Ask" bar on a short screen.
-    const r = el.getBoundingClientRect(), go = el.querySelector(".go"), bar = innerHeight - 110;
-    const gb = go ? go.getBoundingClientRect().bottom : r.top;
-    const dy = gb - (r.top - 88) > bar ? gb - bar : r.top - 88;
-    if (r.top < 80 || gb > bar) scrollTo({ top: scrollY + dy, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    // Show from the live progress card above it when everything fits, else from the card, else its buttons.
+    const r = el.getBoundingClientRect(), go = el.querySelector(".go"), bar = innerHeight - 110, now = document.querySelector(".card.now");
+    const gb = go ? go.getBoundingClientRect().bottom : r.top, nt = now ? now.getBoundingClientRect().top : r.top;
+    const dy = gb - (nt - 88) <= bar ? nt - 88 : gb - (r.top - 88) <= bar ? r.top - 88 : gb - bar;
+    if (r.top < 80 || gb > bar || nt < 80) scrollTo({ top: scrollY + dy, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
     el.classList.add("arrive");
   }
 }
@@ -490,6 +522,7 @@ function render() {
     : K.state === "unlocked" ? '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="9" width="12" height="8" rx="2"/><path d="M7 9V6a3 3 0 0 1 6 0"/></svg><span class="t">' + A + "'s key is unlocked</span>" : '<span class="t">Key status unknown</span>');
   $("keySt").className = "keyst" + (K && K.holder !== "file" && K.state === "locked" ? " bad" : "");
   setHTML("ribbon", ribbon());
+  renderNow();
   renderApprovals();
   const AL = S.alert;
   setHTML("alert", AL && !stopped ? '<article class="card alarm"><span class="tag red">Check on ' + A + '</span><h2>' + AL.refused + ' of ' + AL.attempts + ' purchase' + (AL.attempts === 1 ? "" : "s") + ' refused in the last ' + (AL.windowMinutes >= 60 && AL.windowMinutes % 60 === 0 ? (AL.windowMinutes === 60 ? "hour" : AL.windowMinutes / 60 + " hours") : AL.windowMinutes + " minutes") + '.</h2>' +
@@ -588,8 +621,14 @@ function provider(timeout = 4000) {
 document.addEventListener("click", async (ev) => {
   const el = ev.target.closest("button");
   if (!el) return;
+  if (el.dataset.close) { closedRun = el.dataset.close; return renderNow(); }
+  if (el.dataset.see) {
+    const d = document.querySelector('details[data-o="' + CSS.escape(el.dataset.see) + '"]');
+    if (d) { d.open = true; d.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" }); }
+    return;
+  }
   if (el.dataset.task) {
-    el.disabled = true;
+    el.disabled = true; showNow = true; closedRun = null;
     try { await post("/api/tasks/" + encodeURIComponent(el.dataset.task)); } catch (e) { $("msg").textContent = e.message; }
     return load();
   }

@@ -17,6 +17,7 @@ import type { WalletSignIn } from "../core/signin.js";
 import { loopbackOnly, mountSignIn, needSession, needSessionAndToken, signInHttp } from "./signin-http.js";
 import { money } from "./words.js";
 import { ownerPageHtml } from "./page.js";
+import { progressOf } from "./progress.js";
 
 export type StopState = "active" | "revoked" | "expired" | "not_activated" | "none" | "unverifiable";
 
@@ -96,6 +97,8 @@ export class OwnerConsole implements PresentationWallet {
   private readonly activity: { at: string; text: string; tone?: "ok" | "bad" }[] = [];
   private running?: string;
   private runningSince?: string;
+  /** The last task the owner gave, kept after it ends so the page can show how it went. */
+  private run?: { task: string; since: string; ended?: string; result?: string; ok?: boolean };
 
   constructor(
     private readonly b: OwnerBackend,
@@ -180,11 +183,22 @@ export class OwnerConsole implements PresentationWallet {
       if (this.running) return res.status(409).json({ error: "busy" });
       this.running = t.id;
       this.runningSince = new Date().toISOString();
+      const run: NonNullable<OwnerConsole["run"]> = { task: t.label, since: this.runningSince };
+      this.run = run;
       this.note(`You asked ${this.b.agentName}: ${t.label}.`);
+      const end = (result: string, ok: boolean) => Object.assign(run, { ended: new Date().toISOString(), result, ok });
       this.b
         .runTask(t.id)
-        .then((r) => this.note(r, /refused|declined|not /i.test(r) ? "bad" : "ok"))
-        .catch((e) => this.note(`${t.label}: failed (${String((e as Error).message ?? e).slice(0, 120)}).`, "bad"))
+        .then((r) => {
+          const ok = !/refused|declined|not /i.test(r);
+          this.note(r, ok ? "ok" : "bad");
+          end(r, ok);
+        })
+        .catch((e) => {
+          const r = `${t.label}: failed (${String((e as Error).message ?? e).slice(0, 120)}).`;
+          this.note(r, "bad");
+          end(r, false);
+        })
         .finally(() => (this.running = undefined));
       res.json({ started: true });
     });
@@ -275,6 +289,9 @@ export class OwnerConsole implements PresentationWallet {
       walletStop: Boolean(this.b.walletTx) && this.walletBundle() !== undefined,
       tasks: (this.b.tasks ?? []).map((t) => ({ ...t, running: this.running === t.id })),
       busy: Boolean(this.running),
+      progress: this.run
+        ? progressOf(this.run, [ledger, ...(this.b.otherAgents?.() ?? []).map((a) => a.ledger)].flatMap((l) => l.all), { decimals: this.b.decimals, waitingForOwner: this.pending.size > 0 })
+        : undefined,
       approvals: [...this.pending.values()].map(({ done: _d, ...p }) => p),
       activity: this.activity.slice(-12).reverse(),
       links: explorer

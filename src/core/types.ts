@@ -122,6 +122,8 @@ export interface PaymentRail {
   requirements(input: { payTo: string; asset: string; amount: bigint; memo?: string; maxTimeoutSeconds?: number; /** Pay on delivery: ask for a lock (x402 auth-capture, escrow flow) instead of a transfer. */ hold?: { arbiter: string; until: number; orderHash: string; refundUntil?: number } }): Promise<PaymentRequirements>;
   /** Buyer side: build and sender-sign the payment, with `extra.memo` on the transfer when present. */
   createPayment(req: PaymentRequirements): Promise<PaymentPayload>;
+  /** Buyer side, optional: why the payer could not make this payment now (balance, allow list, pause), if anything. */
+  fundsIssue?(req: PaymentRequirements): Promise<string | undefined>;
   /** Seller/facilitator side. */
   verify(p: PaymentPayload, req: PaymentRequirements): Promise<VerifyResponse>;
   settle(p: PaymentPayload, req: PaymentRequirements): Promise<SettleResponse>;

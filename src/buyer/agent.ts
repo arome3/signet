@@ -841,6 +841,14 @@ export class SignetBuyer {
       return { status: "denied", stage: merchantOk ? "mandate" : "merchant", reasons, evaluation };
     }
 
+    // 3b. Can the account pay at all (balance, allow list, pause)? Checked before the owner is asked, so nobody
+    // approves a payment that cannot happen. Unreadable reads as a refusal (fail closed), as at signing.
+    const cannotPay = await this.cfg.rail.fundsIssue?.(req);
+    if (cannotPay) {
+      ledger.append({ type: "payment_rejected", actor: badge, orderId, data: { reasons: [cannotPay], before: "approval" } });
+      return { status: "denied", stage: "seller", reasons: [cannotPay], evaluation };
+    }
+
     // 4. Owner consent when outside the mandate (no lock held while waiting).
     const askOwner = async (reasons: string[]): Promise<ConsentResult | PurchaseOutcome> => {
       const creq = {
@@ -910,8 +918,11 @@ export class SignetBuyer {
         try {
           payment = await this.cfg.rail.createPayment(req);
         } catch (e) {
-          ledger.append({ type: "payment_rejected", actor: badge, orderId, data: { reasons: ["payment_not_signed"], error: String((e as Error).message).slice(0, 120) } });
-          return { kind: "done", outcome: { status: "denied", stage: "seller", reasons: ["payment_not_signed"], evaluation: now } };
+          // The rail names why it would not sign (e.g. asset_insufficient_funds): report that, not just "not signed".
+          const why = /refused before signing: ([a-z_]+)/.exec(String((e as Error).message))?.[1];
+          const reasons = why ? [why] : ["payment_not_signed"];
+          ledger.append({ type: "payment_rejected", actor: badge, orderId, data: { reasons, error: String((e as Error).message).slice(0, 120) } });
+          return { kind: "done", outcome: { status: "denied", stage: "seller", reasons, evaluation: now } };
         }
         ledger.append({ type: "payment_signed", actor: badge, orderId, data: { amount: req.amount, asset: req.asset, payTo: req.payTo, network: req.network } });
         const delegation = this.cfg.delegation ? { chain: this.cfg.delegation.chain, spendProofs: await this.cfg.delegation.ancestorSpendProofs() } : undefined;

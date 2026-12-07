@@ -62,6 +62,11 @@ export class ConcordiumRail implements PaymentRail {
     return { scheme: "exact", network: this.network as PaymentRequirements["network"], asset, amount: amount.toString(), payTo, maxTimeoutSeconds, extra };
   }
 
+  async fundsIssue(req: PaymentRequirements): Promise<string | undefined> {
+    if (!this.payer) return undefined;
+    return this.assetIssue(req.asset, this.payer.address, req.payTo, req.amount);
+  }
+
   async createPayment(req: PaymentRequirements): Promise<PaymentPayload> {
     if (!this.client || !this.payer) throw new Error("buyer rail needs a payer account");
     const issue = await this.assetIssue(req.asset, this.payer.address, req.payTo, req.amount);
