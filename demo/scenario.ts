@@ -407,7 +407,7 @@ export async function buildMockScenario(
     registry: world.registry(),
     verifier: world.verifier(),
     // Simulated Ada: approves and signs with her key (or, with walletProofs, in her wallet), so FreshMart can check the approval itself.
-    consent: opts.consent ?? companyConsent ?? (wp ? new WalletConsent(world.proofRequester(kitAccount.address), ownerWallet, { issuers: [MOCK_IDP.human] }) : new AutoConsent(opts.approve ?? true, world.prover(ada.address))),
+    consent: opts.consent ?? companyConsent ?? (wp ? new WalletConsent(world.proofRequester(kitAccount.address), ownerWallet, { issuers: [MOCK_IDP.human], strong: { checker: world.presentationChecker() } }) : new AutoConsent(opts.approve ?? true, world.prover(ada.address))),
     proofs: wp ? { checker: world.presentationChecker(), businessIssuers: [MOCK_IDP.business], requireCompanyProof: true } : undefined,
     ledger: kitLedger,
     directory: directoryCfg,

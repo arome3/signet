@@ -326,6 +326,7 @@ export class OwnerConsole implements PresentationWallet {
     const amount = c.amount && c.asset ? `, ${money(c.amount, this.b.decimals, c.asset)}` : "";
     if (c.kind === "age") return `age check (${c.reasons[0]?.split(":")[1] ?? "18"}+)`;
     if (c.kind === "refund") return `refund request to ${c.merchant ?? "the merchant"}${amount}`;
+    if (c.kind === "person") return `ID app confirmation for ${c.merchant ?? "a merchant"}${amount}`;
     return `${c.merchant ?? "a merchant"}${amount}`;
   }
 

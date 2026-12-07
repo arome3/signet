@@ -72,7 +72,14 @@ function walletConnect() {
 
 export async function presentWithIdApp(
   request: unknown,
-  opts: { network: string; title: string; show: (link: string, qrDataUrl: string) => void; connected?: () => void },
+  opts: {
+    network: string;
+    title: string;
+    show: (link: string, qrDataUrl: string) => void;
+    connected?: () => void;
+    /** The verified-person step of a strong approval: an identity credential is exactly what is asked. */
+    identity?: boolean;
+  },
 ): Promise<unknown> {
   const chain = CHAINS[opts.network];
   if (!chain) throw new Error(`The ID App is not available on network ${opts.network}`);
@@ -92,7 +99,7 @@ export async function presentWithIdApp(
     // The ID app answers with an identity-based credential, which names no account. Approvals must come from
     // the mandate owner's account, so stop here (the card stays open for the Browser Wallet) rather than
     // telling the owner "approved" and the merchant refusing afterwards.
-    if (!namesAnAccount(vp)) throw new Error(IDENTITY_ONLY);
+    if (!opts.identity && !namesAnAccount(vp)) throw new Error(IDENTITY_ONLY);
     return vp;
   } finally {
     client.disconnect({ topic: session.topic, reason: { code: 6000, message: "Approval answered" } }).catch(() => undefined);

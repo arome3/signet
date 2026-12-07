@@ -473,7 +473,7 @@ export class MockWorld {
             ],
             requested: [{ label: "BlockHash" }],
           },
-          subjectClaims: [{ type: "identity", source: ["accountCredential"], statements: atomicStatements(spec.statements), issuers: spec.issuers.map((i) => `did:ccd:mock:idp:${i}`) }],
+          subjectClaims: [{ type: "identity", source: [spec.source === "identity" ? "identityCredential" : "accountCredential"], statements: atomicStatements(spec.statements), issuers: spec.issuers.map((i) => `did:ccd:mock:idp:${i}`) }],
         };
         const txHash = randomHex(32);
         this.dataRegistrations.push({ txHash, sender, data: Buffer.from(canonicalJson({ type: "CCDVRA", hash: hashOf(body), public: spec.info ?? {} })).toString("hex"), ts: new Date().toISOString() });
@@ -562,7 +562,8 @@ export class MockWorld {
           auditAnchorTx = randomHex(32);
           this.dataRegistrations.push({ txHash: auditAnchorTx, sender: auditSender, data: Buffer.from(canonicalJson({ type: "CCDVAA", hash: hashOf({ request, presentation }), public: info ?? {} })).toString("hex"), ts: new Date().toISOString() });
         }
-        return { ok: true, subjects: p.credentials.map((c) => ({ account: c.account, issuer: c.issuer, statements: c.statements })), auditAnchorTx };
+        // An identity credential names no account (like the ID app's answers), only its issuer.
+        return { ok: true, subjects: p.credentials.map((c, i) => ({ ...(v.claims[i].source.includes("accountCredential") ? { account: c.account } : {}), issuer: c.issuer, statements: c.statements })), auditAnchorTx };
       },
     };
   }

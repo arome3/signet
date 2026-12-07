@@ -21,7 +21,7 @@ export interface OwnerOrder {
   asset?: string;
   categories: string[];
   /** Why the owner was asked, and how they answered. */
-  approval?: { reasons: string[]; approved?: boolean; method?: string; approvers?: number };
+  approval?: { reasons: string[]; approved?: boolean; method?: string; approvers?: number; /** Strong approval: a verified person also confirmed in the ID app. */ verifiedPerson?: boolean };
   /** Negotiated (core/negotiation.ts): the merchant's first price, before the agreed one (total). */
   negotiatedFrom?: string;
   /** Sold per use (x402 upto on a lock): the order quantity was a cap. */
@@ -190,7 +190,7 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
         o.approval = { reasons: strs(d.reasons) };
         break;
       case "consent_result":
-        o.approval = { ...(o.approval ?? { reasons: [] }), approved: d.approved === true, method: d.method as string | undefined, ...(Array.isArray(d.approvers) && d.approvers.length > 1 ? { approvers: new Set(d.approvers).size } : {}) };
+        o.approval = { ...(o.approval ?? { reasons: [] }), approved: d.approved === true, method: d.method as string | undefined, ...(Array.isArray(d.approvers) && d.approvers.length > 1 ? { approvers: new Set(d.approvers).size } : {}), ...(d.verifiedPerson === true ? { verifiedPerson: true } : {}) };
         if (d.approved !== true) o.status = "declined";
         break;
       case "payment_rejected":

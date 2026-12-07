@@ -158,7 +158,10 @@ export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string
   const ownerIssuers = indices(process.env.OWNER_IDPS, [0, 1, 2, 3, 4, 5]);
   // Approval requests are anchored on chain (CCDVRA). They are the owner's, so the owner's account sends them
   // when its key is here; otherwise the agent's, and the agent then counts them in its spend proof.
-  const walletConsent = new WalletConsent(new ConcordiumProofRequester(cfg, grpc, sponsor ?? owner ?? agent), ownerPage, { issuers: ownerIssuers });
+  // Strong cases (over the day's limit, a category the owner wants to be asked about, a split purchase) also
+  // need a verified person to confirm in the Concordium ID app. SIGNET_STRONG_APPROVALS=0 turns that off.
+  const strong = process.env.SIGNET_STRONG_APPROVALS === "0" ? undefined : { checker: new ConcordiumPresentationChecker(cfg, grpc) };
+  const walletConsent = new WalletConsent(new ConcordiumProofRequester(cfg, grpc, sponsor ?? owner ?? agent), ownerPage, { issuers: ownerIssuers, strong });
   const consent = opts.consent ?? (process.env.OWNER_APPROVAL === "wallet" ? walletConsent : new TerminalConsent(owner ? new ConcordiumAccountProver(owner) : undefined));
   const buyer = new SignetBuyer({
     badge,

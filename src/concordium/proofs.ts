@@ -13,6 +13,7 @@ import type { LiveConfig, LoadedAccount } from "./config.js";
  *
  *   requester: VerificationRequestV1.createAndAnchor -> CCDVRA anchor (context: nonce, connection,
  *              resource = the order, context string = what is approved), account-credential claims
+ *              (identity-credential claims for the verified-person step of a strong approval)
  *   wallet:    Browser Wallet requestVerifiablePresentationV1 / ID App -> VerifiablePresentationV1
  *   checker:   VerificationAuditRecordV1.createChecked (context, ZK proofs, credential status, request
  *              anchor, claims vs request), then each account credential is resolved to its account on
@@ -31,15 +32,17 @@ export class ConcordiumProofRequester implements ProofRequester {
   async create(spec: ProofSpec): Promise<unknown> {
     const net = network(this.cfg);
     const ctx = VerificationRequestV1.createSimpleContext(randomBytes(32), randomHex(8), spec.resourceId, spec.contextString);
-    const claims = VerificationRequestV1.claimsBuilder()
-      .addAccountClaims(spec.issuers.map((i) => new IdentityProviderDID(net, i)), (b) => {
-        for (const s of spec.statements) {
-          if (s.type === "age_over") b.addMinimumAge(s.years);
-          else if (s.type === "valid_id") b.addRange("idDocExpiresAt" as never, pastDate(0), MAX_DATE);
-          else b.revealAttribute(s.attribute as never);
-        }
-      })
-      .getClaims();
+    const issuers = spec.issuers.map((i) => new IdentityProviderDID(net, i));
+    const statements = (b: Parameters<Parameters<ReturnType<typeof VerificationRequestV1.claimsBuilder>["addAccountClaims"]>[1]>[0]) => {
+      for (const s of spec.statements) {
+        if (s.type === "age_over") b.addMinimumAge(s.years);
+        else if (s.type === "valid_id") b.addRange("idDocExpiresAt" as never, pastDate(0), MAX_DATE);
+        else b.revealAttribute(s.attribute as never);
+      }
+    };
+    // Account claims name the account (owner approvals, age); identity claims are what the ID app answers.
+    const builder = VerificationRequestV1.claimsBuilder();
+    const claims = (spec.source === "identity" ? builder.addIdentityClaims(issuers, statements) : builder.addAccountClaims(issuers, statements)).getClaims();
     // What VerificationRequestV1.createAndAnchor does, with the anchor sent the way Signet sends every
     // transaction: a key in ccd-signer is shown the RegisterData itself before it signs (the SDK's helper
     // signs a digest only, which ccd-signer is right to refuse).

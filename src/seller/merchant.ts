@@ -984,7 +984,7 @@ export function createMerchantApp(cfg: SellerConfig) {
         ...(externalKeyChecked ? { externalKey: externalKeyChecked } : {}),
         spentBefore: mandateCheck.evaluation?.spentToday,
         ap2: ap2Reference,
-        consent: consent ? { method: consent.method, textHash: consent.textHash, requestAnchorTx: consent.requestAnchorTx, auditAnchorTx: approvalAuditTx ?? consent.auditAnchorTx } : undefined,
+        consent: consent ? { method: consent.method, textHash: consent.textHash, requestAnchorTx: consent.requestAnchorTx, auditAnchorTx: approvalAuditTx ?? consent.auditAnchorTx, ...(consent.person && mandateCheck.evaluation?.decision === "consent" ? { verifiedPerson: true, personRequestAnchorTx: consent.personRequestAnchorTx } : {}) } : undefined,
         age: ageCheck,
       },
       // Kept privately for a dispute file: what the agent presented and what the merchant signed.

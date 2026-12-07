@@ -237,6 +237,7 @@ function hero() {
   if (first) {
     const k = first.card ? first.card.kind : "payment";
     if (k === "age") return [A + " is waiting for you.", esc(first.card.summary) + " Nothing is bought until you prove it."];
+    if (k === "person") return ["One more step.", "You approved in your wallet. Confirm in the Concordium ID app on your phone that it was you, and " + A + " pays."];
     if (k === "refund") return [A + " is waiting for you.", "Part of an order did not arrive. " + A + " wants to ask " + esc(first.card.merchant || "the shop") + " for money back, with your approval."];
     const r = first.card && first.card.reasons[0] ? (TAG[String(first.card.reasons[0]).split(":")[0]] || say(first.card.reasons[0])) : "outside your rules";
     return [A + " is waiting for you.", "It found " + (first.card ? esc(what(first.card)) : "what you asked for") + ", but it is " + r + ". Nothing is paid until you decide."];
@@ -285,9 +286,15 @@ function renderApprovals() {
   setHTML("approvals", S.approvals.map((a) => {
     const c = a.card || { kind: "payment", summary: a.text, reasons: [] };
     const wallet = a.kind === "wallet", idApp = wallet && window.signetWallet && window.signetWallet.idApp;
-    const shop = esc(c.merchant || "the shop");
+    const shop = esc(c.merchant || "the shop"), person = c.kind === "person";
+    const stepOf = c.step ? "Step " + c.step.n + " of " + c.step.of + ": " : "";
     let tag, h2, body = "";
-    if (c.kind === "age") {
+    if (person) {
+      tag = stepOf + "confirm you are you";
+      h2 = 'Confirm in the Concordium ID app that you approve paying <span class="tok n">' + esc(amt(c.amount)) + '</span> to <span class="tok shop">' + shop + '</span>.';
+      body = '<p class="quote">Your wallet has approved this payment from your owner account. This payment also needs a second proof: the ID app on your phone shows that a verified person approved exactly this.</p>' +
+        '<p class="fine">The ID app shares nothing about you: only that your identity is valid. It cannot approve a payment on its own.</p>';
+    } else if (c.kind === "age") {
       tag = "Needs you: age check";
       h2 = esc(a.title) + ".";
       body = '<p>' + esc(c.summary) + '</p>';
@@ -298,7 +305,7 @@ function renderApprovals() {
     } else {
       const o = orderFor(c), ask = B(c.amount), rs = c.reasons.map((r) => String(r).split(":")[0]);
       const one = o && o.items && o.items.length === 1 ? o.items[0] : undefined;
-      tag = "Needs you: " + (TAG[rs[0]] || (c.reasons[0] ? say(c.reasons[0]) : "outside your rules"));
+      tag = (stepOf || "Needs you: ") + (TAG[rs[0]] || (c.reasons[0] ? say(c.reasons[0]) : "outside your rules"));
       h2 = A + ' wants to pay <span class="tok n">' + esc(amt(c.amount)) + '</span> to <span class="tok shop">' + shop + '</span> for <span class="tok">' + esc(items(o) || what(c)) + '</span>.';
       const m = o ? o.merchant : {};
       body += '<div class="shopline">' + (m.legalName ? '<span class="ver"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M10 1l2.4 1.8 3 .1.9 2.9 2.3 1.9-.9 2.9.9 2.9-2.3 1.9-.9 2.9-3 .1L10 19l-2.4-1.8-3-.1-.9-2.9L1.4 12.4l.9-2.9-.9-2.9 2.3-1.9.9-2.9 3-.1z"/><path d="M6.5 10.2l2.3 2.3 4.7-4.8" stroke="#fff" stroke-width="1.8" fill="none"/></svg>Verified business: ' + esc(m.legalName) + (m.legalCountry ? ", " + esc(m.legalCountry) : "") + '</span>' : m.verified ? '<span class="ver">Verified shop</span>' : "") +
@@ -312,16 +319,20 @@ function renderApprovals() {
         .concat(rs.map((r, i) => '<li class="x">' + (r === "per_payment_limit_exceeded" ? "Over " + num(L.perPayment) : r === "daily_limit_exceeded" ? "Over " + num(L.daily) + " today" : r === "hard_limit_exceeded" ? "Over " + num(L.hard) + " total" : r === "category_needs_consent" ? "You approve " + esc(String(c.reasons[i]).split(":")[1] || "this") : say(c.reasons[i])) + '</li>'));
       body += '<ol class="chain" aria-label="What ' + A + ' and ' + shop + ' checked">' + steps.join("") + '</ol>';
       body += '<dl class="facts"><div><dt>Today after this</dt><dd class="n">' + num(netToday() + ask) + ' <span>of ' + num(L.daily) + '</span></dd></div><div><dt>All time after this</dt><dd class="n">' + num(netAll() + ask) + ' <span>of ' + num(L.hard) + '</span></dd></div><div><dt>Once paid</dt><dd>Final <span>refunds via the shop</span></dd></div></dl>';
-      body += '<p class="fine">You approve this amount, this shop and this order only. If anything changes, ' + A + ' asks you again.</p>';
+      body += '<p class="fine">You approve this amount, this shop and this order only. If anything changes, ' + A + ' asks you again.' + (c.step ? " After your wallet, the ID app confirms a verified person approves too." : "") + '</p>';
     }
-    const word = c.kind === "age" ? "Prove it" : c.kind === "refund" ? "Approve the request" : "Approve " + num(c.amount);
+    const word = person ? "Confirm" : c.kind === "age" ? "Prove it" : c.kind === "refund" ? "Approve the request" : "Approve " + num(c.amount);
     const btn = wallet ? word + " in Concordium Wallet" : word;
+    // The person step goes to the ID app (the browser wallet stays as a fallback); every other card needs
+    // the owner's account, which only the browser wallet proves (the ID app answers for no account).
+    const main = person && idApp
+      ? '<button class="btn blue" data-idapp="' + esc(a.id) + '">Confirm in the ID app</button><button class="btn" data-approve="' + esc(a.id) + '">Use my browser wallet</button>'
+      : '<button class="btn blue" data-approve="' + esc(a.id) + '">' + btn + '</button>';
     return '<article class="card ask" data-id="' + esc(a.id) + '"><span class="tag"><span class="dot" aria-hidden="true"></span>' + tag + '</span><h2>' + h2 + '</h2>' + body +
-      '<div class="go"><button class="btn blue" data-approve="' + esc(a.id) + '">' + btn + '</button>' + (idApp ? '<button class="btn" data-idapp="' + esc(a.id) + '">Approve with Concordium ID app</button>' : "") + '<button class="btn" data-decline="' + esc(a.id) + '">Decline</button>' +
+      '<div class="go">' + main + '<button class="btn" data-decline="' + esc(a.id) + '">Decline</button>' +
       (a.expiresAt ? '<span class="timer"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10" cy="11" r="7"/><path d="M10 7v4l2.5 1.5M8 2h4"/></svg>No answer by ' + hm(a.expiresAt) + ' means no</span>' : "") + '</div>' +
       '<div class="idapp" data-qr="' + esc(a.id) + '" hidden></div>' +
-      (idApp ? '<p class="small">The ID app proves you are a verified person, not yet that you hold the owner account, so payments still need your Concordium wallet.</p>' : "") +
-      '<p class="small" data-status="' + esc(a.id) + '">' + (wallet ? "Your wallet proves this from your verified identity with zero knowledge. Nothing about you is revealed." : "Offline demo: the mock wallet makes the proof when you approve.") + '</p>' +
+      '<p class="small" data-status="' + esc(a.id) + '">' + (wallet ? (person ? "Scan a code with the Concordium ID app on your phone, then confirm there." : "Your wallet proves this from your verified identity with zero knowledge. Nothing about you is revealed.") : "Offline demo: the mock wallet makes the proof when you approve.") + '</p>' +
       '<details class="exact"><summary>Exact text you approve</summary><p>' + esc(a.text) + '</p></details></article>';
   }).join(""));
 }
@@ -363,7 +374,7 @@ function event(o) {
 function slip(o) {
   const A = AGENT(), L = S.limits, m = o.merchant, shop = esc(m.brand || "the shop"), rows = [];
   const row = (cls, k, v, link) => rows.push('<li class="' + cls + '"><b>' + k + '</b><span>' + v + '</span>' + (link || "<i></i>") + '</li>');
-  if (o.approval) row(o.approval.approved === false ? "x" : o.approval.approved ? "" : "i", "Your rule", o.approval.approved === undefined ? "Waiting for you: " + o.approval.reasons.map(say).join(", ") : (o.approval.approved ? "You approved it" + (o.approval.method && /wallet/.test(o.approval.method) ? " in your Concordium wallet" : "") : "Not approved") + ", because it was " + o.approval.reasons.map(say).join(", ") + (o.approval.approvers ? "; " + o.approval.approvers + " directors approved" : ""));
+  if (o.approval) row(o.approval.approved === false ? "x" : o.approval.approved ? "" : "i", "Your rule", o.approval.approved === undefined ? "Waiting for you: " + o.approval.reasons.map(say).join(", ") : (o.approval.approved ? "You approved it" + (o.approval.method && /wallet/.test(o.approval.method) ? " in your Concordium wallet" : "") + (o.approval.verifiedPerson ? ", and confirmed it was you in the ID app" : "") : "Not approved") + ", because it was " + o.approval.reasons.map(say).join(", ") + (o.approval.approvers ? "; " + o.approval.approvers + " directors approved" : ""));
   else if (o.status === "refused") row("x", "Your rule", "Refused: " + o.reasons.map(say).join(", "));
   else row("", "Your rule", "Within " + esc(num(L.perPayment)) + " a payment and " + esc(num(L.daily)) + " a day");
   const checks = [m.verified ? "badge active" : m.badge ? "badge not verified" : "", m.legalName ? "business proved (" + esc(m.legalName) + (m.legalCountry ? ", " + esc(m.legalCountry) : "") + ")" : m.business ? "business identity" : "", m.domain ? esc(m.domain) : ""].filter(Boolean);
@@ -535,7 +546,7 @@ document.addEventListener("click", async (ev) => {
       st.textContent = "Starting a secure link to the ID app…";
       const network = /mainnet/i.test(S.network) ? "mainnet" : /testnet/i.test(S.network) ? "testnet" : S.network;
       const vp = await window.signetWallet.presentWithIdApp(a.request, {
-        network, title: a.title,
+        network, title: a.title, identity: Boolean(a.card && a.card.kind === "person"),
         show: (link, qr) => {
           box.innerHTML = '<img alt="QR code: scan with the Concordium ID app" src="' + qr + '"><p>Scan with the <b>Concordium ID</b> app, then approve there. On this phone? <a href="' + esc(link) + '">Open the ID app</a>.</p>';
           box.hidden = false;

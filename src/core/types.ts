@@ -73,6 +73,13 @@ export interface ConsentResult {
    * from an account credential. A merchant checks it against the chain and the mandate owner.
    */
   wallet?: { request: unknown; presentation: unknown };
+  /**
+   * Strong approvals: a verified person also confirmed exactly this approval in the Concordium ID app
+   * (identity credential, names no account). Added to the owner's approval, never instead of it.
+   */
+  person?: { request: unknown; presentation: unknown };
+  /** RegisterData tx of the verified person's request anchor (kept even when that step failed: it was sent). */
+  personRequestAnchorTx?: string;
   /** Company mode: the account that gave this approval (a director), when it is not the mandate owner. */
   approver?: string;
   /** Company mode: further approvals from other directors for the same payment (a quorum). */
@@ -173,6 +180,8 @@ export interface ProofSpec {
   statements: ProofStatement[];
   /** Public info stored in the request anchor (no personal data). */
   info?: Record<string, unknown>;
+  /** Which credential answers: an account credential (default; names the account) or an identity credential (ID app; names no one). */
+  source?: "account" | "identity";
 }
 
 /** Creates a request and anchors it on chain (CCDVRA). Returns the request JSON (VerificationRequestV1.JSON). */
@@ -183,13 +192,16 @@ export interface ProofRequester {
 /** A wallet (Browser Wallet, ID App) behind some transport. Undefined = the person declined. */
 /** What the owner is asked, in plain words, beside the exact text the proof is bound to. */
 export interface ApprovalCard {
-  kind: "payment" | "refund" | "age";
+  /** person: the second step of a strong approval, confirmed in the Concordium ID app. */
+  kind: "payment" | "refund" | "age" | "person";
   merchant?: string;
   /** Atomic amount and asset (payments and refunds). */
   amount?: string;
   asset?: string;
   summary: string;
   reasons: string[];
+  /** A strong approval has two steps (owner's wallet, then the ID app): which one this is. */
+  step?: { n: number; of: number };
 }
 
 export interface PresentationWallet {

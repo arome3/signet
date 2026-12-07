@@ -307,7 +307,8 @@ export class SignetBuyer {
       const mine = (actor: string) => !own || actor === this.cfg.badge;
       // Our payments, our log anchors, and approval-request anchors when our own account paid for them
       // (the chain check below keeps only transactions this account actually sent).
-      const h = e.type === "consent_result" ? e.data.requestAnchorTx : e.type === "clearing" ? e.data.captureTx : e.data.txHash;
+      // A strong approval anchors two requests: the owner's and the verified person's.
+      const hs = e.type === "consent_result" ? [e.data.requestAnchorTx, e.data.personRequestAnchorTx] : [e.type === "clearing" ? e.data.captureTx : e.data.txHash];
       const ours =
         mine(e.actor) &&
         ((e.type === "payment_settled" && e.data.direction !== "in") ||
@@ -316,13 +317,16 @@ export class SignetBuyer {
           e.type === "anchor" ||
           e.type === "delegation" ||
           e.type === "consent_result");
-      if (!ours || typeof h !== "string" || seen.has(h)) continue;
-      seen.add(h);
-      if (this.cfg.spendReader) {
-        const tx = await this.cfg.spendReader.accountTx(h).catch(() => undefined);
-        if (!tx || tx.sender !== account || tx.blockHeight <= BigInt(from.height)) continue;
+      if (!ours) continue;
+      for (const h of hs) {
+        if (typeof h !== "string" || seen.has(h)) continue;
+        seen.add(h);
+        if (this.cfg.spendReader) {
+          const tx = await this.cfg.spendReader.accountTx(h).catch(() => undefined);
+          if (!tx || tx.sender !== account || tx.blockHeight <= BigInt(from.height)) continue;
+        }
+        txs.push(h);
       }
-      txs.push(h);
     }
     return { v: 1, account, txs };
   }
@@ -856,7 +860,7 @@ export class SignetBuyer {
         return { status: "denied", stage: "consent", reasons: ["approval_timeout", ...reasons], evaluation };
       }
       // The approval itself (owner signature or wallet proof) is kept privately, for a dispute file.
-      ledger.append({ type: "consent_result", actor: badge, orderId, data: { approved: answer.approved, method: answer.method, textHash: answer.textHash, ...(answer.approver ? { approvers: [answer.approver, ...(answer.quorum ?? []).map((q) => q.approver).filter((a): a is string => typeof a === "string")] } : {}), requestAnchorTx: answer.requestAnchorTx, auditAnchorTx: answer.auditAnchorTx }, privateRecord: answer.approved ? answer : undefined });
+      ledger.append({ type: "consent_result", actor: badge, orderId, data: { approved: answer.approved, method: answer.method, textHash: answer.textHash, ...(answer.approver ? { approvers: [answer.approver, ...(answer.quorum ?? []).map((q) => q.approver).filter((a): a is string => typeof a === "string")] } : {}), requestAnchorTx: answer.requestAnchorTx, auditAnchorTx: answer.auditAnchorTx, ...(answer.personRequestAnchorTx ? { personRequestAnchorTx: answer.personRequestAnchorTx } : {}), ...(answer.person ? { verifiedPerson: true } : {}) }, privateRecord: answer.approved ? answer : undefined });
       if (!answer.approved) return { status: "denied", stage: "consent", reasons: ["owner_declined", ...reasons], evaluation };
       return answer;
     };
