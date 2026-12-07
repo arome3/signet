@@ -61,15 +61,23 @@ export class ConcordiumRegistry implements AgentRegistry {
     else {
       // Fetch the card ourselves and hash it against the on-chain hash (the hosted verify_agent_card returns
       // only a preview of the bytes), then check what the card claims against the chain record.
+      // A card host that does not answer (429, 5xx, timeout) is not a tampered card: say "unreachable" (not
+      // cached, so the next check asks again), and keep "mismatch" for bytes that really differ.
+      let unreachable = false;
       try {
-        const bytes = new Uint8Array(await (await fetch(v.agentUri, { cache: "no-store" })).arrayBuffer());
+        const res = await fetch(v.agentUri, { cache: "no-store", signal: AbortSignal.timeout(10_000) });
+        if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { unreachable: true });
+        const bytes = new Uint8Array(await res.arrayBuffer());
         const want = typeof d.metadata_hash_hex === "string" ? d.metadata_hash_hex.toLowerCase() : undefined;
         v.cardHashMatches = !!want && createHash("sha256").update(bytes).digest("hex") === want;
         if (v.cardHashMatches) cardIssues = cardBytesIssues(bytes, { badge, owner: v.owner, agentWallet: v.agentWallet, caip2: this.cfg.caip2 });
-      } catch {
+      } catch (e) {
         v.cardHashMatches = false;
+        unreachable = true;
+        noteTrouble("registry", `agent card: ${String((e as Error).message ?? e).slice(0, 60)}`);
       }
-      if (!v.cardHashMatches) v.issues.push("card_hash_mismatch");
+      if (unreachable) v.issues.push("registry_unreachable");
+      else if (!v.cardHashMatches) v.issues.push("card_hash_mismatch");
       v.issues.push(...cardIssues);
     }
     if (tokenId !== undefined) {

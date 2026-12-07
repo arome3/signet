@@ -56,7 +56,8 @@ export function withReadRetries<T extends object>(client: T, opts: RetryOptions 
                 throw e;
               }
               // A rate limit (HTTP 429) clears in seconds, not milliseconds: wait longer before asking again.
-              await sleep((isRateLimit(e) ? baseMs * 4 : baseMs) * 2 ** (attempt - 1));
+              // Jitter (0.5x to 1.5x): readers that failed together must not retry together.
+              await sleep((isRateLimit(e) ? baseMs * 4 : baseMs) * 2 ** (attempt - 1) * (0.5 + Math.random()));
               pending = call();
             }
           }

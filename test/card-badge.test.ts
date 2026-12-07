@@ -44,9 +44,9 @@ describe("the hosted-registry path checks the card bytes itself", () => {
   afterEach(() => vi.unstubAllGlobals());
   const cfg = loadConfig({ SIGNET_NETWORK: "testnet" });
   const grpc = { getAccountInfo: async () => Promise.reject(new Error("offline")) } as any;
-  const serve = (cardJson: string, hash = createHash("sha256").update(cardJson).digest("hex")) =>
+  const serve = (cardJson: string, hash = createHash("sha256").update(cardJson).digest("hex"), cardStatus = 200) =>
     vi.stubGlobal("fetch", async (url: string, init?: { body?: string }) => {
-      if (url === "https://cards.example/shop.json") return new Response(cardJson);
+      if (url === "https://cards.example/shop.json") return new Response(cardJson, { status: cardStatus });
       const name = JSON.parse(init?.body ?? "{}").params?.name;
       const data = name === "agent_by_token_address" ? { status: "Active", owner_account: OWNER, agent_wallet: WALLET, agent_uri: "https://cards.example/shop.json", metadata_hash_hex: hash, token_id_u64: 0 } : undefined;
       return new Response(JSON.stringify(data ? { jsonrpc: "2.0", id: 1, result: { structuredContent: data } } : { jsonrpc: "2.0", id: 1, error: { message: "no" } }));
@@ -60,6 +60,10 @@ describe("the hosted-registry path checks the card bytes itself", () => {
   it("a pinned but stale card is refused", async () => {
     serve(JSON.stringify(card({ agentWallet: `ccd:${G}:OldAccount` })));
     expect(await new ConcordiumRegistry(cfg, grpc, 0).check(BADGE)).toMatchObject({ verified: false, cardHashMatches: true, issues: ["card_wallet_mismatch"] });
+  });
+  it("a card host that does not answer is 'unreachable' (try again), not a tampered card", async () => {
+    serve("rate limited", undefined, 429);
+    expect(await new ConcordiumRegistry(cfg, grpc, 0).check(BADGE)).toMatchObject({ verified: false, cardHashMatches: false, issues: ["registry_unreachable"] });
   });
   it("bytes that do not hash to the on-chain value are refused", async () => {
     serve(JSON.stringify(card({})), "00".repeat(32));

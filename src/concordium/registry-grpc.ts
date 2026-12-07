@@ -14,6 +14,7 @@ import {
 import { Buffer } from "buffer";
 import { cardBytesIssues } from "../core/a2a.js";
 import type { AgentRegistry, BadgeVerdict } from "../core/types.js";
+import { noteTrouble } from "../core/health.js";
 
 /**
  * Reads CIS-8004 badges straight from the registry contract over gRPC (or gRPC-web, in a browser): the
@@ -75,16 +76,23 @@ export class GrpcAgentRegistry implements AgentRegistry {
     const want = some(d.metadata_hash) as (string | number)[] | undefined;
     let cardIssues: string[] = [];
     if (this.opts.checkCard !== false && verdict.agentUri && want) {
+      let unreachable = false;
       try {
-        const bytes = new Uint8Array(await (await (this.opts.fetch ?? fetch)(verdict.agentUri, { cache: "no-store" })).arrayBuffer());
+        const res = await (this.opts.fetch ?? fetch)(verdict.agentUri, { cache: "no-store", signal: AbortSignal.timeout(10_000) });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const bytes = new Uint8Array(await res.arrayBuffer());
         const got = Buffer.from(await crypto.subtle.digest("SHA-256", bytes)).toString("hex");
         verdict.cardHashMatches = got === Buffer.from(want.map(Number)).toString("hex");
         // The card the owner pinned must also agree with the chain about badge, owner and wallet.
         if (verdict.cardHashMatches) cardIssues = cardBytesIssues(bytes, { badge, owner: verdict.owner, agentWallet: verdict.agentWallet, caip2: this.network });
-      } catch {
+      } catch (e) {
+        // The card host did not answer: not a tampered card (see registry.ts).
         verdict.cardHashMatches = false;
+        unreachable = true;
+        noteTrouble("registry", `agent card: ${String((e as Error).message ?? e).slice(0, 60)}`);
       }
-      if (!verdict.cardHashMatches) verdict.issues.push("card_hash_mismatch");
+      if (unreachable) verdict.issues.push("registry_unreachable");
+      else if (!verdict.cardHashMatches) verdict.issues.push("card_hash_mismatch");
       verdict.issues.push(...cardIssues);
     }
     verdict.verified = verdict.found && verdict.active && verdict.cardHashMatches && cardIssues.length === 0;
