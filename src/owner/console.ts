@@ -18,6 +18,8 @@ import { loopbackOnly, mountSignIn, needSession, needSessionAndToken, signInHttp
 import { money } from "./words.js";
 import { ownerPageHtml } from "./page.js";
 import { progressOf } from "./progress.js";
+import type { Notify } from "./notify.js";
+import { reasonWords } from "./words.js";
 
 export type StopState = "active" | "revoked" | "expired" | "not_activated" | "none" | "unverifiable";
 
@@ -102,13 +104,15 @@ export class OwnerConsole implements PresentationWallet {
   private running?: string;
   private runningSince?: string;
   /** The agent's balance, read at most every 20 s (and again after each task): chain reads are rationed. */
+  private toldLow = false;
   private wallet?: { at: number; v: { address: string; balance: string; asset: string } | { unreadable: true } };
   /** The last task the owner gave, kept after it ends so the page can show how it went. */
   private run?: { task: string; taskId: string; since: string; ended?: string; result?: string; ok?: boolean };
 
   constructor(
     private readonly b: OwnerBackend,
-    private readonly opts: { signIn?: WalletSignIn } = {},
+    /** notify: phone messages for the owner (approvals waiting, wallet low); pageUrl: where they link. */
+    private readonly opts: { signIn?: WalletSignIn; notify?: Notify; pageUrl?: string } = {},
   ) {}
 
   app() {
@@ -321,6 +325,14 @@ export class OwnerConsole implements PresentationWallet {
     if (!this.wallet || Date.now() - this.wallet.at > 20_000) {
       const v = await this.b.agentWallet().catch(() => ({ unreadable: true as const }));
       this.wallet = { at: Date.now(), v };
+      // Below one payment under the rules: tell the owner once, and again only after it was topped up.
+      if ("balance" in v) {
+        const low = BigInt(v.balance) < BigInt(this.b.mandate.mandate.perPaymentLimit);
+        if (low && !this.toldLow && this.opts.notify) {
+          void this.opts.notify({ text: `${this.b.agentName}'s wallet is low: ${money(v.balance, this.b.decimals, v.asset)}, less than one payment under your rules. Send ${v.asset} to ${v.address} to keep it shopping.`, link: this.opts.pageUrl ? { label: "Open owner page", url: this.opts.pageUrl } : undefined }).catch(() => undefined);
+        }
+        this.toldLow = low;
+      }
     }
     return this.wallet.v;
   }
@@ -350,7 +362,19 @@ export class OwnerConsole implements PresentationWallet {
       timer.unref?.();
       this.pending.set(id, { id, kind, ...display, request, at: new Date(now).toISOString(), expiresAt: new Date(now + APPROVAL_TIMEOUT_MS).toISOString(), ...(asked ? { asked } : {}), done: (a) => (clearTimeout(timer), resolve(a)) });
       this.note(`Waiting for you: ${this.label(display)}.`);
+      this.tell(display, new Date(now + APPROVAL_TIMEOUT_MS));
     });
+  }
+
+  /** The approval, on the owner's phone: what, why, by when, and a button to the page. Best effort. */
+  private tell(display: { title: string; card?: ApprovalCard }, until: Date) {
+    if (!this.opts.notify) return;
+    const c = display.card, A = this.b.agentName;
+    const why = c?.reasons?.length ? ` It is ${c.reasons.map(reasonWords).join(", ")}.` : "";
+    const step = c?.step ? ` (step ${c.step.n} of ${c.step.of})` : "";
+    const hhmm = until.toISOString().slice(11, 16);
+    const text = `${A} needs you${step}: ${this.label(display)}.${why} Answer by ${hhmm} UTC, or it does not go ahead.`;
+    void this.opts.notify({ text, link: this.opts.pageUrl ? { label: "Open approval", url: this.opts.pageUrl } : undefined }).catch(() => undefined);
   }
 
   /** "FreshMart, 22.40 USDR", "refund request to FreshMart, 3.20 USDR", "age check (18+)". */

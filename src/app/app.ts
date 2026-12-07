@@ -180,7 +180,8 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
   const backend = { agentName: process.env.AGENT_NAME ?? "Moss", network: "Concordium testnet", decimals: 6, tasks: TASKS.filter((t) => !offline.includes(t.id)) } as OwnerBackend;
   // Public: OWNER_PAGE_URL (e.g. https://owner.arnen.ai) turns on wallet sign-in; only the mandate's owner gets in.
   const ownerSignIn = publicSignIn(process.env.OWNER_PAGE_URL, `${backend.agentName}'s owner page`);
-  const page = new OwnerConsole(backend, { signIn: ownerSignIn?.(() => [kit.mandate.mandate.owner], () => kit.verifier) });
+  const { telegramFromEnv } = await import("../owner/notify.js");
+  const page = new OwnerConsole(backend, { signIn: ownerSignIn?.(() => [kit.mandate.mandate.owner], () => kit.verifier), notify: telegramFromEnv(), pageUrl: process.env.OWNER_PAGE_URL });
   const kit = liveBuyer({ wallet: page });
   // The agent's key in ccd-signer: unlocked once, here, before the page takes tasks.
   await unlockAgentKey(kit.agentKey).catch((e) => (server.close(), Promise.reject(e)));

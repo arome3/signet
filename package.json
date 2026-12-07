@@ -40,6 +40,7 @@
     "reconcile": "tsx scripts/reconcile.ts",
     "ccd-signer:check": "tsx scripts/ccd-signer-check.ts",
     "signer:setup": "tsx scripts/signer-setup.ts",
+    "telegram:setup": "tsx scripts/telegram-setup.ts",
     "web:deploy": "npm run web:build && npx --yes wrangler@4 deploy --config web/wrangler.jsonc"
   },
   "dependencies": {
