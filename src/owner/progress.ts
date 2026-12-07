@@ -30,12 +30,15 @@ export interface Progress {
    */
   intent?: { amount: string; shop?: string; expect?: "pay" | "ask" | "refuse"; why?: string; todayAfter?: string };
   /** When it went wrong: the one thing the owner can do about it. */
-  fix?: "topup" | "retry";
+  /** topup: the wallet is short; retry: Concordium or the shop did not answer; missed: the owner did not answer in time. */
+  fix?: "topup" | "retry" | "missed";
 }
 
 /** Refusals the owner can do something about: top up the agent, or try again once Concordium answers. */
 const TOPUP = new Set(["asset_insufficient_funds"]);
-const RETRY = new Set(["registry_unreachable", "registry_read_failed", "spend_proof_unverifiable", "payment_invalid", "asset_unverifiable", "approval_timeout", "credential_unverifiable"]);
+const RETRY = new Set(["registry_unreachable", "registry_read_failed", "spend_proof_unverifiable", "payment_invalid", "asset_unverifiable", "credential_unverifiable"]);
+/** The payment was sent but its outcome is not known: never say "no money moved", never offer to try again. */
+const unknownOutcome = (r: string) => r === "payment_outcome_unknown" || /^status_5\d\d$/.test(r);
 
 const MAX_STEPS = 8;
 
@@ -53,6 +56,7 @@ export function progressOf(
   let orderId: string | undefined;
   let intent: Progress["intent"];
   const bad: string[] = [];
+  const signed = new Set<string>();
   for (const e of mine) {
     const d = e.data ?? {};
     if (e.orderId) orderId = e.orderId;
@@ -65,12 +69,11 @@ export function progressOf(
       if (d.decision !== "allow") intent.why = reasons(d);
       if (typeof d.projected === "string" && d.decision !== "deny") intent.todayAfter = money(d.projected, opts.decimals, "").trim();
     }
-    if (e.type === "consent_result" && d.approved === false && d.method === "timeout") bad.push("approval_timeout");
     switch (e.type) {
       case "counterparty_check":
         if (e.orderId && typeof d.brand === "string") brand.set(e.orderId, d.brand);
         if (d.ownerKind === "human" || d.ownerKind === "agent") break; // the merchant checking the buyer: not the agent's step
-        steps.push(d.ok ? { text: `Checked ${shop(e)} on Concordium: a verified business`, state: "done" } : { text: `${shop(e)} did not pass the checks: ${reasons(d)}`, state: "bad" });
+        steps.push(d.ok ? { text: `Checked ${shop(e)} on Concordium: ${d.ownerKind === "business" ? "a verified business" : "a verified shop"}`, state: "done" } : { text: `${shop(e)} did not pass the checks: ${reasons(d)}`, state: "bad" });
         break;
       case "mandate_check":
         // The intent line above the steps says what the rules mean for this purchase; the step just records the check.
@@ -79,17 +82,26 @@ export function progressOf(
         else steps.push({ text: `Against your rules: ${reasons(d)}`, state: "bad" });
         break;
       case "consent_result":
-        steps.push(d.approved ? { text: d.verifiedPerson ? "You approved, in your wallet and the ID app" : "You approved in your wallet", state: "done" } : { text: "You declined", state: "bad" });
+        steps.push(d.approved ? { text: d.verifiedPerson ? "You approved, in your wallet and the ID app" : "You approved in your wallet", state: "done" } : { text: d.method === "timeout" ? "You did not answer in time, so Moss did not pay" : "You declined", state: "bad" });
         break;
       case "payment_signed":
+        if (e.orderId) signed.add(e.orderId);
         steps.push({ text: `Signed the payment: ${amt(d)} to ${shop(e)}`, state: "done" });
         break;
       case "payment_settled":
         steps.push({ text: `Paid ${amt(d)}, confirmed on Concordium`, state: "done" });
         break;
-      case "payment_rejected":
-        // Refused by the agent's own side (its balance, before signing) or by the shop: say which.
-        steps.push({ text: d.before === "approval" || (Array.isArray(d.reasons) && String(d.reasons[0]).startsWith("asset_")) ? `Not paid: ${reasons(d)}. No money moved.` : `${shop(e)} refused the payment: ${reasons(d)}. No money moved.`, state: "bad" });
+      case "payment_rejected": {
+        // Refused by the agent's own side (its balance, before signing) or by the shop: say which. When the payment
+        // was sent and the shop's answer was lost, the money may have moved: say so, and offer no "Try again".
+        const rs = Array.isArray(d.reasons) ? d.reasons.map(String) : [];
+        if (e.orderId && signed.has(e.orderId) && rs.some(unknownOutcome)) steps.push({ text: `Sent, but ${shop(e)} did not confirm it. It may have been paid: check your orders before trying again.`, state: "bad" });
+        else if (d.before === "approval" || String(rs[0]).startsWith("asset_")) steps.push({ text: `Not paid: ${reasons(d)}. No money moved.`, state: "bad" });
+        else steps.push({ text: `${shop(e)} refused the payment: ${reasons(d)}. No money moved.`, state: "bad" });
+        break;
+      }
+      case "payment_unknown":
+        steps.push({ text: `Sent ${amt(d)}; Concordium has not decided yet. Moss keeps it counted and checks again.`, state: "now" });
         break;
       case "delivery":
         steps.push({ text: d.receiptOk === false ? "Delivered, but the receipt did not check out" : "Delivered, with a signed receipt", state: d.receiptOk === false ? "bad" : "done" });
@@ -97,7 +109,9 @@ export function progressOf(
     }
   }
   if (!run.ended) steps.push(nowStep(mine, opts.waitingForOwner, mine.length ? shop(mine[mine.length - 1]!) : "the shop"));
-  const fix = run.ended && !run.ok ? (bad.some((r) => TOPUP.has(r.split(":")[0]!)) ? "topup" : bad.some((r) => RETRY.has(r.split(":")[0]!)) ? "retry" : undefined) : undefined;
+  const missed = mine.some((e) => e.type === "consent_result" && e.data?.approved === false && e.data?.method === "timeout");
+  const fix = !run.ended || run.ok || bad.some(unknownOutcome) || mine.some((e) => e.type === "payment_unknown") ? undefined
+    : bad.some((r) => TOPUP.has(r.split(":")[0]!)) ? "topup" : missed ? "missed" : bad.some((r) => RETRY.has(r.split(":")[0]!)) ? "retry" : undefined;
   return { task: run.task, taskId: run.taskId, since: run.since, ended: run.ended, result: run.result, ok: run.ok, steps: steps.slice(-MAX_STEPS), orderId, intent, fix };
 }
 
@@ -116,7 +130,9 @@ function nowStep(mine: readonly LedgerEntry[], waitingForOwner: boolean, shop: s
     case "consent_requested":
       return last.type === "mandate_check" && last.data?.decision === "allow"
         ? { text: "Signing the payment", state: "now" }
-        : { text: "Writing your approval request on Concordium, so it can be checked later (about 10 seconds)", state: "now" };
+        : last.type === "mandate_check" && last.data?.decision === "deny"
+          ? { text: "Stopping: this is against your rules", state: "now" }
+          : { text: "Writing your approval request on Concordium, so it can be checked later (about 10 seconds)", state: "now" };
     case "consent_result":
       return { text: last.data?.approved ? "Signing the payment" : "Stopping", state: "now" };
     case "payment_signed":

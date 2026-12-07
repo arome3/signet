@@ -14,7 +14,7 @@ import type { WalletTxPlan } from "../concordium/stop.js";
 import { existsSync, readFileSync } from "node:fs";
 import { ownerSnapshot } from "./snapshot.js";
 import type { WalletSignIn } from "../core/signin.js";
-import { loopbackOnly, mountSignIn, needSession, needSessionAndToken, signInHttp } from "./signin-http.js";
+import { loopbackOnly, mountSignIn, needSession, needSessionAndToken, sessionOf, signInHttp } from "./signin-http.js";
 import { money } from "./words.js";
 import { ownerPageHtml } from "./page.js";
 import { progressOf } from "./progress.js";
@@ -90,6 +90,16 @@ interface Pending {
 }
 
 const APPROVAL_TIMEOUT_MS = 10 * 60_000;
+/** How long one chain read may hold up the owner page before the last known value is shown. */
+const STATE_READ_MS = 4_000;
+/** How often the server checks the agent's wallet for the low-balance notice, page open or not. */
+const WALLET_CHECK_MS = 5 * 60_000;
+
+/** `p`, or `fallback()` once `ms` have passed (p keeps running and still updates what it updates). */
+function within<T>(p: Promise<T>, ms: number, fallback: () => T): Promise<T> {
+  let t: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([p, new Promise<T>((r) => (t = setTimeout(() => r(fallback()), ms)))]).finally(() => clearTimeout(t));
+}
 
 /**
  * The owner page: the allowance, the Stop switch, and every order with its merchant, approval, payment,
@@ -108,6 +118,9 @@ export class OwnerConsole implements PresentationWallet {
   private runningSince?: string;
   /** The agent's balance, read at most every 20 s (and again after each task): chain reads are rationed. */
   private toldLow = false;
+  /** Grows with every activity note (the list itself is capped, so its length stops changing). */
+  private notes = 0;
+  private readonly last: { credential?: StopState; key?: AgentKeyState } = {};
   private wallet?: { at: number; v: { address: string; balance: string; asset: string } | { unreadable: true } };
   /** The last task the owner gave, kept after it ends so the page can show how it went. */
   private run?: { task: string; taskId: string; since: string; ended?: string; result?: string; ok?: boolean };
@@ -180,6 +193,8 @@ export class OwnerConsole implements PresentationWallet {
       let last = this.changeMark();
       let beat = 0;
       const t = setInterval(() => {
+        // Signed out or expired: the stream ends too (it says nothing, but it shows when the agent is busy).
+        if (auth && !sessionOf(auth, req)) return clearInterval(t), res.end();
         const now = this.changeMark();
         if (now !== last) (last = now), res.write("event: change\ndata: {}\n\n");
         else if (++beat >= 50) (beat = 0), res.write(": keep-alive\n\n");
@@ -227,7 +242,9 @@ export class OwnerConsole implements PresentationWallet {
       this.b
         .runTask(t.id)
         .then((r) => {
-          const ok = !/refused|declined|not /i.test(r);
+          // Money moved in this run: never "Not done", whatever the wording says about what followed.
+          const paid = this.allLedgers().some((l) => l.all.some((e) => e.type === "payment_settled" && e.ts >= run.since));
+          const ok = paid || !/refused|declined|not /i.test(r);
           this.note(r, ok ? "ok" : "bad");
           end(r, ok);
         })
@@ -236,7 +253,13 @@ export class OwnerConsole implements PresentationWallet {
           this.note(r, "bad");
           end(r, false);
         })
-        .finally(() => ((this.running = undefined), (this.wallet = undefined)));
+        .finally(() => {
+          // An approval this task raised cannot outlive it (the agent has stopped waiting for it).
+          for (const p of [...this.pending.values()]) if (p.asked?.at === run.since && this.pending.delete(p.id)) p.done({});
+          this.running = undefined;
+          this.wallet = undefined;
+          void this.agentWallet();
+        });
       res.json({ started: true });
     });
     // The agent's Web Bot Auth key directory: the URL its Signature-Agent header names (a public host serves
@@ -302,12 +325,13 @@ export class OwnerConsole implements PresentationWallet {
   }
 
   async state() {
-    let credential: StopState;
-    try {
-      credential = await this.b.credentialStatus();
-    } catch {
-      credential = "unverifiable";
-    }
+    // Slow chain reads must not freeze the page (approvals included): each gets a few seconds, then the last
+    // value it had (or "unverifiable" / "unknown", never a guess that something is fine).
+    const [credential, agentKey, wallet] = await Promise.all([
+      within(this.b.credentialStatus().then((v) => (this.last.credential = v)), STATE_READ_MS, () => this.last.credential ?? ("unverifiable" as StopState)).catch((): StopState => "unverifiable"),
+      this.b.agentKey ? within(this.b.agentKey().then((v) => (this.last.key = v)), STATE_READ_MS, () => this.last.key ?? ({ holder: "ccd-signer", state: "unknown" } as AgentKeyState)).catch((): AgentKeyState => ({ holder: "ccd-signer", state: "unknown" })) : undefined,
+      within(this.agentWallet(), STATE_READ_MS, () => this.wallet?.v),
+    ]);
     const ledger = this.b.ledger();
     const own = ownerSnapshot(ledger.all, this.b.mandate, new Date(), this.b.refusalAlert);
     own.orders = withItems(own.orders, ledger);
@@ -321,16 +345,16 @@ export class OwnerConsole implements PresentationWallet {
       network: this.b.network,
       decimals: this.b.decimals,
       credentialState: credential,
-      agentKey: this.b.agentKey ? await this.b.agentKey().catch((): AgentKeyState => ({ holder: "ccd-signer", state: "unknown" })) : undefined,
+      agentKey,
       canStop: Boolean(this.b.stop),
       walletStop: Boolean(this.b.walletTx) && this.walletBundle() !== undefined,
       tasks: (this.b.tasks ?? []).map((t) => ({ ...t, running: this.running === t.id })),
       busy: Boolean(this.running),
-      wallet: await this.agentWallet(),
+      wallet,
       health: recentTrouble(),
-      topUpUrl: this.b.topUpUrl,
+      topUpUrl: this.b.topUpUrl && /^https:\/\//.test(this.b.topUpUrl) ? this.b.topUpUrl : undefined,
       progress: this.run
-        ? progressOf(this.run, [ledger, ...(this.b.otherAgents?.() ?? []).map((a) => a.ledger)].flatMap((l) => l.all), { decimals: this.b.decimals, waitingForOwner: this.pending.size > 0 })
+        ? progressOf(this.run, this.allLedgers().flatMap((l) => l.all), { decimals: this.b.decimals, waitingForOwner: this.pending.size > 0 })
         : undefined,
       approvals: [...this.pending.values()].map(({ done: _d, ...p }) => p),
       activity: this.activity.slice(-12).reverse(),
@@ -348,22 +372,35 @@ export class OwnerConsole implements PresentationWallet {
     };
   }
 
-  /** A cheap fingerprint of what the owner page shows that can change without a chain read. */
-  private changeMark(): string {
-    const ledgers = [this.b.ledger(), ...(this.b.otherAgents?.() ?? []).map((a) => a.ledger)].map((l) => l.all.length).join(",");
-    return [ledgers, [...this.pending.keys()].join(","), this.activity.length, this.running ?? "", this.run?.ended ?? ""].join("|");
+  private allLedgers() {
+    return [this.b.ledger(), ...(this.b.otherAgents?.() ?? []).map((a) => a.ledger)];
   }
 
-  private async agentWallet() {
-    if (!this.b.agentWallet) return undefined;
-    if (!this.wallet || Date.now() - this.wallet.at > 20_000) {
-      const v = await this.b.agentWallet().catch(() => ({ unreadable: true as const }));
+  /** A cheap fingerprint of what the owner page shows that can change without a chain read. */
+  private changeMark(): string {
+    const ledgers = this.allLedgers().map((l) => l.all.length).join(",");
+    const h = recentTrouble().map((t) => t.service + t.count).join(",");
+    return [ledgers, [...this.pending.keys()].join(","), this.notes, this.running ?? "", this.run?.ended ?? "", h].join("|");
+  }
+
+  /** One balance read at a time; the page and the low-balance check share it. */
+  private walletRead?: Promise<unknown>;
+  private agentWallet(): Promise<Awaited<ReturnType<NonNullable<OwnerBackend["agentWallet"]>>> | { unreadable: true } | undefined> {
+    if (!this.b.agentWallet) return Promise.resolve(undefined);
+    if (this.wallet && Date.now() - this.wallet.at <= 20_000) return Promise.resolve(this.wallet.v);
+    return (this.walletRead ??= this.readWallet().finally(() => (this.walletRead = undefined))) as Promise<never>;
+  }
+
+  private async readWallet() {
+    {
+      const v = await this.b.agentWallet!().catch(() => ({ unreadable: true as const }));
       this.wallet = { at: Date.now(), v };
       // Below one payment under the rules: tell the owner once, and again only after it was topped up.
       if ("balance" in v) {
         const low = BigInt(v.balance) < BigInt(this.b.mandate.mandate.perPaymentLimit);
         if (low && !this.toldLow && this.opts.notify) {
-          void this.opts.notify({ text: `${this.b.agentName}'s wallet is low: ${money(v.balance, this.b.decimals, v.asset)}, less than one payment under your rules. Send ${v.asset} to ${v.address} to keep it shopping.`, link: this.opts.pageUrl ? { label: "Open owner page", url: this.opts.pageUrl } : undefined }).catch(() => undefined);
+          const limit = money(this.b.mandate.mandate.perPaymentLimit, this.b.decimals, v.asset);
+          void this.opts.notify({ text: `${this.b.agentName}'s wallet is low: ${money(v.balance, this.b.decimals, v.asset)} left, less than your one-payment limit (${limit}). Send ${v.asset} to ${v.address} so ${this.b.agentName} can keep buying.`, link: this.opts.pageUrl ? { label: "Open owner page", url: this.opts.pageUrl } : undefined }).catch(() => undefined);
         }
         this.toldLow = low;
       }
@@ -407,7 +444,8 @@ export class OwnerConsole implements PresentationWallet {
     const why = c?.reasons?.length ? ` It is ${c.reasons.map(reasonWords).join(", ")}.` : "";
     const step = c?.step ? ` (step ${c.step.n} of ${c.step.of})` : "";
     const hhmm = until.toISOString().slice(11, 16);
-    const text = `${A} needs you${step}: ${this.label(display)}.${why} Answer by ${hhmm} UTC, or it does not go ahead.`;
+    const where = c?.kind === "person" ? "Confirm in the Concordium ID app on your phone" : "Approve or decline on your owner page, in the Concordium Browser Wallet (on your computer)";
+    const text = `${A} asks you${step}: ${this.label(display)}.${why} ${where} by ${hhmm} UTC. No answer means no.`;
     void this.opts.notify({ text, link: this.opts.pageUrl ? { label: "Open approval", url: this.opts.pageUrl } : undefined }).catch(() => undefined);
   }
 
@@ -423,6 +461,7 @@ export class OwnerConsole implements PresentationWallet {
   }
 
   private note(text: string, tone?: "ok" | "bad") {
+    this.notes++;
     this.activity.push({ at: new Date().toISOString(), text, tone });
     if (this.activity.length > 50) this.activity.shift();
   }
@@ -431,10 +470,20 @@ export class OwnerConsole implements PresentationWallet {
   async start(port = 4040, host = "127.0.0.1"): Promise<string> {
     if (!this.opts.signIn && !/^(127\.0\.0\.1|localhost|::1)$/.test(host)) throw new Error(`refusing to serve the owner page on ${host} without wallet sign-in`);
     await new Promise<void>((r) => (this.server = this.app().listen(port, host, () => r())));
+    // The low-wallet notice must reach the owner when the page is closed too.
+    if (this.opts.notify && this.b.agentWallet) {
+      this.walletTimer = setInterval(() => {
+        this.wallet = undefined;
+        void this.agentWallet();
+      }, WALLET_CHECK_MS);
+      this.walletTimer.unref?.();
+    }
     return `http://127.0.0.1:${(this.server!.address() as AddressInfo).port}`;
   }
 
+  private walletTimer?: ReturnType<typeof setInterval>;
   close() {
+    clearInterval(this.walletTimer);
     for (const p of this.pending.values()) p.done({});
     this.pending.clear();
     this.server?.closeAllConnections();

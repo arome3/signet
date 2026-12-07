@@ -20,15 +20,20 @@ if (!token) {
 }
 const chatId = process.env.SIGNET_TELEGRAM_CHAT_ID;
 if (chatId) {
-  await telegramNotifier({ token, chatId })({ text: "Signet is connected. Approvals for your agent will arrive here.", link: process.env.OWNER_PAGE_URL ? { label: "Open owner page", url: process.env.OWNER_PAGE_URL } : undefined });
+  await telegramNotifier({ token, chatId })({ text: "Signet is connected. Your agent's approval requests and low-wallet warnings will arrive here.", link: process.env.OWNER_PAGE_URL ? { label: "Open owner page", url: process.env.OWNER_PAGE_URL } : undefined });
   console.log("Test message sent. Check your phone.");
 } else {
   const r = await fetch(`https://api.telegram.org/bot${token}/getUpdates`).then((x) => x.json()).catch(() => undefined);
-  const chats = new Map<string, string>();
-  for (const u of (r?.result ?? []) as any[]) {
-    const c = u.message?.chat;
-    if (c?.type === "private") chats.set(String(c.id), [c.first_name, c.username && `@${c.username}`].filter(Boolean).join(" "));
+  if (!r?.ok) {
+    console.error(r ? "Telegram refused the token: check SIGNET_TELEGRAM_BOT_TOKEN (from @BotFather)." : "Could not reach Telegram.");
+    process.exit(1);
   }
-  if (!chats.size) console.log("No messages yet. Send your bot any message in Telegram, then run this again.");
-  for (const [id, who] of chats) console.log(`Chat with ${who}: SIGNET_TELEGRAM_CHAT_ID=${id}`);
+  // Anyone can message a bot: take only the latest private chat, and show whose it is so the owner can check.
+  const last = ((r.result ?? []) as any[]).map((u) => u.message?.chat).filter((c) => c?.type === "private").pop();
+  if (!last) console.log("No messages yet. Send your bot any message in Telegram, then run this again.");
+  else {
+    const who = [last.first_name, last.last_name, last.username && `(@${last.username})`].filter(Boolean).join(" ");
+    console.log(`The latest message came from ${who}. If that is you, put this in .env:\nSIGNET_TELEGRAM_CHAT_ID=${last.id}`);
+    console.log("If it is not you, someone else messaged your bot: send it a message yourself and run this again.");
+  }
 }

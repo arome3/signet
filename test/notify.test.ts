@@ -22,7 +22,7 @@ describe("phone notifications (Telegram)", () => {
     const answer = c.confirm({ title: "Approve", text: "x", card: { kind: "payment", summary: "eggs", merchant: "FreshMart", amount: 22400000n, asset: "EUDemo", reasons: ["per_payment_limit_exceeded"] } as any });
     await new Promise((r) => setTimeout(r, 0));
     expect(notify).toHaveBeenCalledTimes(1);
-    expect(notify.mock.calls[0]![0].text).toMatch(/^Moss needs you: FreshMart, 22\.40 EUDemo\. It is over the per-payment limit\. Answer by \d\d:\d\d UTC/);
+    expect(notify.mock.calls[0]![0].text).toMatch(/^Moss asks you: FreshMart, 22\.40 EUDemo\. It is over your one-payment limit\. Approve or decline on your owner page, in the Concordium Browser Wallet \(on your computer\) by \d\d:\d\d UTC\. No answer means no\.$/);
     const pending = (c as any).pending as Map<string, any>;
     expect(pending.size).toBe(1);
     [...pending.values()][0].done({ approved: true });

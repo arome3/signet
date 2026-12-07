@@ -19,7 +19,7 @@ describe("an agent that cannot pay (live 7 Dec: Moss had 3.10 EUDemo left)", () 
     expect(s.kitLedger.all.some((e) => e.type === "consent_requested")).toBe(false);
     // The owner page's live card says it in words.
     const p = progressOf({ task: "Buy 7 boxes of eggs", since: new Date(0).toISOString(), ended: new Date().toISOString() }, s.kitLedger.all, { decimals: 6, waitingForOwner: false });
-    expect(p.steps.at(-1)).toEqual({ text: "Not paid: the agent's account does not have enough money for it (top it up). No money moved.", state: "bad" });
+    expect(p.steps.at(-1)).toEqual({ text: "Not paid: its wallet does not have enough money for it. No money moved.", state: "bad" });
   });
 });
 
@@ -50,7 +50,7 @@ describe("intent and fix", () => {
   it("says the price, the shop and what the rules mean, before the owner is asked", () => {
     expect(progressOf(run, head, opts).intent).toEqual({ amount: "22.40 EUDemo", shop: "FreshMart" });
     const p = progressOf(run, [...head, e(3, "mandate_check", { decision: "consent", reasons: ["per_payment_limit_exceeded"], projected: "49100000" })], opts);
-    expect(p.intent).toEqual({ amount: "22.40 EUDemo", shop: "FreshMart", expect: "ask", why: "over the per-payment limit", todayAfter: "49.10" });
+    expect(p.intent).toEqual({ amount: "22.40 EUDemo", shop: "FreshMart", expect: "ask", why: "over your one-payment limit", todayAfter: "49.10" });
   });
 
   it("offers a top-up when the agent ran dry, a retry when Concordium did not answer, nothing when the owner declined", () => {

@@ -16,6 +16,8 @@ export interface OwnerOrder {
   /** Time of the order's latest ledger entry. */
   last: string;
   status: OrderStatus;
+  /** The payment was sent but the shop never confirmed it: it may have been paid (status stays "waiting"). */
+  unconfirmed?: boolean;
   merchant: { badge?: string; brand?: string; domain?: string; verified?: boolean; business?: boolean; legalName?: string; legalCountry?: string; track?: { ordersPaid: number; complaints: number; disputes: number; arbiterForBuyer: number; witnessed: boolean } };
   total?: string;
   asset?: string;
@@ -96,10 +98,11 @@ export function refusalAlert(orders: OwnerOrder[], standalone: OwnerSnapshot["st
     return x >= from && x <= now.getTime();
   };
   const refusals = [
-    ...orders.filter((o) => inWindow(o.at) && (o.status === "refused" || o.status === "declined")).map((o) => ({ at: o.at, reasons: o.status === "declined" ? ["owner_declined", ...o.reasons] : o.reasons })),
+    // The owner's own "no" (or a missed approval) is not a sign of a steered agent: only refusals by the checks count.
+    ...orders.filter((o) => inWindow(o.at) && o.status === "refused").map((o) => ({ at: o.at, reasons: o.reasons })),
     ...standalone.filter((x) => inWindow(x.at)),
   ];
-  const attempts = orders.filter((o) => inWindow(o.at)).length + standalone.filter((x) => inWindow(x.at)).length;
+  const attempts = orders.filter((o) => inWindow(o.at) && o.status !== "declined").length + standalone.filter((x) => inWindow(x.at)).length;
   if (refusals.length < policy.minRefusals || attempts === 0 || refusals.length / attempts < policy.rate) return undefined;
   const counts = new Map<string, number>();
   for (const r of refusals) for (const reason of new Set(r.reasons.length ? r.reasons : ["refused"])) counts.set(reason, (counts.get(reason) ?? 0) + 1);
@@ -193,10 +196,14 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
         o.approval = { ...(o.approval ?? { reasons: [] }), approved: d.approved === true, method: d.method as string | undefined, ...(Array.isArray(d.approvers) && d.approvers.length > 1 ? { approvers: new Set(d.approvers).size } : {}), ...(d.verifiedPerson === true ? { verifiedPerson: true } : {}) };
         if (d.approved !== true) o.status = "declined";
         break;
-      case "payment_rejected":
-        o.status = "refused";
-        o.reasons.push(...strs(d.reasons));
+      case "payment_rejected": {
+        const rs = strs(d.reasons);
+        // Only after the payment was sent: the answer was lost, so it may have been paid. Never "refused, 0.00".
+        if (rs.some((r) => r === "payment_outcome_unknown" || /^status_5\d\d$/.test(r))) (o.status = "waiting"), (o.unconfirmed = true);
+        else o.status = "refused";
+        o.reasons.push(...rs);
         break;
+      }
       case "payment_settled":
         o.status = "paid";
         o.paymentTx = String(d.txHash ?? "");

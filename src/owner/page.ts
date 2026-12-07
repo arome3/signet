@@ -271,7 +271,7 @@ export function ownerPageHtml(token: string | undefined, agentName: string, wall
 </div><aside class="rules" id="rules" aria-label="Your rules"></aside></div>
 </div>
 </main>
-<div class="cmd" id="cmd" hidden><b id="cmdLab">Ask ${a}</b><button class="dry" id="dryBtn" aria-pressed="false" title="Check a task against your rules without buying anything">Dry run</button><div class="chips" id="tasks" role="group" aria-label="Tasks you can give ${a}"></div><span class="state" id="feed" aria-live="polite"></span></div>
+<div class="cmd" id="cmd" hidden><b id="cmdLab">Ask ${a}</b><button class="dry" id="dryBtn" aria-pressed="false" title="Check a task against your rules without buying anything">Preview</button><div class="chips" id="tasks" role="group" aria-label="Tasks you can give ${a}"></div><span class="state" id="feed" aria-live="polite"></span></div>
 ${walletBundle ? '<script src="/owner-wallet.js"></script>' : ""}
 <script>
 let TOKEN = ${JSON.stringify(token ?? null)};
@@ -321,8 +321,10 @@ function hero() {
     return [A + " is waiting for you.", "It found " + (first.card ? esc(what(first.card)) : "what you asked for") + ", but it is " + r + ". Nothing is paid until you decide."];
   }
   if (K && K.holder !== "file" && K.state === "locked") return [A + " can't pay yet.", "Its payment key is locked in Concordium's signer. A person has to unlock it on the machine where " + A + " runs."];
-  if (S.alert) return ["Check on " + A + ".", S.alert.refused + " of " + S.alert.attempts + " purchases were refused recently. No money moved, but it may be worth a look."];
+  if (S.alert) return ["Check on " + A + ".", S.alert.refused + " of " + S.alert.attempts + " purchases were refused recently. Refused purchases are not paid, but it may be worth a look."];
   if (S.busy) { const t = S.tasks.find((x) => x.running); return [A + " is working on it.", t ? "You asked: " + esc(t.label) + "." : "One task at a time."]; }
+  const W = S.wallet;
+  if (W && W.balance !== undefined && B(W.balance) === 0n) return [A + " can't pay: its wallet is empty.", "Send " + esc(W.asset) + " to " + A + "'s wallet (the address is in the wallet box). Until then " + A + " can look, but not buy."];
   return [A + " is ready.", A + " can spend up to " + esc(amt(L.perPayment)) + " a payment and " + esc(amt(L.daily)) + " a day without asking you. Anything more comes to you first."];
 }
 
@@ -366,10 +368,10 @@ const seenAsks = new Set();
 /** Outside systems that failed recently, in words: shown only while it matters, so a refusal has its cause. */
 function renderHealth() {
   const A = AGENT(), K = S.agentKey, H = S.health || [];
-  const say = { chain: "Concordium's testnet node did not answer some reads", registry: "Concordium's Agent Registry did not answer", witness: "The witness that cosigns the shop's log did not answer" };
-  const lines = H.map((h) => say[h.service] + (/429/.test(h.detail) ? " (it is rate limiting us)" : "") + ", " + ago(h.at) + ".");
+  const say = { chain: "Concordium did not answer some checks", registry: "Concordium's Agent Registry did not answer", witness: "The independent service that checks the shop's records did not answer" };
+  const lines = H.map((h) => say[h.service] + (/429/.test(h.detail) ? " (too many requests)" : "") + ", " + ago(h.at) + ".");
   if (K && K.holder !== "file" && K.state === "locked") lines.unshift(A + "'s key is locked, so it cannot pay until someone unlocks it on the server.");
-  setHTML("health", lines.length ? '<section class="health"><b>' + (H.length ? "Something outside Signet is slow." : A + " cannot pay right now.") + '</b><ul>' + lines.map((l) => "<li>" + esc(l) + "</li>").join("") + '</ul>' + (H.length ? '<p>' + A + ' refuses rather than guess, and nothing is paid twice. Trying again in a minute usually works.</p>' : "") + '</section>' : "");
+  setHTML("health", lines.length ? '<section class="health"><b>' + (H.length ? "Something outside Signet is not answering." : A + " cannot pay right now.") + '</b><ul>' + lines.map((l) => "<li>" + esc(l) + "</li>").join("") + '</ul>' + (H.length ? '<p>' + A + ' refuses rather than guess, and never pays for the same order twice. Nothing for you to fix: try again in a minute.</p>' : "") + '</section>' : "");
 }
 function ago(iso) { const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000)); return s < 60 ? s + " seconds ago" : Math.round(s / 60) + " minutes ago"; }
 let closedRun = null, showNow = false, dry = false;
@@ -377,18 +379,19 @@ let closedRun = null, showNow = false, dry = false;
 function renderPreview(id, label, P) {
   const A = AGENT(), W = S.wallet;
   if (!P) return setHTML("preview", "");
-  if (!P.supported) return setHTML("preview", '<section class="card now preview"><span class="tag">Dry run</span><h2>' + esc(label) + '</h2><p class="intent">This task involves another agent, so a dry run cannot price it. Run it to see every step.</p><div class="go"><button class="btn" data-unpreview="1">Close</button></div></section>');
+  if (!P.supported) return setHTML("preview", '<section class="card now preview"><span class="tag">Preview</span><h2>' + esc(label) + '</h2><p class="intent">This task involves another agent, so a preview cannot price it. Run it to see every step.</p><div class="go"><button class="btn" data-unpreview="1">Close</button></div></section>');
   const amount = num(P.amount) + " " + esc(P.asset);
   const why = (P.reasons || []).filter((r) => r !== "within_mandate").map(say).join(", ");
-  const verdict = P.decision === "allow" ? A + " would pay without asking you."
+  const verdict = P.decision === "allow" ? (P.ageCheck ? "Within your rules: " + A + " would pay once you prove you are " + P.ageCheck + "+." : A + " would pay without asking you.")
     : P.decision === "consent" ? A + " would ask you first, because it is " + why + "."
-    : A + " would refuse: " + why + ".";
-  const after = P.decision !== "deny" ? " After it: " + num(P.todayAfter) + " of " + num(S.limits.daily) + " spent today." : "";
+    : A + " would not buy it: " + why + ".";
+  const after = P.decision !== "deny" ? " Today after this: " + num(P.todayAfter) + " of " + num(S.limits.daily) + " " + esc(P.asset) + "." : "";
   const short = W && W.balance !== undefined && B(W.balance) < B(P.amount) ? '<p class="fix">But ' + A + "'s wallet holds " + num(W.balance) + " " + esc(W.asset) + ": not enough to pay for it.</p>" : "";
-  const age = P.ageCheck ? '<p class="fix">' + esc(P.shop) + " would also ask you to prove you are " + P.ageCheck + "+ (in your wallet; nothing else is shared).</p>" : "";
-  setHTML("preview", '<section class="card now preview ' + P.decision + '"><div class="nowhead"><span class="tag">Dry run: nothing is bought</span></div><h2>' + esc(label) + '</h2>' +
+  const age = P.ageCheck && P.decision === "consent" ? '<p class="fix">' + esc(P.shop) + " would also ask you to prove you are " + P.ageCheck + "+ (in your wallet; nothing else is shared).</p>" : "";
+  setHTML("preview", '<section class="card now preview ' + P.decision + '"><div class="nowhead"><span class="tag">Preview: nothing is bought</span></div><h2>' + esc(label) + '</h2>' +
     '<p class="intent">' + (P.lines || []).map((l) => l.qty + " × " + esc(l.name)).join(", ") + ": " + amount + " at " + esc(P.shop) + ".</p>" +
     '<p class="verdict">' + verdict + after + '</p>' + age + short +
+    '<p class="pnote">Based on ' + esc(P.shop) + "'s listed prices and your spending so far. The real purchase checks the shop, the price and your rules again.</p>" +
     '<div class="go">' + (P.decision !== "deny" ? '<button class="btn blue" data-task="' + esc(id) + '">Do it</button>' : "") + '<button class="btn" data-unpreview="1">Close</button></div></section>');
   const el = document.querySelector(".card.preview"), r = el && el.getBoundingClientRect();
   if (r && (r.top < 80 || r.top > innerHeight - 200)) el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
@@ -398,7 +401,7 @@ function intentLine(P) {
   const I = P.intent, A = AGENT();
   if (!I) return "";
   const where = esc(I.amount) + (I.shop ? " at " + esc(I.shop) : "") + ".";
-  const after = I.todayAfter ? " After it: " + esc(I.todayAfter) + " of " + num(S.limits.daily) + " spent today." : "";
+  const after = I.todayAfter ? " Today after this: " + esc(I.todayAfter) + " of " + num(S.limits.daily) + "." : "";
   const next = I.expect === "pay" ? " Within your rules, so " + A + " pays without asking you." + after
     : I.expect === "ask" ? " Outside your rules (" + esc(I.why || "") + "), so " + A + " asks you first." + after
     : I.expect === "refuse" ? " Against your rules (" + esc(I.why || "") + "), so " + A + " will not buy it." : "";
@@ -407,19 +410,20 @@ function intentLine(P) {
 /** When it went wrong: what the owner can do about it, as one sentence and one button. */
 function fixLine(P) {
   const A = AGENT(), W = S.wallet;
-  if (P.fix === "topup") return '<p class="fix">Send ' + esc((W && W.asset) || "money") + " to " + A + "'s account, then try again." + '</p>';
-  if (P.fix === "retry") return '<p class="fix">Concordium did not answer in time. Nothing was paid; trying again usually works.</p>';
+  if (P.fix === "topup") return '<p class="fix">Send ' + esc((W && W.asset) || "money") + " to " + A + "'s wallet, then try again." + '</p>';
+  if (P.fix === "missed") return '<p class="fix">You did not answer in time, so nothing was paid. Ask again when you can approve.</p>';
+  if (P.fix === "retry") return '<p class="fix">Concordium or the shop did not answer in time. Nothing was paid; trying again in a minute usually works.</p>';
   return "";
 }
 function fixButtons(P) {
   const W = S.wallet;
   if (P.fix === "topup") return (W && W.address ? '<button class="btn blue" data-copy="' + esc(W.address) + '">Copy ' + AGENT() + "'s address</button>" : "") + (S.topUpUrl ? '<a class="btn" href="' + esc(S.topUpUrl) + '" target="_blank" rel="noopener">Get ' + esc((W && W.asset) || "funds") + '</a>' : "");
-  if (P.fix === "retry" && P.taskId) return '<button class="btn blue" data-task="' + esc(P.taskId) + '">Try again</button>';
+  if ((P.fix === "retry" || P.fix === "missed") && P.taskId) return '<button class="btn blue" data-task="' + esc(P.taskId) + '">' + (P.fix === "missed" ? "Ask me again" : "Try again") + '</button>';
   return "";
 }
 function renderNow() {
   const P = S.progress, A = AGENT();
-  if (!P || closedRun === P.since || (P.ended && Date.now() - Date.parse(P.ended) > 180e3)) { setHTML("now", ""); return; }
+  if (!P || closedRun === P.since || (P.ended && P.ok && Date.now() - Date.parse(P.ended) > 180e3)) { setHTML("now", ""); return; }
   const end = Boolean(P.ended), bad = end && !P.ok;
   const secs = Math.max(0, Math.round(((end ? Date.parse(P.ended) : Date.now()) - Date.parse(P.since)) / 1000));
   const icon = { done: "✓", bad: "✕", now: "", you: "" };
@@ -518,8 +522,8 @@ function purse() {
   if (W.unreadable) return '<section class="purse"><h4>' + A + "'s wallet</h4>" + '<p class="pnote">Its balance could not be read from Concordium just now.</p></section>';
   const bal = B(W.balance), left = B(L.daily) - netToday(), per = B(L.perPayment);
   const low = bal < per, can = bal < left ? bal : left > 0n ? left : 0n;
-  const note = bal === 0n ? A + " has nothing to pay with. Send " + esc(W.asset) + " to its account to keep shopping."
-    : low ? "Low: " + A + " can pay at most " + num(W.balance) + " now, less than one payment under your rules. Send " + esc(W.asset) + " to its account."
+  const note = bal === 0n ? A + " has nothing to pay with. Send " + esc(W.asset) + " to its wallet to keep shopping."
+    : low ? "Low: " + num(W.balance) + " left, enough for small orders. Anything over " + num(W.balance) + " needs a top-up first (your one-payment limit is " + num(L.perPayment) + ")."
     : A + " can spend up to " + num(can.toString()) + " more today.";
   return '<section class="purse' + (low ? " low" : "") + '"><h4>' + A + "'s wallet</h4>" +
     '<p class="pbal"><b class="n">' + num(W.balance) + '</b> ' + esc(W.asset) + '</p><p class="pnote">' + note + '</p>' +
@@ -536,7 +540,7 @@ function habit(reason) {
   const asks = (S.orders || []).filter((o) => o.approval && Date.parse(o.at) > week && (o.approval.reasons || []).includes(reason) && o.approval.approved !== undefined);
   const yes = asks.filter((o) => o.approval.approved).length;
   if (yes < 3 || yes !== asks.length) return "";
-  return '<p class="habit">You approved all ' + yes + " asks over this limit this week. If these are normal, raise it the next time you sign your rules, so " + AGENT() + " asks only about the unusual.</p>";
+  return '<p class="habit">You approved all ' + yes + " requests over this limit in the last 7 days. If these are normal, raise the limit the next time you sign your rules. Then " + AGENT() + " asks you only about unusual purchases.</p>";
 }
 
 function rules() {
@@ -567,6 +571,8 @@ function event(o) {
   if (o.status === "paid") { head = (by ? by.charAt(0).toUpperCase() + by.slice(1) + " bought " : "Bought ") + thing; sub = shop + (o.approval && o.approval.approved ? ", you approved it" : ", within your rules") + (o.hold ? (o.hold.captured === undefined ? ", held until delivery" : ", paid for what arrived") : ""); }
   else if (o.status === "refunded") { head = "Refunded: " + thing; sub = shop + " paid back " + esc(amt(o.refund && o.refund.amount)); money = '<span class="amt n">+' + num(o.refund && o.refund.amount) + '</span>'; }
   else if (o.status === "refused") { head = "Refused to buy " + thing; sub = "Because " + o.reasons.map(say).join(", "); money = '<span class="amt zero n">0.00</span>'; }
+  else if (o.status === "declined" && o.approval && o.approval.method === "timeout") { head = "You did not answer about " + thing; sub = shop + ", so " + AGENT() + " did not buy it"; money = '<span class="amt zero n">0.00</span>'; }
+  else if (o.unconfirmed) { head = "Not confirmed: " + thing; sub = shop + " did not confirm the payment. It may have been paid; check Concordium before buying again"; }
   else if (o.status === "declined") { head = "You declined " + thing; sub = shop + (o.approval ? ", " + o.approval.reasons.map(say).join(", ") : ""); money = '<span class="amt zero n">0.00</span>'; }
   else if (o.status === "waiting") { head = o.approval && o.approval.approved === undefined ? "Asked you about " + thing : "Buying " + thing + "…"; sub = shop; }
   else { head = "Not completed: " + thing; sub = shop + ", stopped before paying"; money = '<span class="amt zero n">0.00</span>'; }
@@ -651,12 +657,17 @@ function render() {
 }
 
 let confirming = false;
+// One state load at a time; a nudge during a load asks for one more after it, so the newest state always wins.
+let loading = false, again = false;
 async function load() {
+  if (loading) { again = true; return; }
+  loading = true;
   try {
     const r = await fetch("/api/state");
     if (r.status === 401) return locked();
     S = await r.json(); render();
   } catch (e) { $("msg").textContent = "Could not load: " + e.message; }
+  finally { loading = false; if (again) { again = false; load(); } }
 }
 // Live push: the server nudges when something changed; the page reloads at once (polling stays as a slow fallback).
 let live = false, es, soon;
@@ -769,7 +780,6 @@ document.addEventListener("click", async (ev) => {
     return;
   }
   if (el.dataset.task) {
-    if (el.closest(".card.preview")) { dry = false; $("dryBtn").setAttribute("aria-pressed", "false"); $("cmdLab").textContent = "Ask " + AGENT(); $("cmd").classList.remove("drymode"); }
     renderPreview();
     el.disabled = true; showNow = true; closedRun = null;
     try { await post("/api/tasks/" + encodeURIComponent(el.dataset.task)); } catch (e) { $("msg").textContent = e.message; }
