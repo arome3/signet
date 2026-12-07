@@ -35,7 +35,10 @@ export class GrpcAgentRegistry implements AgentRegistry {
       const schema = await this.grpc.getEmbeddedSchema(info.sourceModule);
       if (!schema) throw new Error("registry module has no embedded schema");
       return { name: InitName.toString(info.name).replace(/^init_/, ""), schema: schema.buffer };
-    })();
+    })().catch((e) => {
+      this.meta = undefined; // a failed read must not stick: ask the node again next time
+      throw e;
+    });
     return this.meta;
   }
 

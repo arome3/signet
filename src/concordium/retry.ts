@@ -21,6 +21,11 @@ export function isTransient(e: unknown): boolean {
   return /\b(ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|RST_STREAM|GOAWAY)\b|Connection dropped|No connection established/.test(err.message);
 }
 
+export function isRateLimit(e: unknown): boolean {
+  const m = (e as { message?: unknown } | undefined)?.message;
+  return typeof m === "string" && /\b429\b|RESOURCE_EXHAUSTED|Too Many Requests/i.test(m);
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export function withReadRetries<T extends object>(client: T, opts: RetryOptions = {}): T {
@@ -47,11 +52,59 @@ export function withReadRetries<T extends object>(client: T, opts: RetryOptions 
                 if (err?.code !== "NOT_FOUND") log(`[signet] chain read ${prop} failed after ${attempt} ${attempt === 1 ? "try" : "tries"}: ${String(err?.code ?? "")} ${String(err?.message ?? e).slice(0, 200)}`);
                 throw e;
               }
-              await sleep(baseMs * 2 ** (attempt - 1));
+              // A rate limit (HTTP 429) clears in seconds, not milliseconds: wait longer before asking again.
+              await sleep((isRateLimit(e) ? baseMs * 4 : baseMs) * 2 ** (attempt - 1));
               pending = call();
             }
           }
         })();
+      };
+    },
+  });
+}
+
+/**
+ * Remembers chain reads that can never change, so repeated checks stop costing node requests. Every purchase
+ * re-proves the agent's spending from its past payments, and the merchant checks the same proof: without
+ * this, each order re-read every payment and anchor since the mandate began, and the public testnet node
+ * answered with HTTP 429 (seen live 7 Dec 2026: refusals "spend proof unverifiable", "mandate not published").
+ *
+ * Cached for good: a FINALIZED transaction's status (finality is final) and a block's info by hash.
+ * Cached for 30 s: a contract instance's info (its owner and module; state reads go through invokeInstance,
+ * which is never cached, so Stop takes effect at once). Failures and non-final statuses are never cached.
+ */
+const FOREVER = new Set(["getBlockItemStatus", "getBlockInfo"]);
+const SHORT: Record<string, number> = { getInstanceInfo: 30_000 };
+const MAX_ENTRIES = 5000;
+
+function keyOf(arg: unknown): string | undefined {
+  if (arg && typeof arg === "object") {
+    const a = arg as { buffer?: unknown; index?: unknown; subindex?: unknown };
+    if (a.buffer instanceof Uint8Array) return Buffer.from(a.buffer).toString("hex");
+    if (typeof a.index === "bigint" && typeof a.subindex === "bigint") return `${a.index},${a.subindex}`;
+  }
+  return undefined;
+}
+
+export function withReadCache<T extends object>(client: T, now: () => number = Date.now): T {
+  const cache = new Map<string, { v: unknown; until: number }>();
+  return new Proxy(client, {
+    get(target, prop, receiver) {
+      const v = Reflect.get(target, prop, receiver);
+      if (typeof v !== "function") return v;
+      if (typeof prop !== "string" || !(FOREVER.has(prop) || prop in SHORT)) return v.bind(target);
+      return async (...args: unknown[]) => {
+        const k = args.length === 1 ? keyOf(args[0]) : undefined;
+        if (k === undefined) return v.apply(target, args);
+        const key = prop + ":" + k, hit = cache.get(key);
+        if (hit && hit.until > now()) return hit.v;
+        const out = await v.apply(target, args);
+        const keep = prop === "getBlockItemStatus" ? (out as { status?: unknown })?.status === "finalized" : true;
+        if (keep) {
+          if (cache.size >= MAX_ENTRIES) cache.delete(cache.keys().next().value as string);
+          cache.set(key, { v: out, until: FOREVER.has(prop) ? Infinity : now() + SHORT[prop]! });
+        }
+        return out;
       };
     },
   });

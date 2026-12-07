@@ -36,6 +36,10 @@ export const REASON_WORDS: Record<string, string> = {
   bond_merchant_can_withdraw: "the merchant can take it back",
   bond_unknown_grantee: "someone else controls it",
   approval_quorum_not_met: "not enough directors approved",
+  registry_read_failed: "Concordium could not be read just then (try again in a minute)",
+  registry_unreachable: "Concordium could not be read just then (try again in a minute)",
+  spend_proof_unverifiable: "the agent's past spending could not be read from Concordium just then",
+  "payment_invalid:token_decimals_lookup_failed": "the payment could not be checked on Concordium just then",
 };
 
 /** "category_blocked:tobacco" → "a blocked category (tobacco)". Unknown codes fall back to spaced words. */

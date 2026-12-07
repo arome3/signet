@@ -642,7 +642,9 @@ export class SignetBuyer {
     const rootBadge = this.cfg.delegation ? root.agent : badge;
     const ext = root.external;
     const own = isExternalAgentId(rootBadge) ? await externalVerdict(rootBadge, ext && keyOf(ext), this.cfg.external?.reader) : await this.cfg.registry.check(rootBadge);
-    const mandateIssues = (await checkSignedMandate(this.cfg.mandate, { agent: rootBadge, owner: own.owner, publishedHash: own.mandateHash }, this.cfg.verifier)).issues;
+    // A badge that could not be read says so, rather than reading as "owner mismatch, not published" (still a refusal).
+    const unreadable = own.issues.some((x) => x === "registry_read_failed" || x === "registry_unreachable");
+    const mandateIssues = unreadable ? [...own.issues] : (await checkSignedMandate(this.cfg.mandate, { agent: rootBadge, owner: own.owner, publishedHash: own.mandateHash }, this.cfg.verifier)).issues;
     if (isExternalAgentId(rootBadge) && !own.verified) mandateIssues.push(...own.issues);
     // External agent: our EVM key must be the one the mandate names, still bound to the owner in CIS-8.
     if (mandateIssues.length === 0 && (ext || isExternalAgentId(rootBadge))) {
