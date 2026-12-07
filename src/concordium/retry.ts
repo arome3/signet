@@ -6,6 +6,8 @@
  * backoff. Every `send*` method is passed through untouched: a failed submission fails closed and is never
  * resent here, so a transaction cannot go out twice. Deadlines are not retried (a timeout is a decision).
  */
+import { noteTrouble } from "../core/health.js";
+
 export interface RetryOptions {
   tries?: number;
   baseMs?: number;
@@ -49,6 +51,7 @@ export function withReadRetries<T extends object>(client: T, opts: RetryOptions 
             } catch (e) {
               if (attempt >= tries || !isTransient(e)) {
                 const err = e as { code?: unknown; message?: unknown };
+                if (err?.code !== "NOT_FOUND" && isTransient(e)) noteTrouble("chain", `${prop}: ${isRateLimit(e) ? "rate limited (HTTP 429)" : String(err?.code ?? "unavailable")}`);
                 if (err?.code !== "NOT_FOUND") log(`[signet] chain read ${prop} failed after ${attempt} ${attempt === 1 ? "try" : "tries"}: ${String(err?.code ?? "")} ${String(err?.message ?? e).slice(0, 200)}`);
                 throw e;
               }

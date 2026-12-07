@@ -19,6 +19,7 @@ import { money } from "./words.js";
 import { ownerPageHtml } from "./page.js";
 import { progressOf } from "./progress.js";
 import type { Notify } from "./notify.js";
+import { recentTrouble } from "../core/health.js";
 import { reasonWords } from "./words.js";
 
 export type StopState = "active" | "revoked" | "expired" | "not_activated" | "none" | "unverifiable";
@@ -300,6 +301,7 @@ export class OwnerConsole implements PresentationWallet {
       tasks: (this.b.tasks ?? []).map((t) => ({ ...t, running: this.running === t.id })),
       busy: Boolean(this.running),
       wallet: await this.agentWallet(),
+      health: recentTrouble(),
       topUpUrl: this.b.topUpUrl,
       progress: this.run
         ? progressOf(this.run, [ledger, ...(this.b.otherAgents?.() ?? []).map((a) => a.ledger)].flatMap((l) => l.all), { decimals: this.b.decimals, waitingForOwner: this.pending.size > 0 })

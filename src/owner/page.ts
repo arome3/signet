@@ -58,6 +58,8 @@ a{color:var(--cobalt);text-decoration:none;font-weight:700}a:hover{text-decorati
 .steps li.you{color:var(--amber-ink);font-weight:600}.steps li.you b{background:var(--amber-soft)}.steps li.you b::after{content:"";width:8px;height:8px;border-radius:50%;background:var(--amber);animation:pulse 2.2s ease-in-out infinite}
 .steps li.bad{color:var(--red)}.steps li.bad b{background:var(--red-soft);color:var(--red)}
 .now .res{margin-top:14px;font-weight:600}
+.health{margin-bottom:24px;padding:16px 20px;border-radius:18px;background:var(--sheet);box-shadow:inset 4px 0 0 var(--red);font-size:15px}
+.health ul{margin:6px 0 0 18px;color:var(--ink2)}.health p{margin-top:6px;font-size:14px;color:var(--ink2)}
 .intent{margin-top:8px;font-size:16px;color:var(--ink2)}.intent.ask{color:var(--amber-ink)}.intent.refuse{color:var(--red)}
 .fix{margin-top:6px;color:var(--ink2)}a.btn{display:inline-block;text-decoration:none;color:var(--ink)}
 details[data-o]{scroll-margin-top:88px}.card.ask{scroll-margin-top:88px}.card.ask.arrive{animation:arrive 1.4s ease-out 2}
@@ -250,7 +252,7 @@ export function ownerPageHtml(token: string | undefined, agentName: string, wall
 <div class="body">
 <section class="ribbon" id="ribbon" aria-label="Spending today"></section>
 <div class="cols"><div>
-<div id="now"></div><p class="vh" id="nowSay" aria-live="polite"></p>
+<div id="health" role="status"></div><div id="now"></div><p class="vh" id="nowSay" aria-live="polite"></p>
 <div id="approvals"></div>
 <div id="alert" role="alert"></div>
 <div id="keybox"></div>
@@ -344,6 +346,15 @@ function ribbon() {
 
 let shownApprovals = null;
 const seenAsks = new Set();
+/** Outside systems that failed recently, in words: shown only while it matters, so a refusal has its cause. */
+function renderHealth() {
+  const A = AGENT(), K = S.agentKey, H = S.health || [];
+  const say = { chain: "Concordium's testnet node did not answer some reads", registry: "Concordium's Agent Registry did not answer", witness: "The witness that cosigns the shop's log did not answer" };
+  const lines = H.map((h) => say[h.service] + (/429/.test(h.detail) ? " (it is rate limiting us)" : "") + ", " + ago(h.at) + ".");
+  if (K && K.holder !== "file" && K.state === "locked") lines.unshift(A + "'s key is locked, so it cannot pay until someone unlocks it on the server.");
+  setHTML("health", lines.length ? '<section class="health"><b>' + (H.length ? "Something outside Signet is slow." : A + " cannot pay right now.") + '</b><ul>' + lines.map((l) => "<li>" + esc(l) + "</li>").join("") + '</ul>' + (H.length ? '<p>' + A + ' refuses rather than guess, and nothing is paid twice. Trying again in a minute usually works.</p>' : "") + '</section>' : "");
+}
+function ago(iso) { const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000)); return s < 60 ? s + " seconds ago" : Math.round(s / 60) + " minutes ago"; }
 let closedRun = null, showNow = false;
 /** What the agent is about to do, said as soon as it knows the price: so an ask is never a surprise. */
 function intentLine(P) {
@@ -569,6 +580,7 @@ function render() {
     : K.state === "unlocked" ? '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="9" width="12" height="8" rx="2"/><path d="M7 9V6a3 3 0 0 1 6 0"/></svg><span class="t">' + A + "'s key is unlocked</span>" : '<span class="t">Key status unknown</span>');
   $("keySt").className = "keyst" + (K && K.holder !== "file" && K.state === "locked" ? " bad" : "");
   setHTML("ribbon", ribbon());
+  renderHealth();
   renderNow();
   renderApprovals();
   const AL = S.alert;

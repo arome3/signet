@@ -30,6 +30,7 @@ import { generateHolderKey, type HolderKey } from "./core/credential.js";
 import { LogPublisher } from "./core/witness.js";
 import { exportAp2 } from "./core/ap2.js";
 import type { Mandate } from "./core/mandate.js";
+import { noteTrouble } from "./core/health.js";
 
 /**
  * Wires Signet to Concordium testnet from environment variables (see .env.example).
@@ -282,7 +283,11 @@ function merchantLog(ledger: AuditLedger, anchor: ConcordiumAnchorSink) {
   const url = process.env.WITNESS_URL;
   const witness = url
     ? async (body: string) => {
-        const r = await fetch(new URL("/add-checkpoint", url), { method: "POST", body, signal: AbortSignal.timeout(10_000) });
+        const r = await fetch(new URL("/add-checkpoint", url), { method: "POST", body, signal: AbortSignal.timeout(10_000) }).catch((e) => {
+          noteTrouble("witness", String((e as Error).name ?? "unreachable"));
+          throw e;
+        });
+        if (r.status >= 500 || r.status === 429) noteTrouble("witness", `HTTP ${r.status}`);
         return { status: r.status, body: await r.text(), contentType: r.headers.get("content-type") ?? undefined };
       }
     : undefined;

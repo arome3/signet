@@ -1,6 +1,7 @@
 import { AccountAddress, tokenAddressFromBase58, type ConcordiumGRPCClient } from "@concordium/web-sdk";
 import { createHash } from "node:crypto";
 import { cardBytesIssues } from "../core/a2a.js";
+import { noteTrouble } from "../core/health.js";
 import type { AgentRegistry, BadgeVerdict, OwnerKind } from "../core/types.js";
 import type { LiveConfig } from "./config.js";
 
@@ -137,6 +138,7 @@ export async function registryTool(url: string, name: string, args: Record<strin
   // "unreachable" (a refusal, but an honest one), never as "not registered".
   for (let attempt = 1; ; attempt++) {
     const r = await registryToolOnce(url, name, args, id);
+    if (r.unreachable && attempt >= 3) noteTrouble("registry", `${name}: ${(r.error ?? "unreachable").slice(0, 80)}`);
     if (!r.unreachable || attempt >= 3) return r;
     await new Promise((ok) => setTimeout(ok, waitMs * 2 ** (attempt - 1)));
   }
