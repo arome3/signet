@@ -58,6 +58,8 @@ a{color:var(--cobalt);text-decoration:none;font-weight:700}a:hover{text-decorati
 .steps li.you{color:var(--amber-ink);font-weight:600}.steps li.you b{background:var(--amber-soft)}.steps li.you b::after{content:"";width:8px;height:8px;border-radius:50%;background:var(--amber);animation:pulse 2.2s ease-in-out infinite}
 .steps li.bad{color:var(--red)}.steps li.bad b{background:var(--red-soft);color:var(--red)}
 .now .res{margin-top:14px;font-weight:600}
+.intent{margin-top:8px;font-size:16px;color:var(--ink2)}.intent.ask{color:var(--amber-ink)}.intent.refuse{color:var(--red)}
+.fix{margin-top:6px;color:var(--ink2)}a.btn{display:inline-block;text-decoration:none;color:var(--ink)}
 details[data-o]{scroll-margin-top:88px}.card.ask{scroll-margin-top:88px}.card.ask.arrive{animation:arrive 1.4s ease-out 2}
 .lockart{display:none}
 main[data-locked]{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,440px);column-gap:64px;align-items:center}
@@ -343,6 +345,30 @@ function ribbon() {
 let shownApprovals = null;
 const seenAsks = new Set();
 let closedRun = null, showNow = false;
+/** What the agent is about to do, said as soon as it knows the price: so an ask is never a surprise. */
+function intentLine(P) {
+  const I = P.intent, A = AGENT();
+  if (!I) return "";
+  const where = esc(I.amount) + (I.shop ? " at " + esc(I.shop) : "") + ".";
+  const after = I.todayAfter ? " After it: " + esc(I.todayAfter) + " of " + num(S.limits.daily) + " spent today." : "";
+  const next = I.expect === "pay" ? " Within your rules, so " + A + " pays without asking you." + after
+    : I.expect === "ask" ? " Outside your rules (" + esc(I.why || "") + "), so " + A + " asks you first." + after
+    : I.expect === "refuse" ? " Against your rules (" + esc(I.why || "") + "), so " + A + " will not buy it." : "";
+  return '<p class="intent' + (I.expect ? " " + I.expect : "") + '">' + where + next + '</p>';
+}
+/** When it went wrong: what the owner can do about it, as one sentence and one button. */
+function fixLine(P) {
+  const A = AGENT(), W = S.wallet;
+  if (P.fix === "topup") return '<p class="fix">Send ' + esc((W && W.asset) || "money") + " to " + A + "'s account, then try again." + '</p>';
+  if (P.fix === "retry") return '<p class="fix">Concordium did not answer in time. Nothing was paid; trying again usually works.</p>';
+  return "";
+}
+function fixButtons(P) {
+  const W = S.wallet;
+  if (P.fix === "topup") return (W && W.address ? '<button class="btn blue" data-copy="' + esc(W.address) + '">Copy ' + AGENT() + "'s address</button>" : "") + (S.topUpUrl ? '<a class="btn" href="' + esc(S.topUpUrl) + '" target="_blank" rel="noopener">Get ' + esc((W && W.asset) || "funds") + '</a>' : "");
+  if (P.fix === "retry" && P.taskId) return '<button class="btn blue" data-task="' + esc(P.taskId) + '">Try again</button>';
+  return "";
+}
 function renderNow() {
   const P = S.progress, A = AGENT();
   if (!P || closedRun === P.since || (P.ended && Date.now() - Date.parse(P.ended) > 180e3)) { setHTML("now", ""); return; }
@@ -352,8 +378,8 @@ function renderNow() {
   const steps = P.steps.map((x) => '<li class="' + x.state + '"><b aria-hidden="true">' + icon[x.state] + '</b><span>' + esc(x.text) + '</span></li>').join("");
   const tag = end ? (bad ? "Not done" : "Done") : A + " is on it";
   setHTML("now", '<section class="card now' + (end ? " end" : "") + (bad ? " bad" : "") + '" aria-label="What ' + A + ' is doing"><div class="nowhead"><span class="tag">' + tag + '</span><span class="secs n">' + (end ? "took " : "") + secs + ' s</span></div>' +
-    '<h2>' + esc(P.task) + '</h2><ol class="steps">' + steps + '</ol>' +
-    (end ? '<p class="res">' + esc(P.result || "") + '</p><div class="go">' + (P.orderId && !bad ? '<button class="btn ink" data-see="' + esc(P.orderId) + '">See the receipt</button>' : "") + '<button class="btn" data-close="' + esc(P.since) + '">Close</button></div>' : "") + '</section>');
+    '<h2>' + esc(P.task) + '</h2>' + intentLine(P) + '<ol class="steps">' + steps + '</ol>' +
+    (end ? '<p class="res">' + esc(P.result || "") + '</p>' + fixLine(P) + '<div class="go">' + fixButtons(P) + (P.orderId && !bad ? '<button class="btn ink" data-see="' + esc(P.orderId) + '">See the receipt</button>' : "") + '<button class="btn" data-close="' + esc(P.since) + '">Close</button></div>' : "") + '</section>');
   const cur = P.steps.filter((x) => x.state === "now" || x.state === "you").map((x) => x.text)[0] || (end ? P.result : "");
   if ($("nowSay").textContent !== cur) $("nowSay").textContent = cur || "";
   if (showNow) {

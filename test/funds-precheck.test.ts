@@ -40,3 +40,24 @@ describe("live progress card", () => {
     expect(p.orderId).toBe("ord_1");
   });
 });
+
+describe("intent and fix", () => {
+  const e = (seq: number, type: string, data: Record<string, unknown> = {}) => ({ seq, ts: new Date(1000 + seq * 1000).toISOString(), type, actor: "K", orderId: "ord_2", data, prevHash: "", hash: "" }) as any;
+  const run = { task: "Buy 7 boxes of eggs", taskId: "eggs7", since: new Date(1000).toISOString() };
+  const opts = { decimals: 6, waitingForOwner: false };
+  const head = [e(1, "request", { total: "22400000", asset: "EUDemo" }), e(2, "counterparty_check", { ok: true, brand: "FreshMart" })];
+
+  it("says the price, the shop and what the rules mean, before the owner is asked", () => {
+    expect(progressOf(run, head, opts).intent).toEqual({ amount: "22.40 EUDemo", shop: "FreshMart" });
+    const p = progressOf(run, [...head, e(3, "mandate_check", { decision: "consent", reasons: ["per_payment_limit_exceeded"], projected: "49100000" })], opts);
+    expect(p.intent).toEqual({ amount: "22.40 EUDemo", shop: "FreshMart", expect: "ask", why: "over the per-payment limit", todayAfter: "49.10" });
+  });
+
+  it("offers a top-up when the agent ran dry, a retry when Concordium did not answer, nothing when the owner declined", () => {
+    const ended = { ...run, ended: new Date(9000).toISOString(), ok: false, result: "Refused" };
+    expect(progressOf(ended, [...head, e(3, "payment_rejected", { reasons: ["asset_insufficient_funds"], before: "approval" })], opts).fix).toBe("topup");
+    expect(progressOf(ended, [...head, e(3, "payment_rejected", { reasons: ["spend_proof_unverifiable", "payment_invalid:token_decimals_lookup_failed"] })], opts).fix).toBe("retry");
+    expect(progressOf(ended, [...head, e(3, "consent_result", { approved: false, method: "concordium-wallet" })], opts).fix).toBeUndefined();
+    expect(progressOf({ ...ended, ok: true }, [...head, e(3, "payment_rejected", { reasons: ["asset_insufficient_funds"] })], opts).fix).toBeUndefined();
+  });
+});

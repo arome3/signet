@@ -104,7 +104,7 @@ export class OwnerConsole implements PresentationWallet {
   /** The agent's balance, read at most every 20 s (and again after each task): chain reads are rationed. */
   private wallet?: { at: number; v: { address: string; balance: string; asset: string } | { unreadable: true } };
   /** The last task the owner gave, kept after it ends so the page can show how it went. */
-  private run?: { task: string; since: string; ended?: string; result?: string; ok?: boolean };
+  private run?: { task: string; taskId: string; since: string; ended?: string; result?: string; ok?: boolean };
 
   constructor(
     private readonly b: OwnerBackend,
@@ -189,7 +189,7 @@ export class OwnerConsole implements PresentationWallet {
       if (this.running) return res.status(409).json({ error: "busy" });
       this.running = t.id;
       this.runningSince = new Date().toISOString();
-      const run: NonNullable<OwnerConsole["run"]> = { task: t.label, since: this.runningSince };
+      const run: NonNullable<OwnerConsole["run"]> = { task: t.label, taskId: t.id, since: this.runningSince };
       this.run = run;
       this.note(`You asked ${this.b.agentName}: ${t.label}.`);
       const end = (result: string, ok: boolean) => Object.assign(run, { ended: new Date().toISOString(), result, ok });

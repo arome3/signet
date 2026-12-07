@@ -22,12 +22,25 @@ export interface Progress {
   steps: ProgressStep[];
   /** The order to open when it is done (the last one the task touched). */
   orderId?: string;
+  /** The task's id, so the page can offer "Try again". */
+  taskId?: string;
+  /**
+   * What the agent is about to do, as soon as it knows (about a second in): the price and shop, and what the
+   * owner's rules mean for it. Shown before anything happens, so an ask is never a surprise.
+   */
+  intent?: { amount: string; shop?: string; expect?: "pay" | "ask" | "refuse"; why?: string; todayAfter?: string };
+  /** When it went wrong: the one thing the owner can do about it. */
+  fix?: "topup" | "retry";
 }
+
+/** Refusals the owner can do something about: top up the agent, or try again once Concordium answers. */
+const TOPUP = new Set(["asset_insufficient_funds"]);
+const RETRY = new Set(["registry_unreachable", "registry_read_failed", "spend_proof_unverifiable", "payment_invalid", "asset_unverifiable", "approval_timeout", "credential_unverifiable"]);
 
 const MAX_STEPS = 8;
 
 export function progressOf(
-  run: { task: string; since: string; ended?: string; result?: string; ok?: boolean },
+  run: { task: string; taskId?: string; since: string; ended?: string; result?: string; ok?: boolean },
   entries: readonly LedgerEntry[],
   opts: { decimals: number; waitingForOwner: boolean },
 ): Progress {
@@ -38,9 +51,21 @@ export function progressOf(
   const amt = (d: Record<string, unknown>) => (typeof d.amount === "string" || typeof d.total === "string" ? money(String(d.amount ?? d.total), opts.decimals, String(d.asset ?? "")) : "");
   const shop = (e: LedgerEntry) => (e.orderId && brand.get(e.orderId)) || "the shop";
   let orderId: string | undefined;
+  let intent: Progress["intent"];
+  const bad: string[] = [];
   for (const e of mine) {
     const d = e.data ?? {};
     if (e.orderId) orderId = e.orderId;
+    if (Array.isArray(d.reasons) && (e.type === "payment_rejected" || (e.type === "mandate_check" && d.decision === "deny"))) bad.push(...d.reasons.map(String));
+    if (Array.isArray(d.issues) && e.type === "mandate_check") bad.push(...d.issues.map(String));
+    if (e.type === "request" && typeof d.total === "string") intent = { amount: amt(d) };
+    if (e.type === "counterparty_check" && intent && typeof d.brand === "string" && !intent.shop) intent.shop = d.brand;
+    if (e.type === "mandate_check" && intent) {
+      intent.expect = d.decision === "allow" ? "pay" : d.decision === "consent" ? "ask" : "refuse";
+      if (d.decision !== "allow") intent.why = reasons(d);
+      if (typeof d.projected === "string" && d.decision !== "deny") intent.todayAfter = money(d.projected, opts.decimals, "").trim();
+    }
+    if (e.type === "consent_result" && d.approved === false && d.method === "timeout") bad.push("approval_timeout");
     switch (e.type) {
       case "counterparty_check":
         if (e.orderId && typeof d.brand === "string") brand.set(e.orderId, d.brand);
@@ -48,8 +73,9 @@ export function progressOf(
         steps.push(d.ok ? { text: `Checked ${shop(e)} on Concordium: a verified business`, state: "done" } : { text: `${shop(e)} did not pass the checks: ${reasons(d)}`, state: "bad" });
         break;
       case "mandate_check":
-        if (d.decision === "allow") steps.push({ text: "Within your rules", state: "done" });
-        else if (d.decision === "consent") steps.push({ text: `Outside your rules (${reasons(d)}), so it needs you`, state: "done" });
+        // The intent line above the steps says what the rules mean for this purchase; the step just records the check.
+        if (d.decision === "allow") steps.push({ text: "Checked your rules: within them", state: "done" });
+        else if (d.decision === "consent") steps.push({ text: "Checked your rules: this one needs you", state: "done" });
         else steps.push({ text: `Against your rules: ${reasons(d)}`, state: "bad" });
         break;
       case "consent_result":
@@ -71,7 +97,8 @@ export function progressOf(
     }
   }
   if (!run.ended) steps.push(nowStep(mine, opts.waitingForOwner, mine.length ? shop(mine[mine.length - 1]!) : "the shop"));
-  return { task: run.task, since: run.since, ended: run.ended, result: run.result, ok: run.ok, steps: steps.slice(-MAX_STEPS), orderId };
+  const fix = run.ended && !run.ok ? (bad.some((r) => TOPUP.has(r.split(":")[0]!)) ? "topup" : bad.some((r) => RETRY.has(r.split(":")[0]!)) ? "retry" : undefined) : undefined;
+  return { task: run.task, taskId: run.taskId, since: run.since, ended: run.ended, result: run.result, ok: run.ok, steps: steps.slice(-MAX_STEPS), orderId, intent, fix };
 }
 
 /** The step in progress, from the last thing written. */
