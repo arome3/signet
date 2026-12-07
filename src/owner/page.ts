@@ -44,11 +44,18 @@ a{color:var(--cobalt);text-decoration:none;font-weight:700}a:hover{text-decorati
 #msg{min-height:0;margin-top:10px;font-size:14px;color:var(--ink2)}#msg:empty{display:none}
 .hero{padding:44px 0 8px}
 .hero h1{font-family:var(--display);font-weight:600;font-size:clamp(38px,5.4vw,68px);line-height:1.02;letter-spacing:-.035em;text-wrap:balance}
-.hero p{margin-top:14px;font-size:19px;color:var(--ink2);max-width:56ch}
+.hero p{margin-top:14px;font-size:19px;color:var(--ink2);max-width:56ch;text-wrap:pretty}
 .hero .btn{margin-top:20px}
 .signin{margin-top:28px;max-width:560px;background:var(--sheet);border-radius:24px;padding:28px}
 .signin h2{font-family:var(--display);font-weight:600;font-size:24px;letter-spacing:-.02em}.signin p{color:var(--ink2);margin-top:8px}
 .signin .btn{margin-top:18px}.signin .caption{font-size:14px;margin-top:12px}
+.lockart{display:none}
+main[data-locked]{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,440px);column-gap:64px;align-items:center}
+main[data-locked] .hero{grid-column:1;grid-row:1}main[data-locked] .signin{grid-column:1;grid-row:2;align-self:start}
+main[data-locked] .lockart{display:block;grid-column:2;grid-row:1/3;padding-top:36px}
+.lockart svg{display:block;width:100%;height:auto;overflow:visible}
+.lockart .seal{transform-box:fill-box;transform-origin:center;animation:seal .7s .35s cubic-bezier(.2,.9,.3,1.25) both}
+.lockart .wait{animation:blink 2.2s ease-in-out infinite}
 main[data-locked] .body{display:none}
 .ribbon{margin-top:36px;background:var(--sheet);border-radius:24px;padding:28px 32px 22px;box-shadow:0 1px 2px #0F1A330D,0 20px 40px -28px #0F1A3340}
 .rhead{display:flex;align-items:flex-end;justify-content:space-between;gap:12px 20px;flex-wrap:wrap}
@@ -142,10 +149,13 @@ code.cmd{display:block;margin-top:12px;padding:10px 12px;border-radius:10px;back
 @keyframes pulse{50%{box-shadow:0 0 0 6px #D0830022}}
 @keyframes pulseb{50%{box-shadow:0 0 0 6px #2747E022}}
 @keyframes grow{from{transform:scaleX(0)}}
+@keyframes seal{from{opacity:0;transform:scale(1.4) rotate(18deg)}}
+@keyframes blink{50%{opacity:.3}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 @media (max-width:900px){
 .wrap{padding:0 16px}.who .t,.keyst .t,.acct{display:none}.who{margin-left:4px}
 .hero{padding-top:24px}.hero p{font-size:16px}
+main[data-locked]{display:block}main[data-locked] .lockart{display:none}
 .ribbon{padding:20px;border-radius:20px}.big{font-size:40px}.rhead .if{text-align:left}.seg{font-size:12px;padding:0 8px}
 .cols{grid-template-columns:minmax(0,1fr)}.rules{position:static}
 .card{padding:22px}.card h2{font-size:26px}
@@ -156,6 +166,41 @@ code.cmd{display:block;margin-top:12px;padding:10px 12px;border-radius:10px;back
 .cmd{bottom:12px;padding:8px 8px 8px 14px}.cmd .state{display:none}
 }
 `;
+
+/** A wax-seal outline: `n` scallops around a circle. */
+function sealPath(cx: number, cy: number, r: number, n: number): string {
+  const at = (a: number, rr: number) => `${(cx + rr * Math.cos(a)).toFixed(1)} ${(cy + rr * Math.sin(a)).toFixed(1)}`;
+  let d = `M${at(0, r - 3)}`;
+  for (let k = 0; k < n; k++) d += `Q${at(((k + 0.5) * 2 * Math.PI) / n, r + 5)} ${at(((k + 1) * 2 * Math.PI) / n, r - 3)}`;
+  return d + "Z";
+}
+
+/**
+ * Signed-out illustration: the three things the page holds (your rules, today's spending, a payment waiting
+ * for you), as blank cards under Signet's seal. Same accents as the real page: ink is paid, amber needs you.
+ */
+const LOCK_ART = `<svg viewBox="0 0 460 480" role="presentation" focusable="false">
+<defs><filter id="lsh" x="-20%" y="-20%" width="140%" height="160%"><feDropShadow dx="0" dy="18" stdDeviation="16" flood-color="#0F1A33" flood-opacity=".10"/></filter>
+<filter id="lsh2" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#2747E0" flood-opacity=".35"/></filter></defs>
+<g transform="translate(176 24) rotate(5 125 95)" filter="url(#lsh)"><rect width="250" height="196" rx="20" fill="#fff" stroke="#E3E6EE"/>
+<rect x="24" y="24" width="84" height="10" rx="5" fill="#CDD2DE"/>
+<rect x="24" y="56" width="64" height="7" rx="3.5" fill="#E3E6EE"/><rect x="24" y="70" width="202" height="10" rx="5" fill="#F6F7FA" stroke="#E3E6EE"/><rect x="24" y="70" width="150" height="10" rx="5" fill="#0F1A33"/>
+<rect x="24" y="100" width="82" height="7" rx="3.5" fill="#E3E6EE"/><rect x="24" y="114" width="202" height="10" rx="5" fill="#F6F7FA" stroke="#E3E6EE"/><rect x="24" y="114" width="96" height="10" rx="5" fill="#0F1A33"/><rect x="116" y="114" width="44" height="10" rx="5" fill="#FFF3DC" stroke="#D08300"/>
+<rect x="24" y="144" width="56" height="7" rx="3.5" fill="#E3E6EE"/><rect x="24" y="158" width="202" height="10" rx="5" fill="#F6F7FA" stroke="#E3E6EE"/><rect x="24" y="158" width="44" height="10" rx="5" fill="#0F1A33"/></g>
+<g transform="translate(22 118) rotate(-4 150 80)" filter="url(#lsh)"><rect width="300" height="156" rx="20" fill="#fff" stroke="#E3E6EE"/>
+<rect x="24" y="24" width="112" height="30" rx="8" fill="#0F1A33"/><rect x="146" y="40" width="56" height="10" rx="5" fill="#CDD2DE"/>
+<rect x="24" y="76" width="252" height="34" rx="10" fill="#F6F7FA"/>
+<path d="M49 76v34M74 76v34M99 76v34M124 76v34M149 76v34M174 76v34M199 76v34M224 76v34M249 76v34" stroke="#E3E6EE"/>
+<path d="M34 76h106v34H34a10 10 0 0 1-10-10V86a10 10 0 0 1 10-10z" fill="#0F1A33"/><rect x="140" y="76" width="46" height="34" fill="#FFF3DC" stroke="#D08300" stroke-dasharray="4 3"/>
+<rect x="24" y="126" width="150" height="8" rx="4" fill="#E3E6EE"/></g>
+<g transform="translate(64 268) rotate(2 160 95)" filter="url(#lsh)"><rect width="324" height="190" rx="22" fill="#fff" stroke="#D08300" stroke-width="1.5"/>
+<circle class="wait" cx="31" cy="33" r="6" fill="#D08300"/><rect x="46" y="25" width="76" height="16" rx="8" fill="#FFF3DC"/>
+<rect x="24" y="58" width="226" height="15" rx="7.5" fill="#0F1A33"/><rect x="24" y="80" width="160" height="15" rx="7.5" fill="#0F1A33"/>
+<rect x="24" y="108" width="262" height="8" rx="4" fill="#E3E6EE"/><rect x="24" y="122" width="208" height="8" rx="4" fill="#E3E6EE"/>
+<rect x="24" y="144" width="132" height="30" rx="10" fill="#2747E0"/><rect x="166" y="144" width="96" height="30" rx="10" fill="none" stroke="#CDD2DE" stroke-width="1.5"/></g>
+<g transform="translate(372 286) rotate(-14)"><g class="seal" filter="url(#lsh2)"><path d="${sealPath(0, 0, 54, 22)}" fill="#2747E0"/>
+<circle r="40" fill="none" stroke="#fff" stroke-opacity=".35" stroke-width="1.5"/><circle r="26" fill="none" stroke="#fff" stroke-width="4"/><circle r="13" fill="none" stroke="#fff" stroke-width="4"/><circle r="4.5" fill="#fff"/></g></g>
+</svg>`;
 
 /** `token` set: the local page (per-run token inline). Undefined: the public page, which signs in with the wallet first. */
 export function ownerPageHtml(token: string | undefined, agentName: string, walletBundle = false): string {
@@ -182,6 +227,7 @@ export function ownerPageHtml(token: string | undefined, agentName: string, wall
 <section class="signin" id="signin" hidden><h2>Sign in with your Concordium wallet</h2>
 <p>Only the owner of ${a}'s rules can open this page. Your wallet signs a one-time message to prove you hold the owner account. It moves no funds.</p>
 <button class="btn blue" id="signinBtn">Sign in with wallet</button><p class="caption" id="signinMsg" role="status" aria-live="polite"></p></section>
+<aside class="lockart" aria-hidden="true">${LOCK_ART}</aside>
 <div class="body">
 <section class="ribbon" id="ribbon" aria-label="Spending today"></section>
 <div class="cols"><div>
