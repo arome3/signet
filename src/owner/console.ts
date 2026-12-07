@@ -52,6 +52,8 @@ export interface OwnerBackend {
   /** Things the owner can ask the agent to do from the page; each run returns a one-line outcome. */
   tasks?: { id: string; label: string; detail?: string }[];
   runTask?(id: string): Promise<string>;
+  /** "What would the agent do?": a task checked against the owner's rules, with nothing bought or written. */
+  previewTask?(id: string): unknown;
   /** The order's signed dispute file (with the merchant's receipt proof and clearing record). Default: unsigned, from the ledger alone. */
   disputeFile?(orderId: string): Promise<DisputeFile>;
   /** Where the agent's payment key is held and whether it can sign now (live: key file or ccd-signer). */
@@ -187,6 +189,14 @@ export class OwnerConsole implements PresentationWallet {
       this.note(`${ok ? "You approved" : "You declined"}: ${this.label(p)}.`, ok ? "ok" : "bad");
       p.done(ok ? body : {});
       res.json({ ok: true });
+    });
+    app.post("/api/preview/:id", guard, (req, res) => {
+      if (!this.b.previewTask || !this.b.tasks?.some((x) => x.id === req.params.id)) return res.status(404).json({ error: "unknown_task" });
+      try {
+        res.json(this.b.previewTask(req.params.id));
+      } catch (e) {
+        res.status(500).json({ error: String((e as Error).message ?? e).slice(0, 160) });
+      }
     });
     app.post("/api/tasks/:id", guard, (req, res) => {
       const t = this.b.tasks?.find((x) => x.id === req.params.id);

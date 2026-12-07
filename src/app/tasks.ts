@@ -1,4 +1,5 @@
 import type { SignetBuyer } from "../buyer/agent.js";
+import type { CatalogItem } from "../seller/merchant.js";
 import { money, reasonWords } from "../owner/words.js";
 
 /** What the owner can ask the agent to do from the owner page; each shows one part of Signet. */
@@ -86,4 +87,42 @@ export async function runTask(buyer: SignetBuyer, merchantUrl: string, id: strin
   } finally {
     demo.shortNext(false);
   }
+}
+
+/** "What would Moss do?": a task's purchase checked against the owner's rules, with nothing bought. */
+export interface TaskPreview {
+  /** Shop purchases only; tasks with other agents (metered data, delegation, ...) are not previewed. */
+  supported: boolean;
+  lines?: { name: string; qty: number }[];
+  amount?: string;
+  asset?: string;
+  shop?: string;
+  decision?: "allow" | "consent" | "deny";
+  reasons?: string[];
+  /** Spent today after it, if it went ahead. */
+  todayAfter?: string;
+  /** The buyer's owner must prove an age (the shop asks). */
+  ageCheck?: number;
+}
+
+export function previewTask(buyer: SignetBuyer, id: string, catalog: readonly CatalogItem[], shop: { badge: string; name: string }): TaskPreview {
+  const items = ITEMS[id as TaskId];
+  if (!items || !items.length || !["groceries", "eggs7", "wine", "cigarettes", "short"].includes(id)) return { supported: false };
+  const lines = items.map((i) => ({ item: catalog.find((c) => c.sku === i.sku), qty: i.qty }));
+  if (lines.some((l) => !l.item)) return { supported: false };
+  const amount = lines.reduce((t, l) => t + l.item!.unitPrice * BigInt(l.qty), 0n);
+  const categories = [...new Set(lines.map((l) => l.item!.category))];
+  const ev = buyer.whatIf({ merchant: { badge: shop.badge, verified: true, business: true, domainVerified: true }, amount, categories, description: lines.map((l) => `${l.qty}x ${l.item!.name}`).join(", ") });
+  const age = Math.max(0, ...lines.map((l) => l.item!.ageRestricted ?? 0));
+  return {
+    supported: true,
+    lines: lines.map((l) => ({ name: l.item!.name, qty: l.qty })),
+    amount: amount.toString(),
+    asset: buyer.authority().mandate.asset,
+    shop: shop.name,
+    decision: ev.decision,
+    reasons: ev.reasons,
+    todayAfter: ev.projectedToday.toString(),
+    ageCheck: age || undefined,
+  };
 }

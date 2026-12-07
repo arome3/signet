@@ -5,7 +5,7 @@ import { orderMemo } from "../core/memo.js";
 import { Mutex, withTimeout } from "../core/lock.js";
 import { checkBadgeProof, decodeHeader, encodeHeader, proveBadge } from "../core/challenge.js";
 import { checkMerchantListing, checkPrices, type SignedDirectory } from "../core/directory.js";
-import { checkSignedMandate, evaluateMandate, type Mandate, type MandateEvaluation, mandateHash, type SignedMandate, signSpend, utcDay } from "../core/mandate.js";
+import { checkSignedMandate, evaluateMandate, type Mandate, type MandateEvaluation, mandateHash, type PaymentIntent, type SignedMandate, signSpend, utcDay } from "../core/mandate.js";
 import { checkDelegationChain, delegationAnchorBytes, delegationHash, effectiveMandate, evaluateChain, signDelegation, wideningIssues, type ChainCheck, type Delegation, type SignedDelegation } from "../core/delegation.js";
 import { checkTrackRecord } from "../core/trackrecord.js";
 import { ap2Currency, closePayment, toMinor } from "../core/ap2.js";
@@ -216,6 +216,15 @@ export class SignetBuyer {
     }
     this.cfg.ledger.append({ type: "delegation", actor: this.cfg.badge, data: { txHash: anchorTx, delegation: delegationHash(d), delegate: d.delegate, daily: d.dailyLimit, until: d.validUntil } });
     return { chain: [...own, signed], issues: [], anchorTx };
+  }
+
+  /**
+   * What the owner's rules would say about a purchase right now, without shopping: nothing is reserved,
+   * written to the ledger or sent. The owner page's "What would Moss do?" uses it; the real purchase
+   * still checks everything again (the shop's badge, the signed price, the chain).
+   */
+  whatIf(intent: { merchant: PaymentIntent["merchant"]; amount: bigint; categories: string[]; description: string }): MandateEvaluation {
+    return evaluateMandate(this.mandate, { ...intent, asset: this.mandate.asset }, this.spentToday() + this.reservedToday(), new Date(), { paymentsLastHour: this.paymentsLastHour(), recent: this.recentPayments() });
   }
 
   /** This agent's own spend proof, for sub-agents it delegates to (they send it with their payments). */

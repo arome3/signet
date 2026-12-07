@@ -6,7 +6,7 @@ import { buildDisputeFile } from "../core/dispute.js";
 import { OwnerConsole, type OwnerBackend } from "../owner/console.js";
 import { checkOwnIdentity, MerchantConsole } from "../seller/console.js";
 import { MOCK_IDP } from "../mock/world.js";
-import { runTask, TASKS } from "./tasks.js";
+import { previewTask, runTask, TASKS } from "./tasks.js";
 import { WalletSignIn } from "../core/signin.js";
 import type { AccountVerifier } from "../core/types.js";
 import { listenMerchant } from "../seller/merchant.js";
@@ -100,6 +100,7 @@ export async function mockApp(port = 4040): Promise<SignetApp> {
     credentialStatus: async () => (await reader.status(ref.registry, ref.holderKey)) ?? "unverifiable",
     agentKeySeed: () => s.credential?.holder.privateKey,
     agentWallet: async () => ({ address: s.kitAccount.address, asset: "USDR", balance: s.world.balance(s.kitAccount.address, "USDR").toString() }),
+    previewTask: (id: string) => previewTask(s.kit, id, CATALOG, { badge: s.shopBadge, name: "FreshMart" }),
     stop: async () => (s.stopKit(), undefined),
     resume: async () => (s.restoreKit(), undefined),
     tasks: [...TASKS],
@@ -204,6 +205,7 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
     agentKey: async () => (kit.agentKey?.status ? kit.agentKey.status() : { holder: "file", state: "unlocked" }),
     agentWallet: async () => ({ address: kit.agent.address, asset: kit.cfg.asset, balance: (await accountBalance(kit.grpc, kit.agent.address, kit.cfg.asset)).toString() }),
     topUpUrl: process.env.SIGNET_TOPUP_URL,
+    previewTask: (id: string) => previewTask(kit.buyer, id, CATALOG, { badge: shop.badge, name: shop.name }),
     // Stop and Resume are signed in the owner's wallet from the page; an owner key file is only a fallback.
     stop: sw && owner ? () => sw.stop() : undefined,
     resume: sw && owner ? () => sw.resume() : undefined,

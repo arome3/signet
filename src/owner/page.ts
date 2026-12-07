@@ -60,6 +60,10 @@ a{color:var(--cobalt);text-decoration:none;font-weight:700}a:hover{text-decorati
 .now .res{margin-top:14px;font-weight:600}
 .health{margin-bottom:24px;padding:16px 20px;border-radius:18px;background:var(--sheet);box-shadow:inset 4px 0 0 var(--red);font-size:15px}
 .health ul{margin:6px 0 0 18px;color:var(--ink2)}.health p{margin-top:6px;font-size:14px;color:var(--ink2)}
+.dry{flex:none;font-size:13px;font-weight:700;padding:7px 12px;border-radius:999px;border:1.5px dashed var(--hair2);color:var(--ink2)}.dry[aria-pressed="true"]{border-color:var(--cobalt);color:var(--cobalt);background:var(--cobalt-soft)}
+.cmd.drymode .chips button{border-style:dashed}
+.preview{box-shadow:0 0 0 1.5px var(--hair2)}.preview.consent{box-shadow:0 0 0 1.5px var(--amber)}.preview.deny{box-shadow:0 0 0 1.5px var(--red)}.preview .tag{background:var(--sunk);color:var(--ink2)}
+.verdict{margin-top:10px;font-size:18px;font-weight:600}.preview.consent .verdict{color:var(--amber-ink)}.preview.deny .verdict{color:var(--red)}
 .intent{margin-top:8px;font-size:16px;color:var(--ink2)}.intent.ask{color:var(--amber-ink)}.intent.refuse{color:var(--red)}
 .fix{margin-top:6px;color:var(--ink2)}a.btn{display:inline-block;text-decoration:none;color:var(--ink)}
 details[data-o]{scroll-margin-top:88px}.card.ask{scroll-margin-top:88px}.card.ask.arrive{animation:arrive 1.4s ease-out 2}
@@ -252,7 +256,7 @@ export function ownerPageHtml(token: string | undefined, agentName: string, wall
 <div class="body">
 <section class="ribbon" id="ribbon" aria-label="Spending today"></section>
 <div class="cols"><div>
-<div id="health" role="status"></div><div id="now"></div><p class="vh" id="nowSay" aria-live="polite"></p>
+<div id="health" role="status"></div><div id="preview"></div><div id="now"></div><p class="vh" id="nowSay" aria-live="polite"></p>
 <div id="approvals"></div>
 <div id="alert" role="alert"></div>
 <div id="keybox"></div>
@@ -261,7 +265,7 @@ export function ownerPageHtml(token: string | undefined, agentName: string, wall
 </div><aside class="rules" id="rules" aria-label="Your rules"></aside></div>
 </div>
 </main>
-<div class="cmd" id="cmd" hidden><b id="cmdLab">Ask ${a}</b><div class="chips" id="tasks" role="group" aria-label="Tasks you can give ${a}"></div><span class="state" id="feed" aria-live="polite"></span></div>
+<div class="cmd" id="cmd" hidden><b id="cmdLab">Ask ${a}</b><button class="dry" id="dryBtn" aria-pressed="false" title="Check a task against your rules without buying anything">Dry run</button><div class="chips" id="tasks" role="group" aria-label="Tasks you can give ${a}"></div><span class="state" id="feed" aria-live="polite"></span></div>
 ${walletBundle ? '<script src="/owner-wallet.js"></script>' : ""}
 <script>
 let TOKEN = ${JSON.stringify(token ?? null)};
@@ -355,7 +359,27 @@ function renderHealth() {
   setHTML("health", lines.length ? '<section class="health"><b>' + (H.length ? "Something outside Signet is slow." : A + " cannot pay right now.") + '</b><ul>' + lines.map((l) => "<li>" + esc(l) + "</li>").join("") + '</ul>' + (H.length ? '<p>' + A + ' refuses rather than guess, and nothing is paid twice. Trying again in a minute usually works.</p>' : "") + '</section>' : "");
 }
 function ago(iso) { const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000)); return s < 60 ? s + " seconds ago" : Math.round(s / 60) + " minutes ago"; }
-let closedRun = null, showNow = false;
+let closedRun = null, showNow = false, dry = false;
+/** "What would the agent do?": the task checked against the owner's rules, nothing bought or written. */
+function renderPreview(id, label, P) {
+  const A = AGENT(), W = S.wallet;
+  if (!P) return setHTML("preview", "");
+  if (!P.supported) return setHTML("preview", '<section class="card now preview"><span class="tag">Dry run</span><h2>' + esc(label) + '</h2><p class="intent">This task involves another agent, so a dry run cannot price it. Run it to see every step.</p><div class="go"><button class="btn" data-unpreview="1">Close</button></div></section>');
+  const amount = num(P.amount) + " " + esc(P.asset);
+  const why = (P.reasons || []).filter((r) => r !== "within_mandate").map(say).join(", ");
+  const verdict = P.decision === "allow" ? A + " would pay without asking you."
+    : P.decision === "consent" ? A + " would ask you first, because it is " + why + "."
+    : A + " would refuse: " + why + ".";
+  const after = P.decision !== "deny" ? " After it: " + num(P.todayAfter) + " of " + num(S.limits.daily) + " spent today." : "";
+  const short = W && W.balance !== undefined && B(W.balance) < B(P.amount) ? '<p class="fix">But ' + A + "'s wallet holds " + num(W.balance) + " " + esc(W.asset) + ": not enough to pay for it.</p>" : "";
+  const age = P.ageCheck ? '<p class="fix">' + esc(P.shop) + " would also ask you to prove you are " + P.ageCheck + "+ (in your wallet; nothing else is shared).</p>" : "";
+  setHTML("preview", '<section class="card now preview ' + P.decision + '"><div class="nowhead"><span class="tag">Dry run: nothing is bought</span></div><h2>' + esc(label) + '</h2>' +
+    '<p class="intent">' + (P.lines || []).map((l) => l.qty + " × " + esc(l.name)).join(", ") + ": " + amount + " at " + esc(P.shop) + ".</p>" +
+    '<p class="verdict">' + verdict + after + '</p>' + age + short +
+    '<div class="go">' + (P.decision !== "deny" ? '<button class="btn blue" data-task="' + esc(id) + '">Do it</button>' : "") + '<button class="btn" data-unpreview="1">Close</button></div></section>');
+  const el = document.querySelector(".card.preview"), r = el && el.getBoundingClientRect();
+  if (r && (r.top < 80 || r.top > innerHeight - 200)) el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+}
 /** What the agent is about to do, said as soon as it knows the price: so an ask is never a surprise. */
 function intentLine(P) {
   const I = P.intent, A = AGENT();
@@ -690,7 +714,21 @@ document.addEventListener("click", async (ev) => {
     if (d) { d.open = true; d.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" }); }
     return;
   }
+  if (el.id === "dryBtn") {
+    dry = !dry; el.setAttribute("aria-pressed", String(dry));
+    $("cmdLab").textContent = dry ? "What would " + AGENT() + " do?" : "Ask " + AGENT();
+    $("cmd").classList.toggle("drymode", dry);
+    return;
+  }
+  if (el.dataset.unpreview) return renderPreview();
+  if (el.dataset.task && dry && !el.closest(".card")) {
+    const label = el.textContent;
+    try { renderPreview(el.dataset.task, label, await post("/api/preview/" + encodeURIComponent(el.dataset.task))); } catch (e) { $("msg").textContent = e.message; }
+    return;
+  }
   if (el.dataset.task) {
+    if (el.closest(".card.preview")) { dry = false; $("dryBtn").setAttribute("aria-pressed", "false"); $("cmdLab").textContent = "Ask " + AGENT(); $("cmd").classList.remove("drymode"); }
+    renderPreview();
     el.disabled = true; showNow = true; closedRun = null;
     try { await post("/api/tasks/" + encodeURIComponent(el.dataset.task)); } catch (e) { $("msg").textContent = e.message; }
     return load();
