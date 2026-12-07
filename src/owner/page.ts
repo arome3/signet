@@ -658,10 +658,24 @@ async function load() {
     S = await r.json(); render();
   } catch (e) { $("msg").textContent = "Could not load: " + e.message; }
 }
+// Live push: the server nudges when something changed; the page reloads at once (polling stays as a slow fallback).
+let live = false, es, soon;
+function listen() {
+  if (es || !window.EventSource) return;
+  es = new EventSource("/api/events");
+  es.onopen = () => { if (!live) { live = true; clearInterval(timer); timer = undefined; schedule(); } };
+  es.addEventListener("change", () => { clearTimeout(soon); soon = setTimeout(() => { if (!confirming && TOKEN !== null) load(); }, 120); });
+  es.onerror = () => { if (live) { live = false; clearInterval(timer); timer = undefined; schedule(); } };
+}
+/** The fallback poll: every 2 s without a live stream, every 10 s with one (in case a nudge is lost). */
+function schedule() { if (!timer) timer = setInterval(() => { if (!confirming && TOKEN !== null) load(); }, live ? 10000 : 2000); }
+// The live card's timer ticks every second without asking the server.
+setInterval(() => { const P = S && S.progress, el = document.querySelector(".card.now:not(.end) .secs"); if (P && !P.ended && el) el.textContent = Math.max(0, Math.round((Date.now() - Date.parse(P.since)) / 1000)) + " s"; }, 1000);
 // Public page: nothing private is shown until the owner signs in with their wallet.
 let timer;
 function locked() {
   TOKEN = null; S = undefined; clearInterval(timer); timer = undefined;
+  if (es) { es.close(); es = undefined; live = false; }
   document.querySelector("main").dataset.locked = "1";
   $("signin").hidden = false; $("signoutBtn").hidden = true; $("acct").textContent = ""; $("stopBtn").hidden = true; $("cmd").hidden = true; $("resumeBtn").hidden = true;
   $("title").textContent = "Sign in to see " + ${JSON.stringify(agentName).replace(/</g, "\\u003c")} + ".";
@@ -680,7 +694,8 @@ async function boot() {
     signedIn(await r.json());
   }
   await load();
-  if (!timer) timer = setInterval(() => { if (!confirming && TOKEN !== null) load(); }, 2000);
+  schedule();
+  listen();
 }
 $("signinBtn").onclick = async () => {
   $("signinBtn").disabled = true; $("signinMsg").style.color = ""; $("signinMsg").textContent = "Approve the sign-in in your wallet…";

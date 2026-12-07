@@ -171,6 +171,22 @@ export class OwnerConsole implements PresentationWallet {
         return h;
       });
     });
+    // Live push: a nudge whenever something the owner sees changed (a ledger entry, an approval, a task
+    // starting or ending), checked in memory every 400 ms; the page then reads /api/state. Instant, and far
+    // fewer state reads (each costs chain reads) than polling every 2 s. The page still polls slowly as a fallback.
+    app.get("/api/events", read, (req, res) => {
+      res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache, no-transform", Connection: "keep-alive", "X-Accel-Buffering": "no" });
+      res.write("retry: 3000\n\n");
+      let last = this.changeMark();
+      let beat = 0;
+      const t = setInterval(() => {
+        const now = this.changeMark();
+        if (now !== last) (last = now), res.write("event: change\ndata: {}\n\n");
+        else if (++beat >= 50) (beat = 0), res.write(": keep-alive\n\n");
+      }, 400);
+      t.unref?.();
+      req.on("close", () => clearInterval(t));
+    });
     app.get("/api/state", read, async (_req, res) => {
       try {
         res.json(await this.state());
@@ -330,6 +346,12 @@ export class OwnerConsole implements PresentationWallet {
           )
         : {},
     };
+  }
+
+  /** A cheap fingerprint of what the owner page shows that can change without a chain read. */
+  private changeMark(): string {
+    const ledgers = [this.b.ledger(), ...(this.b.otherAgents?.() ?? []).map((a) => a.ledger)].map((l) => l.all.length).join(",");
+    return [ledgers, [...this.pending.keys()].join(","), this.activity.length, this.running ?? "", this.run?.ended ?? ""].join("|");
   }
 
   private async agentWallet() {
