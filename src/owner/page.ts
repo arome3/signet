@@ -29,7 +29,7 @@ a{color:var(--cobalt);text-decoration:none;font-weight:700}a:hover{text-decorati
 .who{display:flex;align-items:center;gap:8px;margin-left:16px;padding:6px 12px 6px 8px;border-radius:999px;background:var(--sheet);border:1px solid var(--hair);font-size:14px;white-space:nowrap}
 .av{width:22px;height:22px;border-radius:50%;background:var(--ink);color:#fff;display:grid;place-items:center;font-size:12px;font-weight:700}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--hair2)}
-.dot.wait{background:var(--amber);animation:pulse 2.2s ease-in-out infinite}.dot.work{background:var(--cobalt);animation:pulseb 2.2s ease-in-out infinite}.dot.stop{background:var(--red)}
+.dot.wait{background:var(--amber);animation:pulse 2.2s ease-in-out infinite}.dot.work{background:var(--cobalt);animation:pulseb 2.2s ease-in-out infinite}.dot.halt{background:var(--red)}
 .sp{flex:1}
 .keyst,.acct{font-size:14px;color:var(--ink2);display:flex;align-items:center;gap:8px;white-space:nowrap}
 .keyst svg{width:16px;height:16px}.keyst.bad{color:var(--red);font-weight:700}
@@ -46,9 +46,6 @@ a{color:var(--cobalt);text-decoration:none;font-weight:700}a:hover{text-decorati
 .hero h1{font-family:var(--display);font-weight:600;font-size:clamp(38px,5.4vw,68px);line-height:1.02;letter-spacing:-.035em;text-wrap:balance}
 .hero p{margin-top:14px;font-size:19px;color:var(--ink2);max-width:56ch;text-wrap:pretty}
 .hero .btn{margin-top:20px}
-.signin{margin-top:28px;max-width:560px;background:var(--sheet);border-radius:24px;padding:28px}
-.signin h2{font-family:var(--display);font-weight:600;font-size:24px;letter-spacing:-.02em}.signin p{color:var(--ink2);margin-top:8px}
-.signin .btn{margin-top:18px}.signin .caption{font-size:14px;margin-top:12px}
 .now{scroll-margin-top:88px;box-shadow:0 0 0 1.5px var(--cobalt),0 24px 60px -34px #2747E066}.now.end{box-shadow:0 1px 2px #0F1A330D}.now.end.bad{box-shadow:0 0 0 1.5px var(--red)}
 .nowhead{display:flex;align-items:center;justify-content:space-between;gap:12px}.now .tag{background:var(--cobalt-soft);color:var(--cobalt)}.now.end .tag{background:var(--soft);color:var(--ink)}.now.end.bad .tag{background:var(--red-soft);color:var(--red)}
 .secs{font-size:14px;color:var(--ink3)}.now h2{font-family:var(--display);font-weight:600;font-size:26px;letter-spacing:-.02em;margin-top:14px}
@@ -74,14 +71,42 @@ details[data-o]{scroll-margin-top:88px}.askhead{display:flex;align-items:center;
 .card.ask.k-age{box-shadow:none;outline:2px dashed var(--amber);outline-offset:-2px}
 .card.ask.k-refund{background:linear-gradient(180deg,var(--amber-soft),#fff 150px)}.card.ask.k-refund .glyph{background:#fff}
 .card.ask{scroll-margin-top:88px}.card.ask.arrive{animation:arrive 1.4s ease-out 2}
-.lockart{display:none}
-main[data-locked]{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,440px);column-gap:64px;align-items:center}
-main[data-locked] .hero{grid-column:1;grid-row:1}main[data-locked] .signin{grid-column:1;grid-row:2;align-self:start}
-main[data-locked] .lockart{display:block;grid-column:2;grid-row:1/3;padding-top:36px}
-.lockart svg{display:block;width:100%;height:auto;overflow:visible}
-.lockart .seal{transform-box:fill-box;transform-origin:center;animation:seal .7s .35s cubic-bezier(.2,.9,.3,1.25) both}
-.lockart .wait{animation:blink 2.2s ease-in-out infinite}
-main[data-locked] .body{display:none}
+main[data-locked] .body,main[data-locked] .hero{display:none}
+.sst{font-weight:600;margin-left:-2px}.sst:empty{display:none}.sst.stopped,.sst.trouble{color:var(--red)}.sst.locked,.sst.unread{color:var(--amber-ink)}
+/* Signed out: the seal. Drawn from the signed rules' fingerprint, with what anyone can check on chain hanging off its edge. */
+.sv{display:grid;grid-template-columns:minmax(0,380px) minmax(0,1fr);gap:32px;align-items:center;min-height:calc(100vh - 68px - 140px);padding-top:12px;--acc:var(--cobalt)}
+.sv[data-s=stopped],.sv[data-s=trouble]{--acc:var(--red)}.sv[data-s=locked]{--acc:var(--amber)}
+.sv h1{font-family:var(--display);font-weight:600;font-size:clamp(42px,4.6vw,64px);line-height:1;letter-spacing:-.04em;text-wrap:balance}
+.sv-lead{margin-top:20px;font-size:18px;color:var(--ink2);text-wrap:pretty}
+.sv .btn.blue{margin-top:30px;font-size:17px;padding:15px 24px;border-radius:14px;display:inline-flex;align-items:center;gap:10px;box-shadow:0 12px 26px -14px #2747E0CC}
+.sv .btn svg{width:18px;height:18px}
+.sv-fine{margin-top:12px;font-size:14px;color:var(--ink3)}.sv-fine .mono{color:var(--ink2)}
+#signinMsg{font-size:14px;margin-top:10px;color:var(--ink2)}#signinMsg:empty{display:none}
+.sv-live{margin-top:26px;display:flex;align-items:center;gap:10px;padding:12px 16px;border-radius:14px;background:var(--sheet);border:1px solid var(--hair);font-size:14px;color:var(--ink2);width:fit-content;max-width:100%}
+.sv-live b{color:var(--ink);font-weight:600}.sv-live .dot{background:var(--acc);flex:none}.sv[data-s=ready] .sv-live .dot{animation:pulseb 2.2s ease-in-out infinite}
+.sv-canvas{position:relative;width:100%;max-width:820px;aspect-ratio:820/480;justify-self:end}
+.sv-canvas>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.sv-seal{transform-origin:240px 240px;transform-box:view-box}.sv-seal.sv-stamped{animation:svstamp .5s cubic-bezier(.3,1.4,.5,1)}
+@keyframes svstamp{35%{transform:scale(1.035)}}
+.sv-wave{fill:none;stroke:var(--acc);stroke-width:.45;opacity:.8;transition:stroke .4s}
+.sv-hex{font-family:var(--mono);font-size:12.5px;fill:var(--ink2)}
+.sv-rim{fill:none;stroke:var(--hair2)}.sv-rim2{fill:none;stroke:var(--acc);stroke-width:1.2;opacity:.55}
+.sv-m{font-family:var(--display);font-weight:700;font-size:84px;letter-spacing:-.04em;fill:var(--acc)}.sv-name{font-weight:600;font-size:13px;fill:var(--ink3)}
+.sv-ll{fill:none;stroke:var(--hair2);stroke-width:1.2;stroke-dasharray:var(--len);stroke-dashoffset:var(--len);transition:stroke-dashoffset .5s ease-out,stroke .3s}
+.sv-ll.on{stroke-dashoffset:0}.sv-ll.ok{stroke:var(--cobalt)}.sv-ll.bad{stroke:var(--red)}
+.sv-kn{fill:var(--sheet);stroke:var(--hair2);stroke-width:1.5}.sv-kn.ok{fill:var(--cobalt);stroke:var(--cobalt)}.sv-kn.bad{fill:var(--red);stroke:var(--red)}
+.sv-call{position:absolute;left:58.6%;width:41.4%;transform:translateY(-50%);display:grid;grid-template-columns:minmax(0,1fr) 18px;gap:2px 10px;align-items:center;padding:12px 14px 12px 16px;border-radius:14px;background:var(--sheet);border:1px solid var(--hair);color:var(--ink);font-weight:400;opacity:.45;transition:opacity .35s,border-color .3s,box-shadow .3s}
+a.sv-call:hover{text-decoration:none;border-color:var(--hair2);box-shadow:0 8px 24px -16px #0F1A3366}
+.sv-call.on{opacity:1}.sv-call .t{font-weight:600;line-height:1.3}.sv-call .c{grid-column:1;font-size:13px;color:var(--ink3);line-height:1.35}
+.sv-call svg{grid-row:1/3;grid-column:2;width:16px;height:16px;color:var(--ink3)}
+.sv-call.bad{border-color:#E9B4B0}.sv-call.bad .t{color:var(--red)}
+.sv-cap{position:absolute;left:0;width:58.5%;bottom:-44px;text-align:center;font-size:13px;color:var(--ink3);line-height:1.4}.sv-cap .mono{color:var(--ink2)}
+@media (max-width:1000px){
+.sv{grid-template-columns:minmax(0,1fr);gap:28px;min-height:0}
+.sv-canvas{aspect-ratio:auto;justify-self:stretch;display:grid;gap:10px}
+.sv-canvas>svg{position:relative;width:min(100%,380px);height:auto;aspect-ratio:1;justify-self:center}
+.sv-ll,.sv-kn{display:none}.sv-call{position:static;width:100%;transform:none}.sv-cap{position:static;width:100%}
+}
 .ribbon{margin-top:36px;background:var(--sheet);border-radius:24px;padding:28px 32px 22px;box-shadow:0 1px 2px #0F1A330D,0 20px 40px -28px #0F1A3340}
 .rhead{display:flex;align-items:flex-end;justify-content:space-between;gap:12px 20px;flex-wrap:wrap}
 .big{font-family:var(--display);font-weight:600;font-size:52px;line-height:1;letter-spacing:-.03em}
@@ -188,8 +213,7 @@ code.cmd{display:block;margin-top:12px;padding:10px 12px;border-radius:10px;back
 @media (max-width:900px){
 .wrap{padding:0 16px}.who .t,.keyst .t,.acct{display:none}.who{margin-left:4px}
 .hero{padding-top:24px}.hero p{font-size:16px}
-main[data-locked]{display:block}main[data-locked] .lockart{display:none}
-.ribbon{padding:20px;border-radius:20px}.big{font-size:40px}.rhead .if{text-align:left}.seg{font-size:12px;padding:0 8px}
+main[data-locked]{display:block}main[data-locked] .ribbon{padding:20px;border-radius:20px}.big{font-size:40px}.rhead .if{text-align:left}.seg{font-size:12px;padding:0 8px}
 .cols{grid-template-columns:minmax(0,1fr)}.rules{position:static}
 .card{padding:22px}.card h2{font-size:26px}
 .chain{flex-wrap:wrap;row-gap:14px}.chain li{flex:0 0 33.3%}.chain li::after{display:none}
@@ -201,40 +225,6 @@ main[data-locked]{display:block}main[data-locked] .lockart{display:none}
 `;
 
 /** A wax-seal outline: `n` scallops around a circle. */
-function sealPath(cx: number, cy: number, r: number, n: number): string {
-  const at = (a: number, rr: number) => `${(cx + rr * Math.cos(a)).toFixed(1)} ${(cy + rr * Math.sin(a)).toFixed(1)}`;
-  let d = `M${at(0, r - 3)}`;
-  for (let k = 0; k < n; k++) d += `Q${at(((k + 0.5) * 2 * Math.PI) / n, r + 5)} ${at(((k + 1) * 2 * Math.PI) / n, r - 3)}`;
-  return d + "Z";
-}
-
-/**
- * Signed-out illustration: the three things the page holds (your rules, today's spending, a payment waiting
- * for you), as blank cards under Signet's seal. Same accents as the real page: ink is paid, amber needs you.
- */
-const LOCK_ART = `<svg viewBox="0 0 460 480" role="presentation" focusable="false">
-<defs><filter id="lsh" x="-20%" y="-20%" width="140%" height="160%"><feDropShadow dx="0" dy="18" stdDeviation="16" flood-color="#0F1A33" flood-opacity=".10"/></filter>
-<filter id="lsh2" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#2747E0" flood-opacity=".35"/></filter></defs>
-<g transform="translate(176 24) rotate(5 125 95)" filter="url(#lsh)"><rect width="250" height="196" rx="20" fill="#fff" stroke="#E3E6EE"/>
-<rect x="24" y="24" width="84" height="10" rx="5" fill="#CDD2DE"/>
-<rect x="24" y="56" width="64" height="7" rx="3.5" fill="#E3E6EE"/><rect x="24" y="70" width="202" height="10" rx="5" fill="#F6F7FA" stroke="#E3E6EE"/><rect x="24" y="70" width="150" height="10" rx="5" fill="#0F1A33"/>
-<rect x="24" y="100" width="82" height="7" rx="3.5" fill="#E3E6EE"/><rect x="24" y="114" width="202" height="10" rx="5" fill="#F6F7FA" stroke="#E3E6EE"/><rect x="24" y="114" width="96" height="10" rx="5" fill="#0F1A33"/><rect x="116" y="114" width="44" height="10" rx="5" fill="#FFF3DC" stroke="#D08300"/>
-<rect x="24" y="144" width="56" height="7" rx="3.5" fill="#E3E6EE"/><rect x="24" y="158" width="202" height="10" rx="5" fill="#F6F7FA" stroke="#E3E6EE"/><rect x="24" y="158" width="44" height="10" rx="5" fill="#0F1A33"/></g>
-<g transform="translate(22 118) rotate(-4 150 80)" filter="url(#lsh)"><rect width="300" height="156" rx="20" fill="#fff" stroke="#E3E6EE"/>
-<rect x="24" y="24" width="112" height="30" rx="8" fill="#0F1A33"/><rect x="146" y="40" width="56" height="10" rx="5" fill="#CDD2DE"/>
-<rect x="24" y="76" width="252" height="34" rx="10" fill="#F6F7FA"/>
-<path d="M49 76v34M74 76v34M99 76v34M124 76v34M149 76v34M174 76v34M199 76v34M224 76v34M249 76v34" stroke="#E3E6EE"/>
-<path d="M34 76h106v34H34a10 10 0 0 1-10-10V86a10 10 0 0 1 10-10z" fill="#0F1A33"/><rect x="140" y="76" width="46" height="34" fill="#FFF3DC" stroke="#D08300" stroke-dasharray="4 3"/>
-<rect x="24" y="126" width="150" height="8" rx="4" fill="#E3E6EE"/></g>
-<g transform="translate(64 268) rotate(2 160 95)" filter="url(#lsh)"><rect width="324" height="190" rx="22" fill="#fff" stroke="#D08300" stroke-width="1.5"/>
-<circle class="wait" cx="31" cy="33" r="6" fill="#D08300"/><rect x="46" y="25" width="76" height="16" rx="8" fill="#FFF3DC"/>
-<rect x="24" y="58" width="226" height="15" rx="7.5" fill="#0F1A33"/><rect x="24" y="80" width="160" height="15" rx="7.5" fill="#0F1A33"/>
-<rect x="24" y="108" width="262" height="8" rx="4" fill="#E3E6EE"/><rect x="24" y="122" width="208" height="8" rx="4" fill="#E3E6EE"/>
-<rect x="24" y="144" width="132" height="30" rx="10" fill="#2747E0"/><rect x="166" y="144" width="96" height="30" rx="10" fill="none" stroke="#CDD2DE" stroke-width="1.5"/></g>
-<g transform="translate(372 286) rotate(-14)"><g class="seal" filter="url(#lsh2)"><path d="${sealPath(0, 0, 54, 22)}" fill="#2747E0"/>
-<circle r="40" fill="none" stroke="#fff" stroke-opacity=".35" stroke-width="1.5"/><circle r="26" fill="none" stroke="#fff" stroke-width="4"/><circle r="13" fill="none" stroke="#fff" stroke-width="4"/><circle r="4.5" fill="#fff"/></g></g>
-</svg>`;
-
 /** `token` set: the local page (per-run token inline). Undefined: the public page, which signs in with the wallet first. */
 export function ownerPageHtml(token: string | undefined, agentName: string, walletBundle = false): string {
   const a = esc(agentName);
@@ -244,7 +234,7 @@ export function ownerPageHtml(token: string | undefined, agentName: string, wall
 <style>${STYLE}</style></head><body>
 <header class="top"><div class="wrap">
 <div class="mark"><svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="14" fill="none" stroke="currentColor" stroke-width="2.5"/><circle cx="16" cy="16" r="8" fill="none" stroke="#2747E0" stroke-width="2.5"/><circle cx="16" cy="16" r="2.5" fill="#2747E0"/></svg>Signet</div>
-<div class="who" id="who"><span class="av" aria-hidden="true">${esc(agentName.slice(0, 1).toUpperCase())}</span><span class="t">${a}, your shopping agent</span><span class="dot" id="dot" aria-hidden="true"></span></div>
+<div class="who" id="who"><span class="av" aria-hidden="true">${esc(agentName.slice(0, 1).toUpperCase())}</span><span class="t">${a}, your shopping agent</span><span class="dot" id="dot" aria-hidden="true"></span><span class="sst" id="sst"></span></div>
 <span class="sp"></span>
 <span class="keyst" id="keySt"></span>
 <span class="acct" id="acct"></span><button class="ghost" id="signoutBtn" hidden>Sign out</button>
@@ -257,10 +247,15 @@ export function ownerPageHtml(token: string | undefined, agentName: string, wall
 </div>
 <main class="wrap">
 <section class="hero"><h1 id="title">${a}</h1><p id="lead">Loading…</p><button class="btn blue" id="resumeBtn" hidden>Resume ${a}</button></section>
-<section class="signin" id="signin" hidden><h2>Sign in with your Concordium wallet</h2>
-<p>Only the owner of ${a}'s rules can open this page. Your wallet signs a one-time message to prove you hold the owner account. It moves no funds.</p>
-<button class="btn blue" id="signinBtn">Sign in with wallet</button><p class="caption" id="signinMsg" role="status" aria-live="polite"></p></section>
-<aside class="lockart" aria-hidden="true">${LOCK_ART}</aside>
+<section class="sv" id="signin" data-s="ready" hidden aria-labelledby="svH">
+<div><h1 id="svH">${a} works for you.</h1>
+<p class="sv-lead" id="svLead">Anyone can check that on Concordium. Only you can see inside: what it spent, your rules, and anything waiting for you.</p>
+<button class="btn blue" id="signinBtn"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="2.5" y="5" width="15" height="11" rx="2.5"/><path d="M13.5 10.5h1.5M2.5 8h15"/></svg>Sign in with your wallet</button>
+<p class="sv-fine" id="svFine">A one-time signature from the account that signed ${a}’s rules. No money moves.</p>
+<p id="signinMsg" role="status" aria-live="polite"></p>
+<p class="sv-live" id="svLive" hidden><span class="dot" aria-hidden="true"></span><span id="svLiveT"></span></p></div>
+<div class="sv-canvas" id="svCanvas" role="group" aria-label="${a}’s seal, and what anyone can check on Concordium"></div>
+</section>
 <div class="body">
 <section class="ribbon" id="ribbon" aria-label="Spending today"></section>
 <div class="cols"><div>
@@ -633,7 +628,7 @@ function render() {
   const A = AGENT(), c = S.credentialState, stopped = c === "revoked", K = S.agentKey;
   const [t, l] = hero();
   $("title").innerHTML = t; setHTML("lead", l);
-  $("dot").className = "dot " + (stopped ? "stop" : S.approvals.length ? "wait" : S.busy ? "work" : "");
+  $("dot").className = "dot " + (stopped ? "halt" : S.approvals.length ? "wait" : S.busy ? "work" : "");
   const canAct = S.canStop || S.walletStop;
   $("stopBtn").hidden = !canAct || stopped || c === "none" || c === "expired";
   $("resumeBtn").hidden = !canAct || !stopped;
@@ -689,6 +684,115 @@ function listen() {
 function schedule() { if (!timer) timer = setInterval(() => { if (!confirming && TOKEN !== null) load(); }, live ? 10000 : 2000); }
 // The live card's timer ticks every second without asking the server.
 setInterval(() => { const P = S && S.progress, el = document.querySelector(".card.now:not(.end) .secs"); if (P && !P.ended && el) el.textContent = Math.max(0, Math.round((Date.now() - Date.parse(P.since)) / 1000)) + " s"; }, 1000);
+// Signed out: the seal. Drawn from the fingerprint of the signed rules; the checks are read from chain by the
+// server (GET /api/seal) and a check that could not be read is shown as unread, never as passed.
+const SV = { hash: "", timer: undefined, key: "" };
+function svRosettes(hash) {
+  // Guilloché: fine curves a small phase step apart weave into three bands; frequencies and phases come from the hash.
+  const nib = hash.split("").map((h) => parseInt(h, 16)), C = 240, out = [];
+  [[121, 7, 12], [152, 8, 14], [180, 5, 10]].forEach(([base, amp, lines], b) => {
+    const n1 = 18 + (nib[b * 6] % 10) * 2, n2 = 5 + nib[b * 6 + 1] % 6, p1 = nib[b * 6 + 2] / 16 * Math.PI * 2, p2 = nib[b * 6 + 3] / 16 * Math.PI * 2;
+    for (let s = 0; s < lines; s++) {
+      const ph = (s / lines) * (Math.PI * 2 / n1) * 2.2;
+      let d = "";
+      for (let i = 0; i <= 900; i++) {
+        const th = (i / 900) * Math.PI * 2;
+        const r = base + amp * Math.sin(n1 * th + p1 + ph * n1) * (0.75 + 0.25 * Math.sin(n2 * th + p2)) + (s - lines / 2) * 0.25;
+        d += (i ? "L" : "M") + (C + r * Math.cos(th)).toFixed(2) + " " + (C + r * Math.sin(th)).toFixed(2);
+      }
+      out.push('<path class="sv-wave" d="' + d + 'Z"/>');
+    }
+  });
+  return out.join("");
+}
+const SV_YS = [100, 240, 380], SV_ANG = [-38, 0, 38];
+// Narrow screens stack the checks under the seal, so the drawing is cropped to the seal alone.
+const SV_NARROW = matchMedia("(max-width: 1000px)"), svBox = () => (SV_NARROW.matches ? "-6 -6 492 492" : "0 0 820 480");
+SV_NARROW.addEventListener("change", () => { const v = document.querySelector("#svCanvas > svg"); if (v) v.setAttribute("viewBox", svBox()); });
+function svDraw(hash, name) {
+  const C = 240, RT = 214, len = Math.PI * RT - 24;
+  const top = hash.slice(0, 32).match(/.{4}/g).join("  "), bottom = hash.slice(32).match(/.{4}/g).join("  ");
+  const leads = SV_YS.map((y, i) => {
+    const a = SV_ANG[i] * Math.PI / 180, x0 = C + 237 * Math.cos(a), y0 = C + 237 * Math.sin(a), x1 = C + 252 * Math.cos(a), y1 = C + 252 * Math.sin(a);
+    const L = Math.hypot(x1 - x0, y1 - y0) + Math.hypot(480 - x1, y - y1);
+    return '<path class="sv-ll" id="svL' + i + '" style="--len:' + L.toFixed(0) + '" d="M ' + x0.toFixed(1) + " " + y0.toFixed(1) + " L " + x1.toFixed(1) + " " + y1.toFixed(1) + " L 480 " + y + '"/><circle class="sv-kn" id="svK' + i + '" cx="' + x0.toFixed(1) + '" cy="' + y0.toFixed(1) + '" r="4.5"/>';
+  }).join("");
+  $("svCanvas").innerHTML = '<svg viewBox="' + svBox() + '" aria-hidden="true"><defs>' +
+    '<path id="svT" d="M ' + (C - RT) + " " + C + " A " + RT + " " + RT + " 0 0 1 " + (C + RT) + " " + C + '"/>' +
+    '<path id="svB" d="M ' + (C - RT - 10) + " " + C + " A " + (RT + 10) + " " + (RT + 10) + " 0 0 0 " + (C + RT + 10) + " " + C + '"/>' +
+    '<radialGradient id="svP" cx="45%" cy="40%" r="65%"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#F4F5F9"/></radialGradient>' +
+    '<filter id="svIn" x="-20%" y="-20%" width="140%" height="140%"><feOffset dy="2"/><feGaussianBlur stdDeviation="2.2" result="b"/><feComposite in="SourceGraphic" in2="b" operator="arithmetic" k2="-1" k3="1" result="i"/><feFlood flood-color="#0F1A33" flood-opacity=".22"/><feComposite in2="i" operator="in"/><feComposite in2="SourceGraphic" operator="over"/></filter>' +
+    '<filter id="svUp" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="26" stdDeviation="22" flood-color="#0F1A33" flood-opacity=".12"/><feDropShadow dx="0" dy="2" stdDeviation="1.5" flood-color="#0F1A33" flood-opacity=".10"/></filter></defs>' +
+    '<g class="sv-seal" id="svSeal"><circle cx="240" cy="240" r="236" fill="url(#svP)" filter="url(#svUp)"/><circle class="sv-rim" cx="240" cy="240" r="228"/><circle class="sv-rim" cx="240" cy="240" r="196"/>' +
+    '<text class="sv-hex"><textPath href="#svT" startOffset="50%" text-anchor="middle" textLength="' + len.toFixed(0) + '" lengthAdjust="spacing">' + top + "</textPath></text>" +
+    '<text class="sv-hex"><textPath href="#svB" startOffset="50%" text-anchor="middle" textLength="' + len.toFixed(0) + '" lengthAdjust="spacing">' + bottom + "</textPath></text>" +
+    svRosettes(hash) +
+    '<circle cx="240" cy="240" r="92" fill="#ECEEF3" filter="url(#svIn)"/><circle class="sv-rim2" cx="240" cy="240" r="84"/>' +
+    '<text class="sv-m" x="240" y="262" text-anchor="middle">' + esc(name.slice(0, 1).toUpperCase()) + '</text><text class="sv-name" x="240" y="292" text-anchor="middle">' + esc(name) + "</text></g>" + leads + "</svg>" +
+    [0, 1, 2].map((i) => '<div class="sv-call" id="svC' + i + '" style="top:' + (SV_YS[i] / 480 * 100).toFixed(2) + '%"></div>').join("") +
+    '<p class="sv-cap">Drawn from the fingerprint of the rules you signed, <span class="mono">' + hash.slice(0, 6) + "…" + hash.slice(-4) + "</span>. New rules make a new seal.</p>";
+}
+const svAgo = (t) => { const m = Math.round((Date.now() - Date.parse(t)) / 60e3); return m < 1 ? "just now" : m === 1 ? "1 minute ago" : m < 60 ? m + " minutes ago" : m < 120 ? "1 hour ago" : m < 2880 ? Math.round(m / 60) + " hours ago" : Math.round(m / 1440) + " days ago"; };
+const SV_OUT = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6 3H3.5A1.5 1.5 0 0 0 2 4.5v8A1.5 1.5 0 0 0 3.5 14h8a1.5 1.5 0 0 0 1.5-1.5V10M9 2h5v5M14 2 7.5 8.5"/></svg>';
+/** The three checks, each ok / bad / unread (null), in plain words. */
+function svChecks(d) {
+  const N = d.agentName;
+  const stop = d.stop === "active" ? true : d.stop === "unverifiable" ? null : false;
+  return [
+    { ok: d.badgeActive, t: d.badgeActive === true ? N + "’s badge is active" : d.badgeActive === false ? N + "’s badge is not active" : "Could not read " + N + "’s badge", c: "Agent Registry (CIS-8004)", href: d.links.badge },
+    { ok: stop, t: { active: "Your Stop switch is not pressed", revoked: "Your Stop switch is pressed", expired: "Your rules have expired", unverifiable: "Could not read your Stop switch" }[d.stop] || "Your Stop switch is not set up", c: "A CIS-4 credential you control", href: d.links.stop },
+    { ok: d.rulesMatch, t: d.rulesMatch === true ? N + " carries your signed rules" : d.rulesMatch === false ? N + "’s badge carries other rules" : "Could not read " + N + "’s rules", c: "Its badge holds this fingerprint", href: d.links.badge },
+  ];
+}
+function svState(d, checks) {
+  if (d.stop === "revoked") return "stopped";
+  if (checks.some((c) => c.ok === false)) return "trouble";
+  if (d.key === "locked") return "locked";
+  return checks.every((c) => c.ok === true) ? "ready" : "unread";
+}
+const SV_COPY = {
+  ready: ["Ready to buy", (N) => N + " works for you.", "Anyone can check that on Concordium. Only you can see inside: what it spent, your rules, and anything waiting for you."],
+  stopped: ["Stopped", (N) => N + " is stopped.", "Every shop reads your Stop switch before it accepts a payment, so no one can pay with it. Sign in to resume it or see what it did."],
+  trouble: ["Can’t pay", (N) => N + " can’t pay right now.", "A check below failed, so shops will refuse its payments. Sign in to see what happened."],
+  locked: ["Key locked", (N) => N + " is waiting for its key.", "Its payment key is locked on the server, so it cannot pay until the person who runs it unlocks it. Your rules still hold."],
+  unread: ["Not confirmed", (N) => N + " works for you.", "Some checks could not be read from Concordium just now, so they are not shown as passed. Only you can see inside: what it spent, your rules, and anything waiting for you."],
+};
+function svRender(d, animate) {
+  const checks = svChecks(d), st = svState(d, checks), copy = SV_COPY[st], N = d.agentName;
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches, later = (ms, f) => (animate && !reduce ? setTimeout(f, ms) : f());
+  $("signin").dataset.s = st;
+  $("svH").textContent = copy[1](N); $("svLead").textContent = copy[2];
+  $("dot").className = "dot " + (st === "ready" ? "work" : st === "locked" || st === "unread" ? "wait" : "halt");
+  $("sst").textContent = copy[0]; $("sst").className = "sst " + st;
+  $("svFine").innerHTML = "A one-time signature from <span class='mono'>" + esc(d.owner.slice(0, 4) + "…" + d.owner.slice(-4)) + "</span>, the account that signed " + esc(N) + "’s rules. No money moves.";
+  const live = st === "stopped" ? "<b>Stopped</b> on Concordium; shops refuse its payments" : st === "locked" ? "<b>Can’t pay</b> until its key is unlocked" : st === "ready" && d.lastPaid ? "Last paid on Concordium <b>" + svAgo(d.lastPaid) + "</b>" : "";
+  $("svLive").hidden = !live; $("svLiveT").innerHTML = live;
+  if (animate || d.mandateHash !== SV.hash) { svDraw(d.mandateHash, N); SV.hash = d.mandateHash; animate = true; }
+  // 1. The engraving draws in. 2. Each check lands on its leader line. 3. The seal stamps.
+  if (animate && !reduce) document.querySelectorAll(".sv-wave").forEach((p, i) => {
+    const n = p.getTotalLength(); p.style.strokeDasharray = n; p.style.strokeDashoffset = n; p.getBoundingClientRect();
+    setTimeout(() => { p.style.transition = "stroke-dashoffset 1.1s cubic-bezier(.45,.05,.3,1), stroke .4s"; p.style.strokeDashoffset = 0; }, 40 + i * 22);
+  });
+  checks.forEach((c, i) => {
+    const cls = c.ok === true ? "ok" : c.ok === false ? "bad" : "", el = $("svC" + i);
+    const inner = '<span class="t">' + esc(c.t) + '</span><span class="c">' + esc(c.c) + "</span>" + (c.href ? SV_OUT : "");
+    const a = c.href ? document.createElement("a") : document.createElement("div");
+    if (c.href) { a.href = c.href; a.target = "_blank"; a.rel = "noopener noreferrer"; a.setAttribute("aria-label", c.t + ": open on the Concordium explorer"); }
+    a.id = el.id; a.style.top = el.style.top; a.className = "sv-call"; a.innerHTML = inner; el.replaceWith(a);
+    $("svL" + i).setAttribute("class", "sv-ll"); $("svK" + i).setAttribute("class", "sv-kn");
+    later(1100 + i * 380, () => { $("svL" + i).setAttribute("class", "sv-ll on " + cls); $("svK" + i).setAttribute("class", "sv-kn " + cls); $("svC" + i).className = "sv-call on " + cls; });
+  });
+  if (animate && !reduce) setTimeout(() => { const g = $("svSeal"); if (g) g.classList.add("sv-stamped"); }, 1100 + 3 * 380 + 120);
+}
+async function svLoad(first) {
+  const d = await fetch("/api/seal").then((r) => (r.ok ? r.json() : undefined)).catch(() => undefined);
+  if (!$("signin").hidden && TOKEN === null) {
+    if (!d) { if (first) { $("svLead").textContent = "Could not read Concordium just now. You can still sign in."; $("sst").textContent = ""; } return; }
+    const key = JSON.stringify([d.mandateHash, d.badgeActive, d.rulesMatch, d.stop, d.key, d.lastPaid]);
+    if (first || key !== SV.key) svRender(d, first);
+    SV.key = key;
+  }
+}
 // Public page: nothing private is shown until the owner signs in with their wallet.
 let timer;
 function locked() {
@@ -696,11 +800,13 @@ function locked() {
   if (es) { es.close(); es = undefined; live = false; }
   document.querySelector("main").dataset.locked = "1";
   $("signin").hidden = false; $("signoutBtn").hidden = true; $("acct").textContent = ""; $("stopBtn").hidden = true; $("cmd").hidden = true; $("resumeBtn").hidden = true;
-  $("title").textContent = "Sign in to see " + ${JSON.stringify(agentName).replace(/</g, "\\u003c")} + ".";
-  $("lead").textContent = "Its spending, your rules and anything waiting for you are private to you.";
+  clearInterval(SV.timer); SV.key = ""; SV.hash = "";
+  svLoad(true);
+  SV.timer = setInterval(() => svLoad(false), 30000);
 }
 function signedIn(j) {
   TOKEN = j.csrf;
+  clearInterval(SV.timer); $("sst").textContent = "";
   delete document.querySelector("main").dataset.locked;
   $("signin").hidden = true; $("signoutBtn").hidden = false; $("signinMsg").textContent = "";
   $("acct").textContent = "You: " + j.account.slice(0, 4) + "…" + j.account.slice(-4);

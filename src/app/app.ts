@@ -99,6 +99,7 @@ export async function mockApp(port = 4040): Promise<SignetApp> {
     otherAgents: s.base ? () => [{ label: "your external agent", mandate: s.base!.signedMandate, ledger: s.base!.ledger }] : undefined,
     credentialStatus: async () => (await reader.status(ref.registry, ref.holderKey)) ?? "unverifiable",
     agentKeySeed: () => s.credential?.holder.privateKey,
+    badgeStatus: async () => s.world.registry().check(s.signedMandate.mandate.agent).then((v) => ({ active: v.verified, mandateHash: v.mandateHash })),
     agentWallet: async () => ({ address: s.kitAccount.address, asset: "USDR", balance: s.world.balance(s.kitAccount.address, "USDR").toString() }),
     previewTask: (id: string) => previewTask(s.kit, id, CATALOG, { badge: s.shopBadge, name: "FreshMart" }),
     stop: async () => (s.stopKit(), undefined),
@@ -165,7 +166,7 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
   // then accepts external agents, checking the key's binding on chain for every payment.
   const withExternal = externalAgentReady();
   if (withExternal) process.env.SIGNET_EXTERNAL_AGENTS ??= "1";
-  const { explorerTx, loadWalletExport } = await import("../concordium/config.js");
+  const { explorerInstance, explorerTx, loadWalletExport } = await import("../concordium/config.js");
   const { ConcordiumStopSwitch } = await import("../concordium/stop.js");
   const { accountBalance } = await import("../concordium/asset.js");
   let shortNext = false;
@@ -210,6 +211,12 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
     verifierUrl: process.env.SIGNET_VERIFIER_URL,
     credentialStatus: async () => (sw ? sw.status() : ref ? "unverifiable" : "none"),
     agentKey: async () => (kit.agentKey?.status ? kit.agentKey.status() : { holder: "file", state: "unlocked" }),
+    // The badge counts as active only when it is found, active and its card matches the on-chain hash.
+    badgeStatus: async () => kit.registry.check(kit.badge).then((v) => ({ active: v.verified, mandateHash: v.mandateHash })),
+    publicLinks: {
+      badge: explorerInstance(kit.cfg, `${kit.cfg.registryContract.index},${kit.cfg.registryContract.subindex}`),
+      stop: ref ? explorerInstance(kit.cfg, ref.registry) : undefined,
+    },
     agentWallet: async () => ({ address: kit.agent.address, asset: kit.cfg.asset, balance: (await accountBalance(kit.grpc, kit.agent.address, kit.cfg.asset)).toString() }),
     topUpUrl: process.env.SIGNET_TOPUP_URL,
     previewTask: (id: string) => previewTask(kit.buyer, id, CATALOG, { badge: shop.badge, name: shop.name }),

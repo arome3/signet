@@ -13,6 +13,7 @@ import type { ApprovalCard, PresentationWallet } from "../core/types.js";
 import type { WalletTxPlan } from "../concordium/stop.js";
 import { existsSync, readFileSync } from "node:fs";
 import { ownerSnapshot } from "./snapshot.js";
+import { mandateHash } from "../core/mandate.js";
 import type { WalletSignIn } from "../core/signin.js";
 import { loopbackOnly, mountSignIn, needSession, needSessionAndToken, sessionOf, signInHttp } from "./signin-http.js";
 import { money } from "./words.js";
@@ -64,6 +65,30 @@ export interface OwnerBackend {
   topUpUrl?: string;
   /** The agent's request-signing seed (its credential holder key), to sign the key directory response. */
   agentKeySeed?(): string | undefined;
+  /** The agent's badge as anyone can read it on chain: whether it is active and the rules fingerprint it publishes. */
+  badgeStatus?(): Promise<{ active: boolean; mandateHash?: string }>;
+  /** Explorer pages for the signed-out seal's checks (the badge registry, the Stop switch's credential registry). */
+  publicLinks?: { badge?: string; stop?: string };
+}
+
+/**
+ * What the signed-out page shows: only facts anyone can already read on chain. A check that could not be read
+ * is `null` (the page shows it as unread, never as passed).
+ */
+export interface PublicSeal {
+  agentName: string;
+  network: string;
+  /** Fingerprint of the signed mandate this page enforces. */
+  mandateHash: string;
+  owner: string;
+  badgeActive: boolean | null;
+  /** The badge publishes this page's mandate fingerprint. */
+  rulesMatch: boolean | null;
+  stop: StopState;
+  key: AgentKeyState["state"] | null;
+  /** When the agent's last payment settled (time only: amounts and shops stay private). */
+  lastPaid?: string;
+  links: { badge?: string; stop?: string };
 }
 
 /** The agent's payment key: a key file on the machine, or Concordium's ccd-signer (locked until a person unlocks it). */
@@ -92,6 +117,8 @@ interface Pending {
 const APPROVAL_TIMEOUT_MS = 10 * 60_000;
 /** How long one chain read may hold up the owner page before the last known value is shown. */
 const STATE_READ_MS = 4_000;
+/** The public seal is read from chain at most this often, however many people open the page. */
+const SEAL_CACHE_MS = 20_000;
 /** How often the server checks the agent's wallet for the low-balance notice, page open or not. */
 const WALLET_CHECK_MS = 5 * 60_000;
 
@@ -121,6 +148,7 @@ export class OwnerConsole implements PresentationWallet {
   /** Grows with every activity note (the list itself is capped, so its length stops changing). */
   private notes = 0;
   private readonly last: { credential?: StopState; key?: AgentKeyState } = {};
+  private seal?: { at: number; v: Promise<PublicSeal> };
   private wallet?: { at: number; v: { address: string; balance: string; asset: string } | { unreadable: true } };
   /** The last task the owner gave, kept after it ends so the page can show how it went. */
   private run?: { task: string; taskId: string; since: string; ended?: string; result?: string; ok?: boolean };
@@ -155,6 +183,11 @@ export class OwnerConsole implements PresentationWallet {
     const read = auth ? needSession(auth) : (_req: express.Request, _res: express.Response, next: express.NextFunction) => next();
     if (auth) mountSignIn(app, auth);
 
+    // Public: what anyone can check on chain about the agent, for the signed-out page. Nothing private.
+    app.get("/api/seal", async (_req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      res.json(await this.publicSeal());
+    });
     app.get("/", (_req, res) => {
       res.setHeader("Cache-Control", "no-store");
       res.type("html").send(ownerPageHtml(auth ? undefined : this.token, this.b.agentName, this.walletBundle() !== undefined));
@@ -370,6 +403,36 @@ export class OwnerConsole implements PresentationWallet {
           )
         : {},
     };
+  }
+
+  /** Read from chain at most every SEAL_CACHE_MS; every read is bounded and fails closed to `null`. */
+  publicSeal(): Promise<PublicSeal> {
+    if (this.seal && Date.now() - this.seal.at < SEAL_CACHE_MS) return this.seal.v;
+    const m = this.b.mandate.mandate, hash = mandateHash(m);
+    const v = (async (): Promise<PublicSeal> => {
+      const [badge, stop, key] = await Promise.all([
+        this.b.badgeStatus ? within(this.b.badgeStatus(), 2 * STATE_READ_MS, () => undefined).catch(() => undefined) : undefined,
+        within(this.b.credentialStatus(), STATE_READ_MS, (): StopState => "unverifiable").catch((): StopState => "unverifiable"),
+        this.b.agentKey ? within(this.b.agentKey(), STATE_READ_MS, () => undefined).catch(() => undefined) : undefined,
+      ]);
+      const paid = this.allLedgers().flatMap((l) => l.all).filter((e) => e.type === "payment_settled").map((e) => e.ts).sort();
+      return {
+        agentName: this.b.agentName,
+        network: this.b.network,
+        mandateHash: hash,
+        owner: m.owner,
+        badgeActive: badge ? badge.active : null,
+        rulesMatch: badge ? badge.mandateHash === hash : null,
+        stop,
+        key: this.b.agentKey ? (key?.state ?? null) : "unlocked",
+        lastPaid: paid.at(-1),
+        links: this.b.publicLinks ?? {},
+      };
+    })();
+    this.seal = { at: Date.now(), v };
+    // A failed read is not cached for the full window: the next visitor reads again.
+    v.then((s) => { if (s.badgeActive === null || s.stop === "unverifiable") this.seal = { at: Date.now() - SEAL_CACHE_MS + 3_000, v }; });
+    return v;
   }
 
   private allLedgers() {

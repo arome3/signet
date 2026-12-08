@@ -99,6 +99,12 @@ export function loadWalletExport(path: string): LoadedAccount {
   };
 }
 
+/** A contract instance on the explorer; `contract` is "index,subindex". */
+export function explorerInstance(cfg: LiveConfig, contract: string) {
+  const [i, sub] = contract.split(",");
+  return `https://ccdexplorer.io/${cfg.network}/instance/${i}/${sub}`;
+}
+
 export function explorerTx(cfg: LiveConfig, hash: string) {
   return `https://ccdexplorer.io/${cfg.network}/transaction/${hash}`;
 }
