@@ -74,7 +74,7 @@ details[data-o]{scroll-margin-top:88px}.askhead{display:flex;align-items:center;
 main[data-locked] .body,main[data-locked] .hero{display:none}
 .sst{font-weight:600;margin-left:-2px}.sst:empty{display:none}.sst.stopped,.sst.trouble{color:var(--red)}.sst.locked,.sst.unread{color:var(--amber-ink)}
 /* Signed out: the seal. Drawn from the signed rules' fingerprint, with what anyone can check on chain hanging off its edge. */
-.sv{display:grid;grid-template-columns:minmax(0,380px) minmax(0,1fr);gap:32px;align-items:center;min-height:calc(100vh - 68px - 140px);padding-top:12px;--acc:var(--cobalt)}
+.sv{display:grid;grid-template-columns:minmax(0,370px) minmax(0,1fr);gap:28px;align-items:center;min-height:calc(100vh - 68px - 140px);padding-top:12px;--acc:var(--cobalt)}
 .sv[data-s=stopped],.sv[data-s=trouble]{--acc:var(--red)}.sv[data-s=locked]{--acc:var(--amber)}
 .sv h1{font-family:var(--display);font-weight:600;font-size:clamp(42px,4.6vw,64px);line-height:1;letter-spacing:-.04em;text-wrap:balance}
 .sv-lead{margin-top:20px;font-size:18px;color:var(--ink2);text-wrap:pretty}
@@ -84,7 +84,7 @@ main[data-locked] .body,main[data-locked] .hero{display:none}
 #signinMsg{font-size:14px;margin-top:10px;color:var(--ink2)}#signinMsg:empty{display:none}
 .sv-live{margin-top:26px;display:flex;align-items:center;gap:10px;padding:12px 16px;border-radius:14px;background:var(--sheet);border:1px solid var(--hair);font-size:14px;color:var(--ink2);width:fit-content;max-width:100%}
 .sv-live b{color:var(--ink);font-weight:600}.sv-live .dot{background:var(--acc);flex:none}.sv[data-s=ready] .sv-live .dot{animation:pulseb 2.2s ease-in-out infinite}
-.sv-canvas{position:relative;width:100%;max-width:820px;aspect-ratio:820/480;justify-self:end}
+.sv-canvas{position:relative;width:100%;max-width:860px;aspect-ratio:860/480;justify-self:end}
 .sv-canvas>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
 .sv-seal{transform-origin:240px 240px;transform-box:view-box}.sv-seal.sv-stamped{animation:svstamp .5s cubic-bezier(.3,1.4,.5,1)}
 @keyframes svstamp{35%{transform:scale(1.035)}}
@@ -95,12 +95,12 @@ main[data-locked] .body,main[data-locked] .hero{display:none}
 .sv-ll{fill:none;stroke:var(--hair2);stroke-width:1.2;stroke-dasharray:var(--len);stroke-dashoffset:var(--len);transition:stroke-dashoffset .5s ease-out,stroke .3s}
 .sv-ll.on{stroke-dashoffset:0}.sv-ll.ok{stroke:var(--cobalt)}.sv-ll.bad{stroke:var(--red)}
 .sv-kn{fill:var(--sheet);stroke:var(--hair2);stroke-width:1.5}.sv-kn.ok{fill:var(--cobalt);stroke:var(--cobalt)}.sv-kn.bad{fill:var(--red);stroke:var(--red)}
-.sv-call{position:absolute;left:58.6%;width:41.4%;transform:translateY(-50%);display:grid;grid-template-columns:minmax(0,1fr) 18px;gap:2px 10px;align-items:center;padding:12px 14px 12px 16px;border-radius:14px;background:var(--sheet);border:1px solid var(--hair);color:var(--ink);font-weight:400;opacity:.45;transition:opacity .35s,border-color .3s,box-shadow .3s}
+.sv-call{position:absolute;left:60.47%;width:39.53%;transform:translateY(-50%);display:grid;grid-template-columns:minmax(0,1fr) 18px;gap:2px 10px;align-items:center;padding:12px 14px 12px 16px;border-radius:14px;background:var(--sheet);border:1px solid var(--hair);color:var(--ink);font-weight:400;opacity:.45;transition:opacity .35s,border-color .3s,box-shadow .3s}
 a.sv-call:hover{text-decoration:none;border-color:var(--hair2);box-shadow:0 8px 24px -16px #0F1A3366}
 .sv-call.on{opacity:1}.sv-call .t{font-weight:600;line-height:1.3}.sv-call .c{grid-column:1;font-size:13px;color:var(--ink3);line-height:1.35}
 .sv-call svg{grid-row:1/3;grid-column:2;width:16px;height:16px;color:var(--ink3)}
 .sv-call.bad{border-color:#E9B4B0}.sv-call.bad .t{color:var(--red)}
-.sv-cap{position:absolute;left:0;width:58.5%;bottom:-44px;text-align:center;font-size:13px;color:var(--ink3);line-height:1.4}.sv-cap .mono{color:var(--ink2)}
+.sv-cap{position:absolute;left:0;width:55.8%;bottom:-44px;text-align:center;font-size:13px;color:var(--ink3);line-height:1.4}.sv-cap .mono{color:var(--ink2);white-space:nowrap}
 @media (max-width:1000px){
 .sv{grid-template-columns:minmax(0,1fr);gap:28px;min-height:0}
 .sv-canvas{aspect-ratio:auto;justify-self:stretch;display:grid;gap:10px}
@@ -707,15 +707,15 @@ function svRosettes(hash) {
 }
 const SV_YS = [100, 240, 380], SV_ANG = [-38, 0, 38];
 // Narrow screens stack the checks under the seal, so the drawing is cropped to the seal alone.
-const SV_NARROW = matchMedia("(max-width: 1000px)"), svBox = () => (SV_NARROW.matches ? "-6 -6 492 492" : "0 0 820 480");
+const SV_NARROW = matchMedia("(max-width: 1000px)"), svBox = () => (SV_NARROW.matches ? "-6 -6 492 492" : "0 0 860 480");
 SV_NARROW.addEventListener("change", () => { const v = document.querySelector("#svCanvas > svg"); if (v) v.setAttribute("viewBox", svBox()); });
 function svDraw(hash, name) {
   const C = 240, RT = 214, len = Math.PI * RT - 24;
   const top = hash.slice(0, 32).match(/.{4}/g).join("  "), bottom = hash.slice(32).match(/.{4}/g).join("  ");
   const leads = SV_YS.map((y, i) => {
     const a = SV_ANG[i] * Math.PI / 180, x0 = C + 237 * Math.cos(a), y0 = C + 237 * Math.sin(a), x1 = C + 252 * Math.cos(a), y1 = C + 252 * Math.sin(a);
-    const L = Math.hypot(x1 - x0, y1 - y0) + Math.hypot(480 - x1, y - y1);
-    return '<path class="sv-ll" id="svL' + i + '" style="--len:' + L.toFixed(0) + '" d="M ' + x0.toFixed(1) + " " + y0.toFixed(1) + " L " + x1.toFixed(1) + " " + y1.toFixed(1) + " L 480 " + y + '"/><circle class="sv-kn" id="svK' + i + '" cx="' + x0.toFixed(1) + '" cy="' + y0.toFixed(1) + '" r="4.5"/>';
+    const L = Math.hypot(x1 - x0, y1 - y0) + Math.hypot(520 - x1, y - y1);
+    return '<path class="sv-ll" id="svL' + i + '" style="--len:' + L.toFixed(0) + '" d="M ' + x0.toFixed(1) + " " + y0.toFixed(1) + " L " + x1.toFixed(1) + " " + y1.toFixed(1) + " L 520 " + y + '"/><circle class="sv-kn" id="svK' + i + '" cx="' + x0.toFixed(1) + '" cy="' + y0.toFixed(1) + '" r="4.5"/>';
   }).join("");
   $("svCanvas").innerHTML = '<svg viewBox="' + svBox() + '" aria-hidden="true"><defs>' +
     '<path id="svT" d="M ' + (C - RT) + " " + C + " A " + RT + " " + RT + " 0 0 1 " + (C + RT) + " " + C + '"/>' +
