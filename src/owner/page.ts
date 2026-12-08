@@ -46,12 +46,12 @@ a{color:var(--cobalt);text-decoration:none;font-weight:700}a:hover{text-decorati
 .hero h1{font-family:var(--display);font-weight:600;font-size:clamp(38px,5.4vw,68px);line-height:1.02;letter-spacing:-.035em;text-wrap:balance}
 .hero p{margin-top:14px;font-size:19px;color:var(--ink2);max-width:56ch;text-wrap:pretty}
 .hero .btn{margin-top:20px}
-.now{scroll-margin-top:88px;box-shadow:0 0 0 1.5px var(--cobalt),0 24px 60px -34px #2747E066}.now.end{box-shadow:0 1px 2px #0F1A330D}.now.end.bad{box-shadow:0 0 0 1.5px var(--red)}
+.card.now{scroll-margin-top:88px;box-shadow:0 0 0 1.5px var(--cobalt),0 24px 60px -34px #2747E066}.card.now.end{box-shadow:0 1px 2px #0F1A330D}.card.now.end.bad{box-shadow:0 0 0 1.5px var(--red)}
 .nowhead{display:flex;align-items:center;justify-content:space-between;gap:12px}.now .tag{background:var(--cobalt-soft);color:var(--cobalt)}.now.end .tag{background:var(--soft);color:var(--ink)}.now.end.bad .tag{background:var(--red-soft);color:var(--red)}
 .secs{font-size:14px;color:var(--ink3)}.now h2{font-family:var(--display);font-weight:600;font-size:26px;letter-spacing:-.02em;margin-top:14px}
 .steps{list-style:none;margin-top:16px;display:grid;gap:10px}.steps li{display:grid;grid-template-columns:22px minmax(0,1fr);gap:12px;align-items:start;color:var(--ink2)}
 .steps li b{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-size:12px;background:var(--soft);color:var(--ink)}
-.steps li.now{color:var(--ink);font-weight:600}.steps li.now b{background:none;border:2.5px solid var(--cobalt-soft);border-top-color:var(--cobalt);animation:spin .9s linear infinite}
+.steps li.now{color:var(--ink);font-weight:600}.steps li.now b{background:none;border:2.5px solid var(--hair2);border-top-color:var(--cobalt);animation:spin .9s linear infinite}
 .steps li.you{color:var(--amber-ink);font-weight:600}.steps li.you b{background:var(--amber-soft)}.steps li.you b::after{content:"";width:8px;height:8px;border-radius:50%;background:var(--amber);animation:pulse 2.2s ease-in-out infinite}
 .steps li.bad{color:var(--red)}.steps li.bad b{background:var(--red-soft);color:var(--red)}
 .steps .part{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin-top:4px;font-size:12.5px;font-weight:500}
