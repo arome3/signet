@@ -49,14 +49,34 @@ a{color:var(--cobalt);text-decoration:none;font-weight:700}a:hover{text-decorati
 .card.now{scroll-margin-top:88px;box-shadow:0 0 0 1.5px var(--cobalt),0 24px 60px -34px #2747E066}.card.now.end{box-shadow:0 1px 2px #0F1A330D}.card.now.end.bad{box-shadow:0 0 0 1.5px var(--red)}
 .nowhead{display:flex;align-items:center;justify-content:space-between;gap:12px}.now .tag{background:var(--cobalt-soft);color:var(--cobalt)}.now.end .tag{background:var(--soft);color:var(--ink)}.now.end.bad .tag{background:var(--red-soft);color:var(--red)}
 .secs{font-size:14px;color:var(--ink3)}.now h2{font-family:var(--display);font-weight:600;font-size:26px;letter-spacing:-.02em;margin-top:14px}
-.steps{list-style:none;margin-top:16px;display:grid;gap:10px}.steps li{display:grid;grid-template-columns:22px minmax(0,1fr);gap:12px;align-items:start;color:var(--ink2)}
-.steps li b{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-size:12px;background:var(--soft);color:var(--ink)}
-.steps li.now{color:var(--ink);font-weight:600}.steps li.now b{background:none;border:2.5px solid var(--hair2);border-top-color:var(--cobalt);animation:spin .9s linear infinite}
+.steps{list-style:none;margin-top:22px;display:grid}
+.steps li{position:relative;display:grid;grid-template-columns:26px minmax(0,1fr);gap:14px;align-items:start;color:var(--ink2);padding-bottom:18px}
+.steps li:last-child{padding-bottom:0}
+.steps li::before{content:"";position:absolute;left:12px;top:30px;bottom:4px;width:2px;border-radius:2px;background:var(--hair);transform-origin:top}
+.steps li:last-child::before{display:none}
+.steps li.done::before{background:var(--cobalt)}
+.steps li.land::before{animation:rail .6s .15s cubic-bezier(.3,.7,.2,1) both}
+.steps li > span{padding-top:2px}
+.steps li b{position:relative;z-index:1;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:13px;font-weight:700;background:var(--cobalt);color:#fff}
+.steps li.land b{animation:land .45s cubic-bezier(.2,1.5,.4,1) both}
+.steps li.now{color:var(--ink);font-weight:600}
+.steps li.now b{background:var(--sheet);box-shadow:inset 0 0 0 2px var(--cobalt)}
+.steps li.now b::after{content:"";width:8px;height:8px;border-radius:50%;background:var(--cobalt);animation:beat 1.6s ease-in-out infinite}
 .steps li.you{color:var(--amber-ink);font-weight:600}.steps li.you b{background:var(--amber-soft)}.steps li.you b::after{content:"";width:8px;height:8px;border-radius:50%;background:var(--amber);animation:pulse 2.2s ease-in-out infinite}
-.steps li.bad{color:var(--red)}.steps li.bad b{background:var(--red-soft);color:var(--red)}
-.steps .part{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin-top:4px;font-size:12.5px;font-weight:500}
-.steps .chip{color:var(--ink3);border:1px solid var(--hair2);border-radius:999px;padding:1px 9px;background:var(--sheet)}
-.now .res{margin-top:14px;font-weight:600}
+.steps li.bad{color:var(--red);font-weight:600}.steps li.bad b{background:var(--red)}
+.steps .part{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;margin-top:5px;font-size:13px;font-weight:500}
+.steps .via{display:inline-flex;align-items:center;gap:6px;color:var(--ink3)}
+.steps .via svg{width:13px;height:13px;flex:none}
+.steps li.done .via{color:var(--cobalt)}.steps li.bad .via{color:var(--red)}
+@media (max-width:640px){.nowstamp{width:70px;height:70px;right:16px;bottom:86px}.now.end:not(.bad) .res{padding-right:80px}}
+.steps .wait{display:block;margin-top:10px;height:3px;border-radius:3px;background:var(--cobalt-soft);overflow:hidden;max-width:420px}
+.steps .wait i{display:block;height:100%;width:100%;border-radius:3px;background:var(--cobalt);transform-origin:left;animation:waitfill 24s cubic-bezier(.1,.6,.3,1) both}
+.steps .waitlab{display:block;margin-top:5px;font-size:12.5px;font-weight:500;color:var(--ink3)}
+.now .res{margin-top:20px;font-weight:600;font-size:17px}.now.bad .res{color:var(--red)}
+.now.end:not(.bad) .res{padding-right:110px}
+.card.now{position:relative}
+.nowstamp{position:absolute;right:26px;bottom:78px;width:96px;height:96px;color:var(--cobalt);transform:rotate(-12deg);opacity:.92;pointer-events:none}
+.nowstamp.press{animation:press .7s cubic-bezier(.2,1.3,.4,1) both}
 .health{margin-bottom:24px;padding:16px 20px;border-radius:18px;background:var(--sheet);box-shadow:inset 4px 0 0 var(--red);font-size:15px}
 .health ul{margin:6px 0 0 18px;color:var(--ink2)}.health p{margin-top:6px;font-size:14px;color:var(--ink2)}
 .dry{flex:none;font-size:13px;font-weight:700;padding:7px 12px;border-radius:999px;border:1.5px dashed var(--hair2);color:var(--ink2)}.dry[aria-pressed="true"]{border-color:var(--cobalt);color:var(--cobalt);background:var(--cobalt-soft)}
@@ -209,6 +229,11 @@ body:has(#cmd:not([hidden])){padding-bottom:112px}
 @keyframes pulseb{50%{box-shadow:0 0 0 6px #2747E022}}
 @keyframes grow{from{transform:scaleX(0)}}
 @keyframes spin{to{transform:rotate(360deg)}}
+@keyframes land{from{transform:scale(.3);opacity:0}}
+@keyframes rail{from{transform:scaleY(0)}}
+@keyframes beat{50%{transform:scale(.55);opacity:.55}}
+@keyframes waitfill{from{transform:scaleX(0)}to{transform:scaleX(.94)}}
+@keyframes press{0%{opacity:0;transform:scale(1.6) rotate(6deg)}60%{opacity:1;transform:scale(.96) rotate(-13deg)}100%{transform:scale(1) rotate(-12deg)}}
 @keyframes arrive{from{outline:4px solid #D0830080;outline-offset:6px}to{outline:4px solid #D0830000;outline-offset:14px}}
 @keyframes seal{from{opacity:0;transform:scale(1.4) rotate(18deg)}}
 @keyframes blink{50%{opacity:.3}}
@@ -376,6 +401,14 @@ function renderHealth() {
 }
 function ago(iso) { const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000)); return s < 60 ? s + " seconds ago" : Math.round(s / 60) + " minutes ago"; }
 let closedRun = null, showNow = false, dry = false;
+/** What the task card showed last (per run), so a re-render animates only what changed. */
+let trail = null;
+/** The proof mark beside each step's Concordium part: Signet's ring. */
+const VIA = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="8" cy="8" r="2.6" fill="currentColor"/></svg>';
+/** The receipt stamp pressed onto a finished purchase: the same mark as the receipts and the public seal. */
+function nowStamp(press) {
+  return '<svg class="nowstamp' + (press ? " press" : "") + '" viewBox="0 0 120 120" aria-hidden="true"><defs><path id="ring-now" d="M60 60m-44 0a44 44 0 1 1 88 0a44 44 0 1 1-88 0"/></defs><circle cx="60" cy="60" r="56" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="60" cy="60" r="33" fill="none" stroke="currentColor" stroke-width="1.5"/><text font-family="Instrument Sans" font-size="10.5" font-weight="700" fill="currentColor" letter-spacing="1.2"><textPath href="#ring-now">signed receipt · anyone can check it ·</textPath></text><path d="M47 61l9 9 17-18" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+}
 /** "What would the agent do?": the task checked against the owner's rules, nothing bought or written. */
 function renderPreview(id, label, P) {
   const A = AGENT(), W = S.wallet;
@@ -428,13 +461,28 @@ function renderNow() {
   const end = Boolean(P.ended), bad = end && !P.ok;
   const secs = Math.max(0, Math.round(((end ? Date.parse(P.ended) : Date.now()) - Date.parse(P.since)) / 1000));
   const icon = { done: "✓", bad: "✕", now: "", you: "" };
+  // Only what changed since the last render animates: a tick lands, the rail fills, the stamp presses once.
+  const prev = trail && trail.since === P.since ? trail : null, nowAt = prev ? prev.nowAt : {};
+  P.steps.forEach((x, i) => { if (x.state === "now" && !nowAt[i]) nowAt[i] = Date.now(); });
+  const justEnded = Boolean(prev && !prev.ended && end);
   // Each step names the Concordium part doing the work; a payment or anchored request links to the explorer.
-  const steps = P.steps.map((x) => '<li class="' + x.state + '"><b aria-hidden="true">' + icon[x.state] + '</b><span>' + esc(x.text) +
-    (x.chip || x.link ? '<span class="part">' + (x.chip ? '<span class="chip">' + esc(x.chip) + '</span>' : "") + (x.link ? '<a href="' + esc(x.link) + '" target="_blank" rel="noopener">See it on the explorer</a>' : "") + '</span>' : "") + '</span></li>').join("");
+  // A slow step ("... (10 to 30 seconds)") shows its wait as a line that fills over the expected time.
+  const steps = P.steps.map((x, i) => {
+    const landed = prev && (x.state === "done" || x.state === "bad") && prev.states[i] !== x.state;
+    const m = /\\s*\\((?:about )?(\\d+)(?: to (\\d+))? seconds\\)$/.exec(x.text), text = m ? x.text.slice(0, m.index) : x.text;
+    const wait = m && x.state === "now" && !end ? '<span class="wait"><i data-wait="' + i + '" data-dur="' + (m[2] ? Number(m[2]) * 0.8 : Number(m[1]) * 1.2) + '"></i></span><span class="waitlab">Usually ' + esc(m[2] ? m[1] + " to " + m[2] : "about " + m[1]) + ' seconds</span>' : "";
+    return '<li class="' + x.state + (landed ? " land" : "") + '"><b aria-hidden="true">' + icon[x.state] + '</b><span>' + esc(text) +
+      (x.chip || x.link ? '<span class="part">' + (x.chip ? '<span class="via">' + VIA + esc(x.chip) + '</span>' : "") + (x.link ? '<a href="' + esc(x.link) + '" target="_blank" rel="noopener">See it on the explorer</a>' : "") + '</span>' : "") + wait + '</span></li>';
+  }).join("");
+  trail = { since: P.since, states: P.steps.map((x) => x.state), ended: end, nowAt };
   const tag = end ? (bad ? (/^Refused/.test(P.result || "") ? "Refused" : "Not done") : "Done") : A + " is on it";
+  const sealed = end && !bad && P.orderId, verify = sealed && S.trustLinks && S.trustLinks[P.orderId];
   setHTML("now", '<section class="card now' + (end ? " end" : "") + (bad ? " bad" : "") + '" aria-label="What ' + A + ' is doing"><div class="nowhead"><span class="tag">' + tag + '</span><span class="secs n">' + (end ? "took " : "") + secs + ' s</span></div>' +
     '<h2>' + esc(P.task) + '</h2>' + intentLine(P) + '<ol class="steps">' + steps + '</ol>' +
-    (end ? '<p class="res">' + esc(P.result || "") + '</p>' + fixLine(P) + '<div class="go">' + fixButtons(P) + (P.orderId && !bad ? '<button class="btn ink" data-see="' + esc(P.orderId) + '">See the receipt</button>' : "") + '<button class="btn" data-close="' + esc(P.since) + '">Close</button></div>' : "") + '</section>');
+    (end ? '<p class="res">' + esc(P.result || "") + '</p>' + fixLine(P) + '<div class="go">' + fixButtons(P) + (sealed ? '<button class="btn ink" data-see="' + esc(P.orderId) + '">See the receipt</button>' : "") + (verify ? '<a class="btn" href="' + esc(verify) + '" target="_blank" rel="noopener">Verify publicly</a>' : "") + '<button class="btn" data-close="' + esc(P.since) + '">Close</button></div>' +
+      (sealed ? nowStamp(justEnded) : "") : "") + '</section>');
+  // The wait line keeps its place across re-renders: start it as far along as the step already is.
+  document.querySelectorAll("#now [data-wait]").forEach((el) => { el.style.animationDuration = el.dataset.dur + "s"; el.style.animationDelay = -((Date.now() - nowAt[el.dataset.wait]) / 1000) + "s"; });
   const cur = P.steps.filter((x) => x.state === "now" || x.state === "you").map((x) => x.text)[0] || (end ? P.result : "");
   if ($("nowSay").textContent !== cur) $("nowSay").textContent = cur || "";
   if (showNow) {
