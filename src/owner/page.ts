@@ -688,7 +688,7 @@ function schedule() { if (!timer) timer = setInterval(() => { if (!confirming &&
 setInterval(() => { const P = S && S.progress, el = document.querySelector(".card.now:not(.end) .secs"); if (P && !P.ended && el) el.textContent = Math.max(0, Math.round((Date.now() - Date.parse(P.since)) / 1000)) + " s"; }, 1000);
 // Signed out: the seal. Drawn from the fingerprint of the signed rules; the checks are read from chain by the
 // server (GET /api/seal) and a check that could not be read is shown as unread, never as passed.
-const SV = { hash: "", timer: undefined, key: "" };
+const SV = { hash: "", timer: undefined, key: "", cls: ["", "", ""], gen: 0, playing: false };
 function svRosettes(hash) {
   // Guilloché: fine curves a small phase step apart weave into three bands; frequencies and phases come from the hash.
   const nib = hash.split("").map((h) => parseInt(h, 16)), C = 240, out = [];
@@ -761,7 +761,7 @@ const SV_COPY = {
 };
 function svRender(d, animate) {
   const checks = svChecks(d), st = svState(d, checks), copy = SV_COPY[st], N = d.agentName;
-  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches, later = (ms, f) => (animate && !reduce ? setTimeout(f, ms) : f());
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
   $("signin").dataset.s = st;
   $("svH").textContent = copy[1](N); $("svLead").textContent = copy[2];
   $("dot").className = "dot " + (st === "ready" ? "work" : st === "locked" || st === "unread" ? "wait" : "halt");
@@ -770,21 +770,41 @@ function svRender(d, animate) {
   const live = st === "stopped" ? "<b>Stopped</b> on Concordium; shops refuse its payments" : st === "locked" ? "<b>Can’t pay</b> until its key is unlocked" : st === "ready" && d.lastPaid ? "Last paid on Concordium <b>" + svAgo(d.lastPaid) + "</b>" : "";
   $("svLive").hidden = !live; $("svLiveT").innerHTML = live;
   if (animate || d.mandateHash !== SV.hash) { svDraw(d.mandateHash, N); SV.hash = d.mandateHash; animate = true; }
-  // 1. The engraving draws in. 2. Each check lands on its leader line. 3. The seal stamps.
-  if (animate && !reduce) document.querySelectorAll(".sv-wave").forEach((p, i) => {
-    const n = p.getTotalLength(); p.style.strokeDasharray = n; p.style.strokeDashoffset = n; p.getBoundingClientRect();
-    setTimeout(() => { p.style.transition = "stroke-dashoffset 1.1s cubic-bezier(.45,.05,.3,1), stroke .4s"; p.style.strokeDashoffset = 0; }, 40 + i * 22);
-  });
+  SV.cls = checks.map((c) => (c.ok === true ? "ok" : c.ok === false ? "bad" : ""));
   checks.forEach((c, i) => {
-    const cls = c.ok === true ? "ok" : c.ok === false ? "bad" : "", el = $("svC" + i);
+    const el = $("svC" + i);
     const inner = '<span class="t">' + esc(c.t) + '</span><span class="c">' + esc(c.c) + "</span>" + (c.href ? SV_OUT : "");
     const a = c.href ? document.createElement("a") : document.createElement("div");
     if (c.href) { a.href = c.href; a.target = "_blank"; a.rel = "noopener noreferrer"; a.setAttribute("aria-label", c.t + ": open on the Concordium explorer"); }
     a.id = el.id; a.style.top = el.style.top; a.className = "sv-call"; a.innerHTML = inner; el.replaceWith(a);
-    $("svL" + i).setAttribute("class", "sv-ll"); $("svK" + i).setAttribute("class", "sv-kn");
-    later(1100 + i * 380, () => { $("svL" + i).setAttribute("class", "sv-ll on " + cls); $("svK" + i).setAttribute("class", "sv-kn " + cls); $("svC" + i).className = "sv-call on " + cls; });
   });
-  if (animate && !reduce) setTimeout(() => { const g = $("svSeal"); if (g) g.classList.add("sv-stamped"); }, 1100 + 3 * 380 + 120);
+  if (animate && !reduce) svPlay(); else svLand(-1);
+}
+/** Land check i (all when i < 0) on its leader line, or lift it off. */
+function svLand(i, off) {
+  [0, 1, 2].filter((k) => i < 0 || k === i).forEach((k) => {
+    const cls = off ? "" : " on " + SV.cls[k];
+    $("svL" + k).setAttribute("class", "sv-ll" + cls); $("svK" + k).setAttribute("class", "sv-kn" + (off ? "" : " " + SV.cls[k])); $("svC" + k).className = "sv-call" + cls;
+  });
+}
+// The seal's loop: 1. the engraving draws in, 2. each check lands on its leader line, 3. the seal stamps;
+// it holds, then the lines lift and it plays again. A newer play cancels the older one's timers.
+function svPlay() {
+  const gen = ++SV.gen, at = (ms, f) => setTimeout(() => gen === SV.gen && !$("signin").hidden && f(), ms);
+  SV.playing = true;
+  const waves = [...document.querySelectorAll(".sv-wave")];
+  waves.forEach((p, i) => {
+    const n = p.getTotalLength(); p.style.transition = "none"; p.style.strokeDasharray = n; p.style.strokeDashoffset = n; p.getBoundingClientRect();
+    at(40 + i * 22, () => { p.style.transition = "stroke-dashoffset 1.1s cubic-bezier(.45,.05,.3,1), stroke .4s"; p.style.strokeDashoffset = 0; });
+  });
+  svLand(-1, true);
+  [0, 1, 2].forEach((i) => at(1100 + i * 380, () => svLand(i)));
+  const g = $("svSeal"); if (g) g.classList.remove("sv-stamped");
+  at(2360, () => { const g = $("svSeal"); if (g) (g.getBoundingClientRect(), g.classList.add("sv-stamped")); });
+  // Hold, then lift: checks come off last-first, the engraving unwinds, and it plays again.
+  [2, 1, 0].forEach((i, k) => at(7400 + k * 120, () => svLand(i, true)));
+  at(7700, () => waves.forEach((p, i) => { p.style.transition = "stroke-dashoffset .8s cubic-bezier(.55,0,.75,.2)"; p.style.strokeDashoffset = p.getTotalLength(); }));
+  at(8900, svPlay);
 }
 async function svLoad(first) {
   const d = await fetch("/api/seal").then((r) => (r.ok ? r.json() : undefined)).catch(() => undefined);
@@ -808,7 +828,7 @@ function locked() {
 }
 function signedIn(j) {
   TOKEN = j.csrf;
-  clearInterval(SV.timer); $("sst").textContent = "";
+  clearInterval(SV.timer); SV.gen++; SV.playing = false; $("sst").textContent = "";
   delete document.querySelector("main").dataset.locked;
   $("signin").hidden = true; $("signoutBtn").hidden = false; $("signinMsg").textContent = "";
   $("acct").textContent = "You: " + j.account.slice(0, 4) + "…" + j.account.slice(-4);
