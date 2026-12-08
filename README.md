@@ -12,9 +12,14 @@ payment protocol is proved against a network attacker (Tamarin), and model-based
 found two real budget flaws in an earlier design, now fixed. A Verified-by-Concordium badge says a real person stands behind the agent; Signet says how much
 it may spend, at which verified shops, and what happens when the order goes wrong.
 
-**Check a receipt yourself: [signet.arnen.ai](https://signet.arnen.ai).** The public verifier runs in your
-browser and reads Concordium testnet directly. Click a sample to verify a real payment, or change one byte
-and watch it fail.
+**Try it, no wallet needed:**
+- **[signet.arnen.ai](https://signet.arnen.ai)**: the public verifier. It runs in your browser and reads
+  Concordium testnet directly. Click a sample to verify a real payment, or change one byte and watch it fail.
+- **[owner.arnen.ai](https://owner.arnen.ai)**: the page of Moss, the shopping agent. Signed out, it shows
+  Moss's live checks, read from the chain: badge active, the owner's signed rules on the badge, the Stop
+  switch, and the last payment. Signing in needs the owner's wallet.
+- **An outside check**: Lavra, another team's badge checker, passes both badges:
+  [Moss](https://lavra.ajkadri.dev/check/1060) and [FreshMart](https://lavra.ajkadri.dev/check/1182).
 
 | Gap | Left open by | Signet |
 |---|---|---|
@@ -260,8 +265,20 @@ A badge also needs its Agent Card to agree with the chain: the card's hash must 
 the badge, owner, payment wallet and network it names must be the ones on chain. A pinned card that goes stale
 (say the wallet moved) is refused, so an A2A client can't be pointed at an old payment account.
 
-## Status (5 Dec 2026)
+## Status (8 Dec 2026)
 
+- **Hosted on testnet**: FreshMart (freshmart.arnen.ai), the owner's page (owner.arnen.ai) and the merchant's
+  console (merchant.arnen.ai) run on a server behind wallet sign-in, with the agent's key in ccd-signer;
+  the log witness runs at witness.arnen.ai and cosigns every checkpoint.
+- **Over-limit purchase approved in the owner's wallet, live** (7 Dec 2026): 22.40 EUDemo of eggs, over the 20
+  per-payment limit, approved in the Browser Wallet and checked by FreshMart on chain before it took the money
+  ([transaction](https://ccdexplorer.io/testnet/transaction/e4d68bb6b5be72f33da815f658dcf47160f01debb19926d0a9a4e1d8bf7b7f6d)).
+- **Concordium ID App**: the app answers every proof request with an identity-based proof, which shows a
+  verified person but not which account. Concordium confirmed account proofs are not planned for the app, so
+  approvals stay owner-bound in the Browser Wallet, and the ID App adds a second, person-level confirmation
+  for big purchases.
+- **Chain reads pinned to the newest block seen** (8 Dec 2026): a lagging node can no longer answer from
+  the past; see "Edge cases, answered".
 - **Live on testnet, in EUDemo** (an EU stablecoin with an allow list): payments inside the limits, an
   over-limit payment approved in the owner's Browser Wallet, an 18+ proof, a short delivery refunded after the
   owner approved the request, a blocked category refused, Stop and Resume signed in the wallet, a payment with
