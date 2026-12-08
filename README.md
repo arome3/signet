@@ -94,6 +94,20 @@ Signet is paid by the side that gains from agent traffic, and only for what it d
 Prices are not set yet; the fees are designed to be smaller than what they replace (card disputes and
 chargebacks, manual refunds, and agents blocked from paying at all).
 
+## Where it goes
+
+**Every agent payment, on any chain, carrying proof of how much it may spend, checked against Concordium.**
+Concordium proves who stands behind an agent; Signet proves how much it may spend. Every owner starts with a
+Concordium identity, every merchant with a Global FinReg company identity, and every payment reads Concordium
+even when the money moves in USDC on Base or XDC: Concordium becomes the verification layer for agents on
+every chain.
+
+Next 12 months (targets): mainnet with a regulated stablecoin, Protocol-Level Locks and an independent audit
+(months 0-3); agents on Base and XDC live, Signet as an x402 facilitator plug-in, and the mandate and spend
+proof published as an open spec (3-6); a clearing network with independent arbiters, company mode, and private
+spend proofs (6-12). Aim: 50 merchants, 5,000 owners, 3 chains, 2 agent marketplaces. Details and what funding
+buys: [`docs/production.md`](docs/production.md#where-signet-goes).
+
 ## What it does
 
 **Authorization**

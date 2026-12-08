@@ -2,11 +2,36 @@
 
 What it takes to run Signet on Concordium mainnet, in front of real owners, agents and merchants.
 
-**Status (16 Nov 2026):**
-- Every check in Signet is built and tested against a mock of Concordium.
-- On testnet so far: the agent and merchant badges, the merchant's company identity (Global FinReg), the
-  published mandate, and three payments with their order in the transfer memo. All three receipts verify
-  against the chain.
+**Status (8 Dec 2026):** live on Concordium testnet. FreshMart, the owner's page and the merchant's console
+run on a hosted server behind wallet sign-in; the agent's key is in ccd-signer; a hosted witness cosigns the
+merchant's log; the public verifier is at https://signet.arnen.ai. Explorer links for every live flow are in
+section 7.
+
+## Where Signet goes
+
+**The goal: every agent payment, on any chain, carries proof of how much it may spend, checked against
+Concordium.** Concordium proves who stands behind an agent. Signet proves how much it may spend, where, and
+what happens when an order goes wrong. Card networks made spending limits work everywhere for people; Signet
+does that for agents, with Concordium as the place every agent's authority is checked, whatever chain its
+money moves on.
+
+**Why this grows Concordium.** Every owner starts with a Concordium identity and every merchant with a
+Global FinReg company identity. Every payment under Signet reads Concordium (the owner's Stop credential,
+the badge, the CIS-8 binding) and writes to it (the payment or its anchors, Verify & Access requests), even
+when the money itself moves in USDC on Base or XDC. That makes Concordium the verification layer for agents
+on other chains.
+
+**The next 12 months (targets, not results):**
+
+| Months | Milestone | Done when |
+|---|---|---|
+| 0-3: Mainnet | Launch with a regulated stablecoin and Protocol-Level Locks from day one (January 2027). An independent security audit of the protocol and code, on top of the formal models already done (TLA+, Tamarin). Merchant middleware (`signet.paywall`, one line) and the MCP server published as packages | 3 merchants and 100 owners paying on mainnet, every receipt verifiable |
+| 3-6: Every chain | Agents on Base and XDC pay in USDC under limits and a Stop that live on Concordium (built and tested offline today). Signet as an x402 facilitator plug-in, so any x402 seller enforces owners' rules without changing its code. The mandate and spend proof published as an open spec, proposed as an x402 extension and an AP2 / Verifiable Intent profile | Agents on 3 chains; the first agent marketplace that already uses Concordium badges enforcing Signet limits |
+| 6-12: Clearing and companies | Daily allowances enforced by the chain itself (enhanced locks, March 2027). A clearing network: independent arbiters, refund bonds, merchant track records that agents check before paying. Company mode sold per agent: director approvals on multi-credential accounts, sub-agent budgets, the EU AI Act evidence pack. Private spend proofs ("under the limit" without showing the history) once Concordium's Agent IdP lands | 50 merchants, 5,000 owners with signed rules, 2 marketplaces |
+
+**What funding buys:** the security audit; two engineers for a year (protocol, and chain integrations); merchant
+onboarding and marketplace partnerships; and a legal review of the non-custodial model in the EU (Signet
+never holds funds, by design: see section 4).
 
 ## 1. Most of mainnet is a configuration switch
 
