@@ -130,6 +130,10 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
   let subSpent = 0n;
   let largest = 0n;
   let allSpent = 0n;
+  // The total limit counts what was paid out under THIS mandate (a re-signed one starts from zero), refunds not
+  // deducted: the same figure Moss and the merchant's spend proof use.
+  const hash = mandateHash(m);
+  const underThis = new Set<string>();
   let allRefunded = 0n;
 
   const order = (e: LedgerEntry) => {
@@ -184,6 +188,7 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
         break;
       }
       case "mandate_check":
+        if (d.mandate === hash && e.orderId) underThis.add(e.orderId);
         if (d.decision === "deny") {
           o.status = "refused";
           o.reasons.push(...strs(d.reasons));
@@ -208,7 +213,7 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
         o.status = "paid";
         o.paymentTx = String(d.txHash ?? "");
         if (d.held === true) o.hold = { held: String(d.amount ?? ""), lockId: d.lockId as string | undefined, ...(o.metered ? { metered: true } : {}) };
-        if (d.asset === m.asset) allSpent += big(d.amount);
+        if (d.asset === m.asset && e.orderId && underThis.has(e.orderId)) allSpent += big(d.amount);
         if (utcDay(new Date(e.ts)) === day && d.asset === m.asset) {
           spent += big(d.amount);
           if (big(d.amount) > largest) largest = big(d.amount);

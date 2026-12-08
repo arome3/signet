@@ -2,7 +2,7 @@
 export const REASON_WORDS: Record<string, string> = {
   per_payment_limit_exceeded: "over your one-payment limit",
   daily_limit_exceeded: "over your daily limit",
-  hard_limit_exceeded: "over your total limit",
+  hard_limit_exceeded: "over your total limit, which no approval can lift",
   velocity_limit_exceeded: "too many payments this hour",
   category_blocked: "a blocked category",
   category_needs_consent: "a category you asked to approve",

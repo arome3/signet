@@ -863,7 +863,7 @@ export function createMerchantApp(cfg: SellerConfig) {
           { agent: p.buyerBadge, asset: m.mandate.asset, orderHash: p.orderHash, account: proof.account, atLeast: store.received(p.buyerBadge, m.mandate.asset) },
           cfg.verifier,
         );
-        let spend: { issues: string[]; spent?: bigint; paymentsLastHour?: number; recent?: { amount: bigint; time: number }[] } = statement;
+        let spend: { issues: string[]; spent?: bigint; paymentsLastHour?: number; recent?: { amount: bigint; time: number }[]; total?: bigint } = statement;
         if (evm) {
           // Paid on an EVM chain (Base): only external agents, from their own key; spending read from the
           // chain's public Transfer logs for that address (complete: logs cannot be hidden). Fail closed.
@@ -890,7 +890,7 @@ export function createMerchantApp(cfg: SellerConfig) {
           const reserved = reservations(chain.anchors ?? [], BigInt(m.mandate.dailyLimit)).reservedToday;
           const fromChain = chain.spentToday !== undefined ? chain.spentToday + reserved : undefined;
           const spent = fromChain !== undefined && statement.spent !== undefined ? (fromChain > statement.spent ? fromChain : statement.spent) : undefined;
-          spend = { issues: [...statement.issues, ...chain.issues, ...nonceIssues(mandateHeader.spendProof, m.mandate.spendFrom)], spent, paymentsLastHour: chain.paymentsLastHour, recent: chain.recent };
+          spend = { issues: [...statement.issues, ...chain.issues, ...nonceIssues(mandateHeader.spendProof, m.mandate.spendFrom)], spent, paymentsLastHour: chain.paymentsLastHour, recent: chain.recent, total: chain.spentTotal };
         } else if (m.mandate.maxDelegationDepth) {
           // Delegations are only discoverable through a nonce-complete spend proof: without one, no budget.
           spend = { ...spend, issues: [...spend.issues, "delegation_needs_spend_proof"] };
@@ -910,7 +910,8 @@ export function createMerchantApp(cfg: SellerConfig) {
             spend.spent,
             new Date(),
             // Velocity: counted from chain (spend proof); without one it is unverifiable, so the owner is asked.
-            { paymentsLastHour: spend.paymentsLastHour, recent: spend.recent },
+            // Total limit: everything the agent's account paid out since the mandate started, counted from chain.
+            { paymentsLastHour: spend.paymentsLastHour, recent: spend.recent, spentTotal: spend.total },
           );
           mandateCheck = { hash: m.hash, evaluation };
           if (evaluation.decision === "deny") issues.push(...evaluation.reasons.map((r) => `mandate:${r}`));

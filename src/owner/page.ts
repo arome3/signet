@@ -303,7 +303,8 @@ const what = (c) => String(c.summary || "").replace(/(\\d+)x /g, "$1 × ");
 const html = {};
 function setHTML(id, h) { if (html[id] !== h) { html[id] = h; $(id).innerHTML = h; } }
 const netToday = () => { const n = B(S.today.spent) - B(S.today.refunded); return n > 0n ? n : 0n; };
-const netAll = () => { const n = B(S.lifetime.spent) - B(S.lifetime.refunded); return n > 0n ? n : 0n; };
+// The total limit counts everything paid out under these rules; a refund does not give it back.
+const netAll = () => B(S.lifetime.spent);
 const payAsk = () => S.approvals.find((x) => x.card && x.card.kind === "payment" && x.card.amount);
 /** The waiting order an approval is about: same shop and amount, still waiting on the owner. */
 const orderFor = (c) => S.orders.find((o) => o.status === "waiting" && o.approval && o.approval.approved === undefined && (o.merchant.brand === c.merchant || o.merchant.badge === c.merchant) && (!c.amount || o.total === c.amount));
@@ -555,7 +556,7 @@ function rules() {
   const li = [
     '<li>Spend up to <b class="n">' + num(L.perPayment) + '</b> in one payment' + bar(B(S.today.largest), B(L.perPayment), B(S.today.largest) ? "largest today " + num(S.today.largest) : "none today") + habit("per_payment_limit_exceeded") + '</li>',
     '<li>Spend up to <b class="n">' + num(L.daily) + '</b> a day' + bar(netToday(), B(L.daily), num(netToday()) + " today") + habit("daily_limit_exceeded") + '</li>',
-    '<li>Spend up to <b class="n">' + num(L.hard) + '</b> in total' + bar(netAll(), B(L.hard), num(netAll()) + " so far") + '</li>',
+    '<li>Spend up to <b class="n">' + num(L.hard) + '</b> in total' + bar(netAll(), B(L.hard), num(netAll()) + " paid so far") + '</li>',
     L.perHour ? '<li>Up to <b>' + L.perHour + '</b> payments an hour</li>' : "",
     L.splitWindowMinutes ? '<li>Split purchases added up over <b>' + L.splitWindowMinutes + ' minutes</b></li>' : "",
     ...(L.approvals ? L.approvals.tiers.map((t) => '<li>Over <b class="n">' + num(t.above) + '</b>: ' + t.required + ' of ' + L.approvals.approvers + ' directors approve</li>') : []),

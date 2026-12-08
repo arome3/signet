@@ -161,7 +161,7 @@ export function evaluateMandate(
    * The agent's recent payments, when the caller can count them: needed for maxPaymentsPerHour and
    * splitWindowMinutes (`recent`: outgoing payments of the last 24 hours, amount and time).
    */
-  history: { paymentsLastHour?: number; recent?: { amount: bigint; time: number }[] } = {},
+  history: { paymentsLastHour?: number; recent?: { amount: bigint; time: number }[]; /** Paid out since the mandate started (with holds in progress), when the caller can count it. */ spentTotal?: bigint } = {},
 ): MandateEvaluation {
   const deny: string[] = [];
   const consent: string[] = [];
@@ -171,7 +171,10 @@ export function evaluateMandate(
   if (Number.isNaN(until) || now.getTime() > until) deny.push("mandate_expired");
   if (m.validFrom !== undefined && !(now.getTime() >= Date.parse(m.validFrom))) deny.push("mandate_not_yet_valid");
   if (intent.asset !== m.asset) deny.push("asset_not_allowed");
-  if (intent.amount > BigInt(m.hardLimit)) deny.push("hard_limit_exceeded");
+  // The total limit: never past it, whatever the owner approves. One payment over it is refused outright; with the
+  // spending since the mandate started counted (agent's ledger, merchant's spend proof), so is any payment that
+  // would take the total past it.
+  if (intent.amount > BigInt(m.hardLimit) || (history.spentTotal !== undefined && history.spentTotal + intent.amount > BigInt(m.hardLimit))) deny.push("hard_limit_exceeded");
 
   const mp = m.merchantPolicy;
   if (mp.requireVerifiedBadge && !intent.merchant.verified) deny.push("merchant_not_verified");

@@ -224,7 +224,7 @@ export class SignetBuyer {
    * still checks everything again (the shop's badge, the signed price, the chain).
    */
   whatIf(intent: { merchant: PaymentIntent["merchant"]; amount: bigint; categories: string[]; description: string }): MandateEvaluation {
-    return evaluateMandate(this.mandate, { ...intent, asset: this.mandate.asset }, this.spentToday() + this.reservedToday(), new Date(), { paymentsLastHour: this.paymentsLastHour(), recent: this.recentPayments() });
+    return evaluateMandate(this.mandate, { ...intent, asset: this.mandate.asset }, this.spentToday() + this.reservedToday(), new Date(), { paymentsLastHour: this.paymentsLastHour(), recent: this.recentPayments(), spentTotal: this.spentTotal() });
   }
 
   /** This agent's own spend proof, for sub-agents it delegates to (they send it with their payments). */
@@ -282,6 +282,21 @@ export class SignetBuyer {
    * waiting for the owner.
    */
   private readonly payLock = new Mutex();
+
+  /**
+   * Paid out under this mandate since it was signed, plus every hold in progress: the total limit's count. Orders
+   * are this mandate's when its check named them (a re-signed mandate starts again from zero, as its spend proof
+   * does on chain). Merchants count the same from chain, so this is the agent refusing early, not the only check.
+   */
+  spentTotal(opts: { settledOnly?: boolean } = {}): bigint {
+    const mine = new Set(this.cfg.ledger.all.filter((e) => e.type === "mandate_check" && e.actor === this.cfg.badge && e.orderId && e.data?.mandate === this.mandateHash).map((e) => e.orderId!));
+    const paid = this.cfg.ledger.all
+      .filter((e) => e.type === "payment_settled" && e.actor === this.cfg.badge && e.orderId && mine.has(e.orderId) && e.data?.direction !== "in" && e.data?.asset === this.mandate.asset)
+      .reduce((t, e) => t + BigInt(String(e.data.amount)), 0n);
+    let held = 0n;
+    if (!opts.settledOnly) for (const r of this.reservations.values()) if (r.asset === this.mandate.asset) held += r.amount;
+    return paid + held;
+  }
 
   /** Amount held for purchases in progress today (excluding `except`). */
   reservedToday(except?: string): bigint {
@@ -832,12 +847,12 @@ export class SignetBuyer {
       return { status: "denied", stage: "mandate", reasons: ancestors.issues };
     }
     // Reservation: ancestors' budgets are covered by the reserved slices on our path; we check our own.
-    const judge = (spent: bigint, hour: number, recent: { amount: bigint; time: number }[]) =>
+    const judge = (spent: bigint, hour: number, recent: { amount: bigint; time: number }[], total: bigint) =>
       chain && ancestors && !("issues" in ancestors)
-        ? evaluateChain(chain.levels, intent, { spentToday: spent, paymentsLastHour: hour, recent })
-        : evaluateMandate(this.mandate, intent, spent, new Date(), { paymentsLastHour: hour, recent });
+        ? evaluateChain(chain.levels, intent, { spentToday: spent, paymentsLastHour: hour, recent, spentTotal: total })
+        : evaluateMandate(this.mandate, intent, spent, new Date(), { paymentsLastHour: hour, recent, spentTotal: total });
     const evaluation = await this.reserveLock.run(() => {
-      const ev = judge(this.spentToday() + this.reservedToday(), this.paymentsLastHour(), this.recentPayments());
+      const ev = judge(this.spentToday() + this.reservedToday(), this.paymentsLastHour(), this.recentPayments(), this.spentTotal());
       if (ev.decision !== "deny") {
         this.reservations.set(orderId, { amount, asset: this.mandate.asset, day: utcDay() });
         hold.id = orderId;
@@ -914,7 +929,7 @@ export class SignetBuyer {
       this.payLock.run(async (): Promise<Attempt> => {
         const spentBefore = this.spentToday();
         // This purchase holds a reservation already; count everything else (settled + other holds).
-        const now = judge(spentBefore, Math.max(0, this.paymentsLastHour() - 1), this.recentPayments(Date.now(), orderId));
+        const now = judge(spentBefore, Math.max(0, this.paymentsLastHour() - 1), this.recentPayments(Date.now(), orderId), this.spentTotal({ settledOnly: true }));
         if (now.decision === "deny") return { kind: "done", outcome: { status: "denied", stage: "mandate", reasons: now.reasons, evaluation: now } };
         if (now.decision === "consent" && !consent) return { kind: "needs_approval", reasons: now.reasons };
         const spend = await signSpend({ agent: badge, asset: this.mandate.asset, day: utcDay(), spent: spentBefore.toString(), orderHash: offer.orderHash }, this.cfg.prover);
