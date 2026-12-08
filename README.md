@@ -186,6 +186,32 @@ chargebacks, manual refunds, and agents blocked from paying at all).
 - **Property tests** (fast-check) for every parser of untrusted input, **chaos tests** for the mock and for
   the live adapters (a failing node never turns into a pass), restart tests, and 9 published attacks.
 
+## Edge cases, answered
+
+The questions builders kept asking each other in the hackathon channel, and what Signet does about each.
+
+- **A payment times out halfway.** Each order can be paid once. The merchant marks it in flight before its
+  first network call, on disk, so a retry or a restart sees it. If the chain has not said whether the
+  payment landed, the order stays in flight with its transaction, never "not paid", until
+  `POST /orders/:id/reconcile` reads the finalized result. A retry cannot pay twice.
+- **The owner presses Stop, or a badge is revoked, just before a payment.** Before every settlement the
+  merchant reads the owner's Stop switch (a CIS-4 credential) from the chain, with no cache, and refuses if
+  it is not active. Badges are read through Concordium's hosted Agent Registry and kept for at most 30 s;
+  Stop is the switch that cuts an agent off at once.
+- **A slow node answers from the past.** Every state read is pinned to the newest finalized block Signet has
+  seen, from the node's status and from every finalized payment it looked up. A node that reports an older
+  block is not believed; one that has not reached the pinned block yet is asked once more, then the
+  payment is refused (`src/concordium/fresh.ts`).
+- **Two agents each stay under the limit, but together go over.** Agents that pay from the same account
+  count each other's payments: every spending proof covers both ledgers, and the merchant checks the proof
+  against the chain. Sub-agents draw on their parent's limit, and Stop on the root cuts off every agent below it.
+- **Valid when paid, or valid now?** Kept apart on purpose. The verifier checks a receipt as it stood: the
+  Stop switch's status is read at the payment's own block. If it changed later, that is shown as a separate
+  fact ("active at block N; revoked since") and the receipt still verifies. The owner page shows the state now.
+- **Which rules did the payment follow?** Every receipt names the hash of the owner-signed mandate it was paid
+  under, and the agent's badge carries that hash on chain, so a payment can be traced to the exact rules
+  months later.
+
 ## Quick start (offline, about a minute)
 
 ```bash
