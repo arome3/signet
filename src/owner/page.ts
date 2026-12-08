@@ -200,7 +200,8 @@ code.cmd{display:block;margin-top:12px;padding:10px 12px;border-radius:10px;back
 .cmd{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);width:min(760px,calc(100% - 32px));z-index:20;background:#FFFFFFF2;backdrop-filter:blur(14px);border-radius:22px;padding:10px 10px 10px 18px;box-shadow:0 0 0 1px var(--hair),0 24px 50px -20px #0F1A3366;display:flex;gap:12px;align-items:center}
 .cmd b{font-weight:700;white-space:nowrap;font-size:15px}
 .cmd .state{font-size:14px;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.chips{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;scroll-snap-type:x mandatory;flex:1}
+.chips{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;scroll-snap-type:x mandatory;flex:1;-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 40px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 40px),transparent);padding-right:32px}
+body:has(#cmd:not([hidden])){padding-bottom:112px}
 .chips button{flex:none;scroll-snap-align:start;font-size:14px;padding:8px 14px;border-radius:999px;background:var(--sunk);border:1px solid var(--hair);color:var(--ink);font-weight:600}
 .chips button:hover:not(:disabled){border-color:var(--ink3)}
 .chips button.on{background:var(--cobalt-soft);border-color:var(--cobalt);color:var(--cobalt)}
