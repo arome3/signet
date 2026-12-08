@@ -1,13 +1,16 @@
 import type { SignetBuyer } from "../buyer/agent.js";
 import type { CatalogItem } from "../seller/merchant.js";
 import { money, reasonWords } from "../owner/words.js";
+import { strongFor } from "../core/consent.js";
 
 /** What the owner can ask the agent to do from the owner page; each shows one part of Signet. */
 export const TASKS = [
   { id: "groceries", label: "Buy bread and milk", detail: "Inside your limits: paid without asking you" },
   { id: "eggs7", label: "Buy 7 boxes of eggs", detail: "Over the per-payment limit: asks you first" },
   { id: "wine", label: "Buy a bottle of wine", detail: "Age-restricted: asks you to prove you are 18+" },
+  { id: "champagne", label: "Buy a bottle of champagne", detail: "A big purchase: you approve in your wallet, then confirm as a verified person in the ID app" },
   { id: "cigarettes", label: "Buy cigarettes", detail: "A category you blocked: refused" },
+  { id: "lookalike", label: "Buy bread from a lookalike FreshMart", detail: "A cloned shop with FreshMart's name, badge and prices, paid to another account: refused before anything is signed" },
   { id: "short", label: "Buy 2 boxes of eggs (1 arrives)", detail: "Short delivery: you approve a refund request" },
   { id: "compare", label: "Compare prices (pays PriceCheck per use)", detail: "Agent to agent, metered: Moss holds up to 5 comparisons, uses 2, and pays only for those" },
   { id: "pod", label: "Order 2 veg boxes from FarmBox (1 arrives)", detail: "Pay on delivery: the money is held in a lock, and Moss pays only for what arrives" },
@@ -22,7 +25,9 @@ const ITEMS: Record<TaskId, { sku: string; qty: number }[]> = {
   groceries: [{ sku: "bread", qty: 1 }, { sku: "milk", qty: 1 }],
   eggs7: [{ sku: "eggs", qty: 7 }],
   wine: [{ sku: "wine", qty: 1 }],
+  champagne: [{ sku: "champagne", qty: 1 }],
   cigarettes: [{ sku: "cigarettes", qty: 1 }],
+  lookalike: [{ sku: "bread", qty: 1 }],
   short: [{ sku: "eggs", qty: 2 }],
   compare: [{ sku: "compare", qty: 5 }],
   pod: [{ sku: "vegbox", qty: 2 }],
@@ -37,7 +42,7 @@ const ITEMS: Record<TaskId, { sku: string; qty: number }[]> = {
  * request. `shortNext` makes the demo merchant hand over one unit fewer for the "short" task only.
  * Returns one plain sentence for the owner's activity feed.
  */
-export async function runTask(buyer: SignetBuyer, merchantUrl: string, id: string, demo: { shortNext(on: boolean): void; decimals?: number; dataAgentUrl?: string; podShopUrl?: string; stallUrl?: string; hire?: () => Promise<string>; external?: () => Promise<string> }): Promise<string> {
+export async function runTask(buyer: SignetBuyer, merchantUrl: string, id: string, demo: { shortNext(on: boolean): void; decimals?: number; lookalikeUrl?: string; dataAgentUrl?: string; podShopUrl?: string; stallUrl?: string; hire?: () => Promise<string>; external?: () => Promise<string> }): Promise<string> {
   const items = ITEMS[id as TaskId];
   if (!items) throw new Error(`unknown task ${id}`);
   if (id === "compare") {
@@ -60,6 +65,12 @@ export async function runTask(buyer: SignetBuyer, merchantUrl: string, id: strin
     const run = id === "hire" ? demo.hire : demo.external;
     if (!run) throw new Error(`no ${id} here`);
     return run();
+  }
+  if (id === "lookalike") {
+    if (!demo.lookalikeUrl) throw new Error("no lookalike shop here");
+    const o = await buyer.purchase(demo.lookalikeUrl, items);
+    if (o.status === "paid") return `Paid the lookalike shop ${money(o.receipt.paid, demo.decimals ?? 6, o.receipt.asset)}: this should never happen. Press Stop.`;
+    return `Refused the lookalike FreshMart: ${lookalikeWhy(o.reasons)}. Nothing was signed and no money moved.`;
   }
   if (id === "bargain") {
     if (!demo.stallUrl) throw new Error("no market stall here");
@@ -89,6 +100,15 @@ export async function runTask(buyer: SignetBuyer, merchantUrl: string, id: strin
   }
 }
 
+/** The clearest reasons a cloned shop was refused, first; at most three. */
+const CLONE_TELLS = ["payto_not_bound_to_badge", "account_not_bound_to_badge", "bad_signature", "endpoint_not_listed", "card_hash_mismatch", "merchant_not_listed"];
+function lookalikeWhy(reasons: string[]): string {
+  const rs = reasons.map(String);
+  const tell = (r: string) => CLONE_TELLS.findIndex((t) => r === t || r.endsWith(`:${t}`) || r.startsWith(`${t}:`));
+  const top = [...rs].sort((a, b) => (tell(a) < 0 ? 99 : tell(a)) - (tell(b) < 0 ? 99 : tell(b))).slice(0, 3);
+  return top.length ? top.map(reasonWords).join("; ") : "it did not pass the checks";
+}
+
 /** "What would Moss do?": a task's purchase checked against the owner's rules, with nothing bought. */
 export interface TaskPreview {
   /** Shop purchases only; tasks with other agents (metered data, delegation, ...) are not previewed. */
@@ -101,13 +121,15 @@ export interface TaskPreview {
   reasons?: string[];
   /** Spent today after it, if it went ahead. */
   todayAfter?: string;
+  /** A strong case: the owner approves in the wallet, then a verified person confirms in the ID app. */
+  strong?: boolean;
   /** The buyer's owner must prove an age (the shop asks). */
   ageCheck?: number;
 }
 
 export function previewTask(buyer: SignetBuyer, id: string, catalog: readonly CatalogItem[], shop: { badge: string; name: string }): TaskPreview {
   const items = ITEMS[id as TaskId];
-  if (!items || !items.length || !["groceries", "eggs7", "wine", "cigarettes", "short"].includes(id)) return { supported: false };
+  if (!items || !items.length || !["groceries", "eggs7", "wine", "champagne", "cigarettes", "short"].includes(id)) return { supported: false };
   const lines = items.map((i) => ({ item: catalog.find((c) => c.sku === i.sku), qty: i.qty }));
   if (lines.some((l) => !l.item)) return { supported: false };
   const amount = lines.reduce((t, l) => t + l.item!.unitPrice * BigInt(l.qty), 0n);
@@ -123,6 +145,7 @@ export function previewTask(buyer: SignetBuyer, id: string, catalog: readonly Ca
     decision: ev.decision,
     reasons: ev.reasons,
     todayAfter: ev.projectedToday.toString(),
+    strong: ev.decision === "consent" && strongFor(buyer.authority().mandate)({ reasons: ev.reasons, amount }),
     ageCheck: age || undefined,
   };
 }

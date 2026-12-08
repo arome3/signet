@@ -26,6 +26,17 @@ export function strongCase(r: Pick<ConsentRequest, "reasons">): boolean {
   return r.reasons.some((x) => x === "daily_limit_exceeded" || x === "split_purchase_suspected" || x.startsWith("category_needs_consent:"));
 }
 
+/**
+ * A big purchase: more than twice the one-payment limit. The owner's side treats it as a strong case too (wallet,
+ * then a verified person in the ID app). It is not in the signed mandate, so merchants need not know it.
+ */
+export const bigPurchase = (r: Pick<ConsentRequest, "reasons" | "amount">, perPaymentLimit: bigint | string) => !isRefundRequest(r) && BigInt(r.amount) > 2n * BigInt(perPaymentLimit);
+
+/** strongCase, plus big purchases for this mandate. */
+export function strongFor(m: Pick<Mandate, "perPaymentLimit">) {
+  return (r: Pick<ConsentRequest, "reasons" | "amount">) => strongCase(r) || bigPurchase(r, m.perPaymentLimit);
+}
+
 /** A complaint after a short or wrong delivery: the owner approves asking for money back, not paying. */
 export const isRefundRequest = (r: Pick<ConsentRequest, "reasons">) => r.reasons.includes("delivery_shortfall");
 

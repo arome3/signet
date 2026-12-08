@@ -3,7 +3,7 @@ import { reviewed, type ReviewingSigner } from "./concordium/reviewed-signer.js"
 import { AuditLedger } from "./core/ledger.js";
 import { loadSignedMandate } from "./core/mandate-file.js";
 import { externalAgentId, externalPublicKey, type ExternalKey } from "./core/external-agent.js";
-import { TerminalConsent, WalletConsent } from "./core/consent.js";
+import { strongFor, TerminalConsent, WalletConsent } from "./core/consent.js";
 import { WalletAttributeProver, type CompanyProof } from "./core/proofs.js";
 import { BrowserWalletPage } from "./owner/wallet-page.js";
 import type { ConsentProvider, PresentationWallet } from "./core/types.js";
@@ -21,7 +21,9 @@ import { grpcClient, loadConfig, loadWalletExport, type LoadedAccount } from "./
 import { ConcordiumPresentationChecker, ConcordiumProofRequester } from "./concordium/proofs.js";
 import { ConcordiumRail, ccdTransferWithMemo, pltTransferWithMemo } from "./concordium/rail.js";
 import { loadAsset } from "./concordium/asset.js";
-import { TransactionExpiry, TransactionHash } from "@concordium/web-sdk";
+import { AccountAddress, buildBasicAccountSigner, TransactionExpiry, TransactionHash } from "@concordium/web-sdk";
+import { randomBytes } from "node:crypto";
+import type { PaymentRail } from "./core/types.js";
 import { Transaction } from "@concordium/web-sdk/transactions";
 import { ConcordiumRegistry } from "./concordium/registry.js";
 import { ConcordiumCredentialReader } from "./concordium/credential.js";
@@ -161,7 +163,8 @@ export function liveBuyer(opts: { consent?: ConsentProvider; ledgerFile?: string
   // when its key is here; otherwise the agent's, and the agent then counts them in its spend proof.
   // Strong cases (over the day's limit, a category the owner wants to be asked about, a split purchase) also
   // need a verified person to confirm in the Concordium ID app. SIGNET_STRONG_APPROVALS=0 turns that off.
-  const strong = process.env.SIGNET_STRONG_APPROVALS === "0" ? undefined : { checker: new ConcordiumPresentationChecker(cfg, grpc) };
+  // A big purchase (more than twice the one-payment limit) is a strong case too: an owner-side rule, not in the mandate.
+  const strong = process.env.SIGNET_STRONG_APPROVALS === "0" ? undefined : { checker: new ConcordiumPresentationChecker(cfg, grpc), when: strongFor(mandate.mandate) };
   const walletConsent = new WalletConsent(new ConcordiumProofRequester(cfg, grpc, sponsor ?? owner ?? agent), ownerPage, { issuers: ownerIssuers, strong });
   const consent = opts.consent ?? (process.env.OWNER_APPROVAL === "wallet" ? walletConsent : new TerminalConsent(owner ? new ConcordiumAccountProver(owner) : undefined));
   const buyer = new SignetBuyer({
@@ -246,6 +249,42 @@ export function liveMerchant(catalog: CatalogItem[], opts: { ledgerFile?: string
   const identity = () => checkOwnIdentity(badge, new ConcordiumRegistry(cfg, grpc), { proof: companyProof, checker: new ConcordiumPresentationChecker(cfg, grpc), businessIssuers: businessIssuers(cfg.network) });
   // accounts: who may sign in to the merchant console (the verified business and its pay wallet).
   return { cfg, app, ledger, badge, name, domain, identity, accounts: [...new Set([merchant.address, pay.address])], verifier: new ConcordiumAccountVerifier(grpc), anchorSink: new ConcordiumAnchorSink(cfg, grpc, merchant) };
+}
+
+/**
+ * Demo only: a lookalike FreshMart on this machine. Same name, domain, badge and prices as the real shop, but
+ * it asks to be paid to its own account and can only sign as that account, as a cloned site would. It touches
+ * nothing on chain (reads only) and can never take money: its rail refuses every payment. The agent should
+ * refuse it before signing anything; the owner page's "lookalike" task shows that live.
+ */
+export function lookalikeMerchant(catalog: CatalogItem[]) {
+  const cfg = loadConfig();
+  const grpc = grpcClient(cfg);
+  const key = randomBytes(32).toString("hex");
+  const accountAddress = AccountAddress.fromBuffer(new Uint8Array(randomBytes(32)).buffer);
+  const fake: LoadedAccount = { address: accountAddress.address, accountAddress, signer: buildBasicAccountSigner(key), privateKeyHex: key };
+  const real = new ConcordiumRail(cfg, { facilitator: fake });
+  const rail: PaymentRail = {
+    network: real.network,
+    requirements: (i) => real.requirements(i),
+    createPayment: () => Promise.reject(new Error("the lookalike shop does not buy")),
+    verify: async () => ({ isValid: false, invalidReason: "lookalike_shop" }) as Awaited<ReturnType<PaymentRail["verify"]>>,
+    settle: () => Promise.reject(new Error("the lookalike shop never settles")),
+  };
+  const app = createMerchantApp({
+    name: process.env.MERCHANT_NAME ?? "FreshMart",
+    domain: process.env.MERCHANT_DOMAIN,
+    badge: need("MERCHANT_BADGE"),
+    payTo: fake.address,
+    asset: cfg.asset,
+    catalog,
+    prover: new ConcordiumAccountProver(fake),
+    rail,
+    registry: new ConcordiumRegistry(cfg, grpc),
+    verifier: new ConcordiumAccountVerifier(grpc),
+    ledger: new AuditLedger(),
+  });
+  return { app, payTo: fake.address };
 }
 
 /**

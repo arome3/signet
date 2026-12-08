@@ -10,6 +10,10 @@ export interface ProgressStep {
   text: string;
   /** done: happened; now: in progress; bad: refused or declined; you: waiting for the owner. */
   state: "done" | "now" | "bad" | "you";
+  /** The Concordium part doing the work in this step (Agent Registry, Verify & Access, ...), for the owner and judges alike. */
+  chip?: string;
+  /** A transaction to look at on the explorer (the payment, the anchored approval request). */
+  link?: string;
 }
 
 export interface Progress {
@@ -45,7 +49,7 @@ const MAX_STEPS = 8;
 export function progressOf(
   run: { task: string; taskId?: string; since: string; ended?: string; result?: string; ok?: boolean },
   entries: readonly LedgerEntry[],
-  opts: { decimals: number; waitingForOwner: boolean },
+  opts: { decimals: number; waitingForOwner: boolean; explorer?: (tx: string) => string },
 ): Progress {
   const since = Date.parse(run.since);
   const mine = entries.filter((e) => Date.parse(e.ts) >= since - 1000).sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : a.seq - b.seq));
@@ -53,6 +57,8 @@ export function progressOf(
   const steps: ProgressStep[] = [];
   const amt = (d: Record<string, unknown>) => (typeof d.amount === "string" || typeof d.total === "string" ? money(String(d.amount ?? d.total), opts.decimals, String(d.asset ?? "")) : "");
   const shop = (e: LedgerEntry) => (e.orderId && brand.get(e.orderId)) || "the shop";
+  const Shop = (e: LedgerEntry) => cap(shop(e));
+  const link = (tx: unknown) => (typeof tx === "string" && tx && opts.explorer ? opts.explorer(tx) : undefined);
   let orderId: string | undefined;
   let intent: Progress["intent"];
   const bad: string[] = [];
@@ -73,23 +79,31 @@ export function progressOf(
       case "counterparty_check":
         if (e.orderId && typeof d.brand === "string") brand.set(e.orderId, d.brand);
         if (d.ownerKind === "human" || d.ownerKind === "agent") break; // the merchant checking the buyer: not the agent's step
-        steps.push(d.ok ? { text: `Checked ${shop(e)} on Concordium: ${d.ownerKind === "business" ? "a verified business" : "a verified shop"}`, state: "done" } : { text: `${shop(e)} did not pass the checks: ${reasons(d)}`, state: "bad" });
+        steps.push(
+          d.ok
+            ? { text: `Checked ${shop(e)} on Concordium: ${d.ownerKind === "business" ? "a verified business" : "a verified shop"}`, state: "done", chip: d.ownerKind === "business" ? "Agent Registry + business ID" : "Agent Registry" }
+            : { text: `${Shop(e)} did not pass the checks: ${reasons(d)}`, state: "bad", chip: "Agent Registry" },
+        );
         break;
       case "mandate_check":
         // The intent line above the steps says what the rules mean for this purchase; the step just records the check.
-        if (d.decision === "allow") steps.push({ text: "Checked your rules: within them", state: "done" });
-        else if (d.decision === "consent") steps.push({ text: "Checked your rules: this one needs you", state: "done" });
-        else steps.push({ text: `Against your rules: ${reasons(d)}`, state: "bad" });
+        if (d.decision === "allow") steps.push({ text: "Checked your rules: within them", state: "done", chip: "Signed mandate" });
+        else if (d.decision === "consent") steps.push({ text: "Checked your rules: this one needs you", state: "done", chip: "Signed mandate" });
+        else steps.push({ text: `Against your rules: ${reasons(d)}`, state: "bad", chip: "Signed mandate" });
         break;
       case "consent_result":
-        steps.push(d.approved ? { text: d.verifiedPerson ? "You approved, in your wallet and the ID app" : "You approved in your wallet", state: "done" } : { text: d.method === "timeout" ? "You did not answer in time, so Moss did not pay" : "You declined", state: "bad" });
+        steps.push(
+          d.approved
+            ? { text: d.verifiedPerson ? "You approved, in your wallet and the ID app" : "You approved in your wallet", state: "done", chip: d.verifiedPerson ? "Verify & Access + ID app" : "Verify & Access", link: link(d.requestAnchorTx) }
+            : { text: d.method === "timeout" ? "You did not answer in time, so Moss did not pay" : "You declined", state: "bad" },
+        );
         break;
       case "payment_signed":
         if (e.orderId) signed.add(e.orderId);
-        steps.push({ text: `Signed the payment: ${amt(d)} to ${shop(e)}`, state: "done" });
+        steps.push({ text: `Signed the payment: ${amt(d)} to ${shop(e)}`, state: "done", chip: "x402 + order memo" });
         break;
       case "payment_settled":
-        steps.push({ text: `Paid ${amt(d)}, confirmed on Concordium`, state: "done" });
+        steps.push({ text: `Paid ${amt(d)}, confirmed on Concordium`, state: "done", chip: d.held ? "Protocol-level lock" : "Token transfer, fee sponsored", link: link(d.txHash) });
         break;
       case "payment_rejected": {
         // Refused by the agent's own side (its balance, before signing) or by the shop: say which. When the payment
@@ -104,7 +118,7 @@ export function progressOf(
         steps.push({ text: `Sent ${amt(d)}; Concordium has not decided yet. Moss keeps it counted and checks again.`, state: "now" });
         break;
       case "delivery":
-        steps.push({ text: d.receiptOk === false ? "Delivered, but the receipt did not check out" : "Delivered, with a signed receipt", state: d.receiptOk === false ? "bad" : "done" });
+        steps.push({ text: d.receiptOk === false ? "Delivered, but the receipt did not check out" : "Delivered, with a signed receipt", state: d.receiptOk === false ? "bad" : "done", chip: "Witnessed receipt log" });
         break;
     }
   }
@@ -143,6 +157,8 @@ function nowStep(mine: readonly LedgerEntry[], waitingForOwner: boolean, shop: s
       return { text: "Working on it", state: "now" };
   }
 }
+
+const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 
 function reasons(d: Record<string, unknown>): string {
   const r = Array.isArray(d.reasons) ? d.reasons : Array.isArray(d.issues) ? d.issues : [];

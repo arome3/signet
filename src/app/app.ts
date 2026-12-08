@@ -110,6 +110,7 @@ export async function mockApp(port = 4040): Promise<SignetApp> {
         dataAgentUrl: s.extra.pricecheck.url,
         podShopUrl: s.extra.farmbox.url,
         stallUrl: s.extra.stall.url,
+        lookalikeUrl: s.fakeUrl,
         hire: () => hireScout(s),
         external: async () => {
           const o = await s.base!.buyer.purchase(s.shopUrl, [{ sku: "bread", qty: 1 }]);
@@ -174,6 +175,12 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
   const shopPort = Number(process.env.MERCHANT_PORT ?? 4021);
   const server = await listenMerchant(shop.app, shopPort, "127.0.0.1");
   const merchantUrl = process.env.MERCHANT_URL ?? `http://127.0.0.1:${shopPort}`;
+  // A lookalike FreshMart on this machine only (never public): the agent must refuse it.
+  const { lookalikeMerchant } = await import("../live.js");
+  const clone = lookalikeMerchant(CATALOG);
+  const clonePort = Number(process.env.LOOKALIKE_PORT ?? shopPort + 1);
+  const cloneServer = await listenMerchant(clone.app, clonePort, "127.0.0.1");
+  const lookalikeUrl = `http://127.0.0.1:${clonePort}`;
 
   // Live: no data agent runs on testnet yet, so the agent-to-agent task is offered offline only. The external
   // agent's task is offered once its key and mandate are set up (npm run external-agent).
@@ -185,7 +192,7 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
   const page = new OwnerConsole(backend, { signIn: ownerSignIn?.(() => [kit.mandate.mandate.owner], () => kit.verifier), notify: telegramFromEnv(), pageUrl: process.env.OWNER_PAGE_URL });
   const kit = liveBuyer({ wallet: page });
   // The agent's key in ccd-signer: unlocked once, here, before the page takes tasks.
-  await unlockAgentKey(kit.agentKey).catch((e) => (server.close(), Promise.reject(e)));
+  await unlockAgentKey(kit.agentKey).catch((e) => (server.close(), cloneServer.close(), Promise.reject(e)));
   // The external agent pays from the account named in its CIS-8 registration (signet.payer): Kit's, so it
   // reuses Kit's already-unlocked account and its spending counts in the same budget.
   const ext = withExternal ? liveBuyer({ wallet: page, external: true, agent: kit.agent, ledgerFile: process.env.EXTERNAL_AGENT_LEDGER_FILE ?? "out/external-agent-ledger.jsonl" }) : undefined;
@@ -213,6 +220,7 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
     runTask: (id: string) =>
       runTask(kit.buyer, merchantUrl, id, {
         shortNext: (on) => (shortNext = on),
+        lookalikeUrl,
         external: ext
           ? async () => {
               const o = await ext.buyer.purchase(merchantUrl, [{ sku: "bread", qty: 1 }]);
@@ -242,5 +250,5 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
     { signIn: shopSignIn?.(() => shop.accounts, () => shop.verifier) },
   );
   const merchant = { console: shopConsole, url: await shopConsole.start(merchantPort(port)) };
-  return { console: page, backend, url, merchant, live: { kit, shop, merchantUrl }, close: () => (page.close(), shopConsole.close(), server.close()) };
+  return { console: page, backend, url, merchant, live: { kit, shop, merchantUrl }, close: () => (page.close(), shopConsole.close(), server.close(), cloneServer.close()) };
 }

@@ -57,6 +57,8 @@ a{color:var(--cobalt);text-decoration:none;font-weight:700}a:hover{text-decorati
 .steps li.now{color:var(--ink);font-weight:600}.steps li.now b{background:none;border:2.5px solid var(--cobalt-soft);border-top-color:var(--cobalt);animation:spin .9s linear infinite}
 .steps li.you{color:var(--amber-ink);font-weight:600}.steps li.you b{background:var(--amber-soft)}.steps li.you b::after{content:"";width:8px;height:8px;border-radius:50%;background:var(--amber);animation:pulse 2.2s ease-in-out infinite}
 .steps li.bad{color:var(--red)}.steps li.bad b{background:var(--red-soft);color:var(--red)}
+.steps .part{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin-top:4px;font-size:12.5px;font-weight:500}
+.steps .chip{color:var(--ink3);border:1px solid var(--hair2);border-radius:999px;padding:1px 9px;background:var(--sheet)}
 .now .res{margin-top:14px;font-weight:600}
 .health{margin-bottom:24px;padding:16px 20px;border-radius:18px;background:var(--sheet);box-shadow:inset 4px 0 0 var(--red);font-size:15px}
 .health ul{margin:6px 0 0 18px;color:var(--ink2)}.health p{margin-top:6px;font-size:14px;color:var(--ink2)}
@@ -383,7 +385,7 @@ function renderPreview(id, label, P) {
   const amount = num(P.amount) + " " + esc(P.asset);
   const why = (P.reasons || []).filter((r) => r !== "within_mandate").map(say).join(", ");
   const verdict = P.decision === "allow" ? (P.ageCheck ? "Within your rules: " + A + " would pay once you prove you are " + P.ageCheck + "+." : A + " would pay without asking you.")
-    : P.decision === "consent" ? A + " would ask you first, because it is " + why + "."
+    : P.decision === "consent" ? A + " would ask you first, because it is " + why + "." + (P.strong ? " It is a big purchase, so you would approve twice: in your wallet, then as a verified person in the ID app." : "")
     : A + " would not buy it: " + why + ".";
   const after = P.decision !== "deny" ? " Today after this: " + num(P.todayAfter) + " of " + num(S.limits.daily) + " " + esc(P.asset) + "." : "";
   const short = W && W.balance !== undefined && B(W.balance) < B(P.amount) ? '<p class="fix">But ' + A + "'s wallet holds " + num(W.balance) + " " + esc(W.asset) + ": not enough to pay for it.</p>" : "";
@@ -427,8 +429,10 @@ function renderNow() {
   const end = Boolean(P.ended), bad = end && !P.ok;
   const secs = Math.max(0, Math.round(((end ? Date.parse(P.ended) : Date.now()) - Date.parse(P.since)) / 1000));
   const icon = { done: "✓", bad: "✕", now: "", you: "" };
-  const steps = P.steps.map((x) => '<li class="' + x.state + '"><b aria-hidden="true">' + icon[x.state] + '</b><span>' + esc(x.text) + '</span></li>').join("");
-  const tag = end ? (bad ? "Not done" : "Done") : A + " is on it";
+  // Each step names the Concordium part doing the work; a payment or anchored request links to the explorer.
+  const steps = P.steps.map((x) => '<li class="' + x.state + '"><b aria-hidden="true">' + icon[x.state] + '</b><span>' + esc(x.text) +
+    (x.chip || x.link ? '<span class="part">' + (x.chip ? '<span class="chip">' + esc(x.chip) + '</span>' : "") + (x.link ? '<a href="' + esc(x.link) + '" target="_blank" rel="noopener">See it on the explorer</a>' : "") + '</span>' : "") + '</span></li>').join("");
+  const tag = end ? (bad ? (/^Refused/.test(P.result || "") ? "Refused" : "Not done") : "Done") : A + " is on it";
   setHTML("now", '<section class="card now' + (end ? " end" : "") + (bad ? " bad" : "") + '" aria-label="What ' + A + ' is doing"><div class="nowhead"><span class="tag">' + tag + '</span><span class="secs n">' + (end ? "took " : "") + secs + ' s</span></div>' +
     '<h2>' + esc(P.task) + '</h2>' + intentLine(P) + '<ol class="steps">' + steps + '</ol>' +
     (end ? '<p class="res">' + esc(P.result || "") + '</p>' + fixLine(P) + '<div class="go">' + fixButtons(P) + (P.orderId && !bad ? '<button class="btn ink" data-see="' + esc(P.orderId) + '">See the receipt</button>' : "") + '<button class="btn" data-close="' + esc(P.since) + '">Close</button></div>' : "") + '</section>');
@@ -477,7 +481,9 @@ function renderApprovals() {
         : rs.includes("daily_limit_exceeded") ? "Your rule lets " + A + " spend <b>" + num(L.daily) + "</b> a day; with this it would be <b>" + num(netToday() + ask) + "</b>."
         : rs.includes("hard_limit_exceeded") ? "Your rule caps " + A + " at <b>" + num(L.hard) + "</b> in total; with this it would be <b>" + num(netAll() + ask) + "</b>."
         : "It is " + c.reasons.map(say).join(", ") + ".";
-      body += '<p class="quote">' + (a.asked ? "You asked " + A + " to <b>“" + esc(a.asked.label.charAt(0).toLowerCase() + a.asked.label.slice(1)) + "”</b> at " + hm(a.asked.at) + ". " : "") + rule + '</p>';
+      // A big purchase (over twice the one-payment limit) asks the ID app too, though the mandate only says "over the limit".
+      const big = c.step && !rs.some((r) => r === "daily_limit_exceeded" || r === "category_needs_consent" || r === "split_purchase_suspected") ? " It is more than twice that, so it is a big purchase: after your wallet, a verified person confirms in the ID app." : "";
+      body += '<p class="quote">' + (a.asked ? "You asked " + A + " to <b>“" + esc(a.asked.label.charAt(0).toLowerCase() + a.asked.label.slice(1)) + "”</b> at " + hm(a.asked.at) + ". " : "") + rule + big + '</p>';
       const steps = (o ? [[m.verified, "Badge active"], [m.business || m.legalName, "Business proved"], [true, "Signed price"], [true, "Not blocked"]].filter((x) => x[0]).map((x) => '<li>' + x[1] + '</li>') : [])
         .concat(rs.map((r, i) => '<li class="x">' + (r === "per_payment_limit_exceeded" ? "Over " + num(L.perPayment) : r === "daily_limit_exceeded" ? "Over " + num(L.daily) + " today" : r === "hard_limit_exceeded" ? "Over " + num(L.hard) + " total" : r === "category_needs_consent" ? "You approve " + esc(String(c.reasons[i]).split(":")[1] || "this") : say(c.reasons[i])) + '</li>'));
       body += '<ol class="chain" aria-label="What ' + A + ' and ' + shop + ' checked">' + steps.join("") + '</ol>';
@@ -492,7 +498,7 @@ function renderApprovals() {
       ? '<button class="btn blue" data-idapp="' + esc(a.id) + '">Confirm in the ID app</button><button class="btn" data-approve="' + esc(a.id) + '">Use my browser wallet</button>'
       : '<button class="btn blue" data-approve="' + esc(a.id) + '">' + btn + '</button>';
     // Each kind of question looks different (glyph, frame), so a familiar shape never stands in for reading it.
-    const kind = person ? "person" : c.kind === "age" ? "age" : c.kind === "refund" ? "refund" : (c.reasons || []).some((r) => r === "daily_limit_exceeded" || String(r).startsWith("category_needs_consent") || r === "split_purchase_suspected") ? "strong" : "payment";
+    const kind = person ? "person" : c.kind === "age" ? "age" : c.kind === "refund" ? "refund" : c.step || (c.reasons || []).some((r) => r === "daily_limit_exceeded" || String(r).startsWith("category_needs_consent") || r === "split_purchase_suspected") ? "strong" : "payment";
     return '<article class="card ask k-' + kind + '" data-id="' + esc(a.id) + '"><div class="askhead"><span class="glyph" aria-hidden="true">' + GLYPH[kind] + '</span><span class="tag"><span class="dot" aria-hidden="true"></span>' + tag + '</span></div><h2>' + h2 + '</h2>' + body +
       '<div class="go">' + main + '<button class="btn" data-decline="' + esc(a.id) + '">Decline</button>' +
       (a.expiresAt ? '<span class="timer"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10" cy="11" r="7"/><path d="M10 7v4l2.5 1.5M8 2h4"/></svg>No answer by ' + hm(a.expiresAt) + ' means no</span>' : "") + '</div>' +

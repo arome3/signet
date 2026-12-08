@@ -354,7 +354,7 @@ export class OwnerConsole implements PresentationWallet {
       health: recentTrouble(),
       topUpUrl: this.b.topUpUrl && /^https:\/\//.test(this.b.topUpUrl) ? this.b.topUpUrl : undefined,
       progress: this.run
-        ? progressOf(this.run, this.allLedgers().flatMap((l) => l.all), { decimals: this.b.decimals, waitingForOwner: this.pending.size > 0 })
+        ? progressOf(this.run, this.allLedgers().flatMap((l) => l.all), { decimals: this.b.decimals, waitingForOwner: this.pending.size > 0, explorer: this.b.explorer })
         : undefined,
       approvals: [...this.pending.values()].map(({ done: _d, ...p }) => p),
       activity: this.activity.slice(-12).reverse(),

@@ -46,6 +46,11 @@ export const REASON_WORDS: Record<string, string> = {
   registry_unreachable: "Concordium could not be read just then (try again in a minute)",
   spend_proof_unverifiable: "its past spending could not be read from Concordium just then",
   payment_invalid: "the shop could not check the payment",
+  payto_not_bound_to_badge: "it asked to be paid to an account its badge does not name",
+  account_not_bound_to_badge: "it could not prove it controls the badge it showed",
+  bad_signature: "its proof was not signed by the badge's account",
+  endpoint_not_listed: "its web address is not the one in the signed merchant directory",
+  endpoint_not_on_domain: "its web address is not on its verified domain",
 };
 
 /** "category_blocked:tobacco" → "a blocked category (tobacco)". Unknown codes fall back to spaced words. */

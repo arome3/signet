@@ -1,6 +1,6 @@
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { AutoConsent, QuorumConsent, WalletConsent } from "../src/core/consent.js";
+import { AutoConsent, QuorumConsent, strongFor, WalletConsent } from "../src/core/consent.js";
 import { companySpec, WalletAttributeProver, type CompanyProof } from "../src/core/proofs.js";
 import { AuditLedger } from "../src/core/ledger.js";
 import { mandateHash, parseMandate, signMandate, type Mandate } from "../src/core/mandate.js";
@@ -407,7 +407,7 @@ export async function buildMockScenario(
     registry: world.registry(),
     verifier: world.verifier(),
     // Simulated Ada: approves and signs with her key (or, with walletProofs, in her wallet), so FreshMart can check the approval itself.
-    consent: opts.consent ?? companyConsent ?? (wp ? new WalletConsent(world.proofRequester(kitAccount.address), ownerWallet, { issuers: [MOCK_IDP.human], strong: { checker: world.presentationChecker() } }) : new AutoConsent(opts.approve ?? true, world.prover(ada.address))),
+    consent: opts.consent ?? companyConsent ?? (wp ? new WalletConsent(world.proofRequester(kitAccount.address), ownerWallet, { issuers: [MOCK_IDP.human], strong: { checker: world.presentationChecker(), when: strongFor(mandate) } }) : new AutoConsent(opts.approve ?? true, world.prover(ada.address))),
     proofs: wp ? { checker: world.presentationChecker(), businessIssuers: [MOCK_IDP.business], requireCompanyProof: true } : undefined,
     ledger: kitLedger,
     directory: directoryCfg,
