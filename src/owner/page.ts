@@ -74,17 +74,19 @@ details[data-o]{scroll-margin-top:88px}.askhead{display:flex;align-items:center;
 main[data-locked] .body,main[data-locked] .hero{display:none}
 .sst{font-weight:600;margin-left:-2px}.sst:empty{display:none}.sst.stopped,.sst.trouble{color:var(--red)}.sst.locked,.sst.unread{color:var(--amber-ink)}
 /* Signed out: the seal. Drawn from the signed rules' fingerprint, with what anyone can check on chain hanging off its edge. */
-.sv{display:grid;grid-template-columns:minmax(0,370px) minmax(0,1fr);gap:28px;align-items:center;min-height:calc(100vh - 68px - 140px);padding-top:12px;--acc:var(--cobalt)}
+body:has(main[data-locked]) .wrap{max-width:1360px}
+.sv>div:first-child{max-width:600px}
+.sv{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:40px;align-items:center;min-height:calc(100vh - 68px - 140px);padding-top:12px;--acc:var(--cobalt)}
 .sv[data-s=stopped],.sv[data-s=trouble]{--acc:var(--red)}.sv[data-s=locked]{--acc:var(--amber)}
-.sv h1{font-family:var(--display);font-weight:600;font-size:clamp(42px,4.6vw,64px);line-height:1;letter-spacing:-.04em;text-wrap:balance}
-.sv-lead{margin-top:20px;font-size:18px;color:var(--ink2);text-wrap:pretty}
+.sv h1{font-family:var(--display);font-weight:600;font-size:clamp(44px,5.8vw,88px);line-height:1;letter-spacing:-.04em;text-wrap:balance}
+.sv-lead{margin-top:22px;font-size:clamp(17px,1.4vw,20px);max-width:34em;color:var(--ink2);text-wrap:pretty}
 .sv .btn.blue{margin-top:30px;font-size:17px;padding:15px 24px;border-radius:14px;display:inline-flex;align-items:center;gap:10px;box-shadow:0 12px 26px -14px #2747E0CC}
 .sv .btn svg{width:18px;height:18px}
 .sv-fine{margin-top:12px;font-size:14px;color:var(--ink3)}.sv-fine .mono{color:var(--ink2)}
 #signinMsg{font-size:14px;margin-top:10px;color:var(--ink2)}#signinMsg:empty{display:none}
 .sv-live{margin-top:26px;display:flex;align-items:center;gap:10px;padding:12px 16px;border-radius:14px;background:var(--sheet);border:1px solid var(--hair);font-size:14px;color:var(--ink2);width:fit-content;max-width:100%}
 .sv-live b{color:var(--ink);font-weight:600}.sv-live .dot{background:var(--acc);flex:none}.sv[data-s=ready] .sv-live .dot{animation:pulseb 2.2s ease-in-out infinite}
-.sv-canvas{position:relative;width:100%;max-width:860px;aspect-ratio:860/480;justify-self:end}
+.sv-canvas{position:relative;width:100%;aspect-ratio:860/480}
 .sv-canvas>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
 .sv-seal{transform-origin:240px 240px;transform-box:view-box}.sv-seal.sv-stamped{animation:svstamp .5s cubic-bezier(.3,1.4,.5,1)}
 @keyframes svstamp{35%{transform:scale(1.035)}}
