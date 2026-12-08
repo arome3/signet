@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { AccountAddress, buildAccountSigner, parseWallet, type AccountSigner } from "@concordium/web-sdk";
 import { ConcordiumGRPCNodeClient, credentials } from "@concordium/web-sdk/nodejs";
 import { CONCORDIUM_TESTNET_CAIP2, CONCORDIUM_MAINNET_CAIP2 } from "@x402/concordium";
+import { withFreshReads } from "./fresh.js";
 import { withReadCache, withReadRetries } from "./retry.js";
 
 export type NetworkName = "testnet" | "mainnet";
@@ -71,7 +72,8 @@ export const GRPC_CHANNEL_OPTIONS = {
 export function grpcClient(cfg: LiveConfig): ConcordiumGRPCNodeClient {
   // Reads are retried on transient transport errors; sends never are (see retry.ts).
   // Immutable reads (finalized transactions, blocks) are answered from memory; see withReadCache.
-  return withReadCache(withReadRetries(new ConcordiumGRPCNodeClient(cfg.grpcHost, cfg.grpcPort, credentials.createSsl(), { timeout: 15000, clientOptions: { ...GRPC_CHANNEL_OPTIONS } })));
+  // State reads are pinned to the newest finalized block seen, so a lagging node cannot answer from the past (fresh.ts).
+  return withFreshReads(withReadCache(withReadRetries(new ConcordiumGRPCNodeClient(cfg.grpcHost, cfg.grpcPort, credentials.createSsl(), { timeout: 15000, clientOptions: { ...GRPC_CHANNEL_OPTIONS } }))));
 }
 
 export interface LoadedAccount {
