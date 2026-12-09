@@ -17,10 +17,11 @@ export interface RetryOptions {
 
 export function isTransient(e: unknown): boolean {
   const err = e as { code?: unknown; message?: unknown } | undefined;
-  if (err?.code === "UNAVAILABLE") return true;
+  if (err?.code === "UNAVAILABLE" || err?.code === "RESOURCE_EXHAUSTED" || isRateLimit(e)) return true;
   if (typeof err?.message !== "string") return false;
   // A connection the network dropped while idle: grpc-js reports the reset stream or GOAWAY as INTERNAL.
-  return /\b(ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|RST_STREAM|GOAWAY)\b|Connection dropped|No connection established/.test(err.message);
+  // Browsers (the public verifier, gRPC-web over fetch) report a dropped request as a fetch failure.
+  return /\b(ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|RST_STREAM|GOAWAY)\b|Connection dropped|No connection established|Failed to fetch|NetworkError|Load failed/.test(err.message);
 }
 
 export function isRateLimit(e: unknown): boolean {
