@@ -13,6 +13,7 @@ found two real budget flaws in an earlier design, now fixed. A Verified-by-Conco
 it may spend, at which verified shops, and what happens when the order goes wrong.
 
 **For judges, in two minutes:**
+- **Watch the demo** (3 minutes): [youtu.be/-j9YnPiAzHs](https://youtu.be/-j9YnPiAzHs)
 - **Verify a real payment** at [signet.arnen.ai](https://signet.arnen.ai): pick a sample, then change one byte and watch it fail.
 - **Watch the agent live** at [owner.arnen.ai](https://owner.arnen.ai): signed out, it shows Moss's checks read from the chain.
 - **One transaction to open**: Claude Code asked Moss over MCP and Moss paid FreshMart 2.50 EUDemo, with the order hash in the memo
