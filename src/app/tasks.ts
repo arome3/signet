@@ -1,6 +1,6 @@
 import type { SignetBuyer } from "../buyer/agent.js";
 import type { CatalogItem } from "../seller/merchant.js";
-import { money, reasonWords } from "../owner/words.js";
+import { money, reasonList } from "../owner/words.js";
 import { strongFor } from "../core/consent.js";
 
 /** What the owner can ask the agent to do from the owner page; each shows one part of Signet. */
@@ -48,7 +48,7 @@ export async function runTask(buyer: SignetBuyer, merchantUrl: string, id: strin
   if (id === "compare") {
     if (!demo.dataAgentUrl) throw new Error("no data agent here");
     const o = await buyer.purchase(demo.dataAgentUrl, items);
-    if (o.status !== "paid") return `Refused: ${o.reasons.map(reasonWords).join(", ")}.`;
+    if (o.status !== "paid") return `Refused: ${reasonList(o.reasons)}.`;
     const m = (a: string) => money(a, demo.decimals ?? 6, o.receipt.asset);
     // Metered (upto on a lock): the cap is held; only the calls used are paid.
     if (o.receipt.hold) {
@@ -75,7 +75,7 @@ export async function runTask(buyer: SignetBuyer, merchantUrl: string, id: strin
   if (id === "bargain") {
     if (!demo.stallUrl) throw new Error("no market stall here");
     const o = await buyer.purchase(demo.stallUrl, items);
-    if (o.status !== "paid") return `Refused: ${o.reasons.map(reasonWords).join(", ")}.`;
+    if (o.status !== "paid") return `Refused: ${reasonList(o.reasons)}.`;
     const m = (a: string) => money(a, demo.decimals ?? 6, o.receipt.asset);
     return `MarketStall asked 16.00 USDR; Moss bargained with signed counter-offers and paid ${m(o.receipt.paid)}.`;
   }
@@ -83,7 +83,7 @@ export async function runTask(buyer: SignetBuyer, merchantUrl: string, id: strin
   try {
     if (id === "pod" && !demo.podShopUrl) throw new Error("no pay-on-delivery shop here");
     const o = await buyer.purchase(id === "pod" ? demo.podShopUrl! : merchantUrl, items);
-    if (o.status !== "paid") return `Refused: ${o.reasons.map(reasonWords).join(", ")}.`;
+    if (o.status !== "paid") return `Refused: ${reasonList(o.reasons)}.`;
     const paid = `Paid ${money(o.receipt.paid, demo.decimals ?? 6, o.receipt.asset)}`;
     const d = await buyer.settleDelivery(o.receipt.orderId);
     if (d.status === "refunded") return `${paid}. Delivery was short; the merchant refunded ${money(d.refund ?? "0", demo.decimals ?? 6, o.receipt.asset)}.`;
@@ -106,7 +106,7 @@ function lookalikeWhy(reasons: string[]): string {
   const rs = reasons.map(String);
   const tell = (r: string) => CLONE_TELLS.findIndex((t) => r === t || r.endsWith(`:${t}`) || r.startsWith(`${t}:`));
   const top = [...rs].sort((a, b) => (tell(a) < 0 ? 99 : tell(a)) - (tell(b) < 0 ? 99 : tell(b))).slice(0, 3);
-  return top.length ? top.map(reasonWords).join("; ") : "it did not pass the checks";
+  return top.length ? reasonList(top, "; ") : "it did not pass the checks";
 }
 
 /** "What would Moss do?": a task's purchase checked against the owner's rules, with nothing bought. */

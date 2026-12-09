@@ -21,7 +21,7 @@ import { ownerPageHtml } from "./page.js";
 import { progressOf } from "./progress.js";
 import type { Notify } from "./notify.js";
 import { recentTrouble } from "../core/health.js";
-import { reasonWords } from "./words.js";
+import { reasonList } from "./words.js";
 
 export type StopState = "active" | "revoked" | "expired" | "not_activated" | "none" | "unverifiable";
 
@@ -504,7 +504,7 @@ export class OwnerConsole implements PresentationWallet {
   private tell(display: { title: string; card?: ApprovalCard }, until: Date) {
     if (!this.opts.notify) return;
     const c = display.card, A = this.b.agentName;
-    const why = c?.reasons?.length ? ` It is ${c.reasons.map(reasonWords).join(", ")}.` : "";
+    const why = c?.reasons?.length ? ` It is ${reasonList(c.reasons)}.` : "";
     const step = c?.step ? ` (step ${c.step.n} of ${c.step.of})` : "";
     const hhmm = until.toISOString().slice(11, 16);
     const where = c?.kind === "person" ? "Confirm in the Concordium ID app on your phone" : "Approve or decline on your owner page, in the Concordium Browser Wallet (on your computer)";

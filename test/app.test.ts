@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { mockApp, type SignetApp } from "../src/app/app.js";
-import { money, reasonWords } from "../src/owner/words.js";
+import { money, reasonList, reasonWords } from "../src/owner/words.js";
 import { jwkThumbprint } from "../src/core/httpsig.js";
 
 /** The one app, driven the way an owner drives it: tasks, approval cards, Stop, all over the page's API. */
@@ -73,7 +73,7 @@ describe("the one app (offline)", () => {
     app = await mockApp(0);
     const c = await client(app);
     await c.post("/api/tasks/cigarettes");
-    expect((await c.until((x) => !x.busy && x.activity.length > 1)).activity[0].text).toBe("Refused: a blocked category (tobacco).");
+    expect((await c.until((x) => !x.busy && x.activity.length > 1)).activity[0].text).toBe("Refused: tobacco, which you blocked.");
     await c.post("/api/stop");
     expect((await c.state()).credentialState).toBe("revoked");
     await c.post("/api/tasks/groceries");
@@ -111,7 +111,8 @@ describe("owner wording", () => {
     expect(money("22400000", 6, "USDR")).toBe("22.40 USDR");
     expect(money(3_200_000n, 6, "CCD")).toBe("3.20 CCD");
     expect(money("5", 6, "CCD")).toBe("0.000005 CCD");
-    expect(reasonWords("category_blocked:tobacco")).toBe("a blocked category (tobacco)");
+    expect(reasonWords("category_blocked:tobacco")).toBe("tobacco, which you blocked");
+    expect(reasonList(["merchant_not_verified", "merchant_not_business", "merchant_not_business"])).toBe("the merchant is not a verified business");
     expect(reasonWords("some_new_code")).toBe("some new code");
   });
 });

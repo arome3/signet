@@ -1,5 +1,5 @@
 import type { LedgerEntry } from "../core/ledger.js";
-import { money, reasonWords } from "./words.js";
+import { money, reasonList } from "./words.js";
 
 /**
  * What the agent is doing right now, in the owner's words, read from the ledger entries it writes as it goes.
@@ -162,5 +162,5 @@ const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 
 function reasons(d: Record<string, unknown>): string {
   const r = Array.isArray(d.reasons) ? d.reasons : Array.isArray(d.issues) ? d.issues : [];
-  return r.length ? r.map((x) => reasonWords(String(x))).join(", ") : "see the details";
+  return r.length ? reasonList(r) : "see the details";
 }

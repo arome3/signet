@@ -51,12 +51,31 @@ export const REASON_WORDS: Record<string, string> = {
   bad_signature: "its proof was not signed by the badge's account",
   endpoint_not_listed: "its web address is not the one in the signed merchant directory",
   endpoint_not_on_domain: "its web address is not on its verified domain",
+  log_unavailable: "its receipt log could not be read",
 };
 
-/** "category_blocked:tobacco" → "a blocked category (tobacco)". Unknown codes fall back to spaced words. */
+/** Category reasons read best with the category first: "tobacco, which you blocked". */
+export const CATEGORY_WORDS: Record<string, string> = {
+  category_blocked: "which you blocked",
+  category_needs_consent: "which you asked to approve",
+  category_not_preapproved: "which is not pre-approved",
+};
+
+/** Codes that say less than another code in the same list ("not verified" is implied by "not a verified business"). */
+export const IMPLIED_BY: Record<string, string> = { merchant_not_verified: "merchant_not_business" };
+
+/** "category_blocked:tobacco" → "tobacco, which you blocked". Unknown codes fall back to spaced words. */
 export function reasonWords(code: string): string {
   const [k, v] = String(code).split(":");
+  if (v && CATEGORY_WORDS[k]) return `${v}, ${CATEGORY_WORDS[k]}`;
   return (REASON_WORDS[k] ?? k.replace(/_/g, " ")) + (v ? ` (${v})` : "");
+}
+
+/** A list of reasons in plain words, without repeats or reasons another one already says. */
+export function reasonList(codes: readonly unknown[], sep = ", "): string {
+  const all = [...new Set(codes.map(String))];
+  const keys = new Set(all.map((c) => c.split(":")[0]));
+  return all.filter((c) => !(IMPLIED_BY[c.split(":")[0]] && keys.has(IMPLIED_BY[c.split(":")[0]]))).map(reasonWords).join(sep);
 }
 
 /** Money as the owner reads it: currency after the amount, always two decimals (22.40 USDR). */

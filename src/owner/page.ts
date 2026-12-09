@@ -1,5 +1,5 @@
 import { SIGNIN_SCRIPT } from "./signin-http.js";
-import { REASON_WORDS } from "./words.js";
+import { CATEGORY_WORDS, IMPLIED_BY, REASON_WORDS } from "./words.js";
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
@@ -218,9 +218,9 @@ code.cmd{display:block;margin-top:12px;padding:10px 12px;border-radius:10px;back
 .sig svg{width:40px;height:40px;flex:none;color:var(--cobalt)}.sig b{display:block;font-size:15px}.sig span{display:block;font-size:13px;color:var(--ink2)}
 .enf{margin-top:16px;font-size:13px;color:var(--ink2);padding:12px 14px;border-radius:12px;background:var(--cobalt-soft)}.enf b{color:var(--ink)}
 .cmd{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);width:min(760px,calc(100% - 32px));z-index:20;background:#FFFFFFF2;backdrop-filter:blur(14px);border-radius:22px;padding:10px 10px 10px 18px;box-shadow:0 0 0 1px var(--hair),0 24px 50px -20px #0F1A3366;display:flex;gap:12px;align-items:center}
-.cmd b{font-weight:700;white-space:nowrap;font-size:15px}
-.cmd .state{font-size:14px;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.chips{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;scroll-snap-type:x mandatory;flex:1;-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 40px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 40px),transparent);padding-right:32px}
+.cmd b,.cmd .dry{flex:none}.cmd b{font-weight:700;white-space:nowrap;font-size:15px}
+.cmd .state{font-size:14px;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto;min-width:0;max-width:38%}
+.chips{display:flex;gap:6px;overflow-x:auto;min-width:160px;scrollbar-width:none;scroll-snap-type:x mandatory;flex:1;-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 40px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 40px),transparent);padding-right:32px}
 body:has(#cmd:not([hidden])){padding-bottom:112px}
 .chips button{flex:none;scroll-snap-align:start;font-size:14px;padding:8px 14px;border-radius:999px;background:var(--sunk);border:1px solid var(--hair);color:var(--ink);font-weight:600}
 .chips button:hover:not(:disabled){border-color:var(--ink3)}
@@ -305,7 +305,11 @@ ${SIGNIN_SCRIPT}
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const REASONS = ${JSON.stringify(REASON_WORDS).replace(/</g, "\\u003c")};
-const say = (r) => { const [k, v] = String(r).split(":"); return esc((REASONS[k] || k.replace(/_/g, " ")) + (v ? " (" + v + ")" : "")); };
+const CATS = ${JSON.stringify(CATEGORY_WORDS)}, IMPLIED = ${JSON.stringify(IMPLIED_BY)};
+const say = (r) => { const [k, v] = String(r).split(":"); return esc(v && CATS[k] ? v + ", " + CATS[k] : (REASONS[k] || k.replace(/_/g, " ")) + (v ? " (" + v + ")" : "")); };
+/** Reasons as one phrase: no repeats, nothing another reason already says (same rule as words.ts reasonList). */
+const sayAll = (rs) => { const all = [...new Set(rs.map(String))], keys = new Set(all.map((c) => c.split(":")[0])); return all.filter((c) => !(IMPLIED[c.split(":")[0]] && keys.has(IMPLIED[c.split(":")[0]]))).map(say).join(", "); };
+const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 let S;
 const B = (v) => { try { return BigInt(v || 0); } catch { return 0n; } };
 const num = (atomic) => {
@@ -515,7 +519,7 @@ function renderApprovals() {
     } else if (c.kind === "refund") {
       tag = "Needs you: a refund request";
       h2 = A + ' wants to ask <span class="tok shop">' + shop + '</span> for <span class="tok n">' + esc(amt(c.amount)) + '</span> back.';
-      body = '<p class="quote">' + esc(what(c)) + '. Because ' + c.reasons.map(say).join(", ") + '.</p>';
+      body = '<p class="quote">' + esc(what(c)) + '. ' + cap(sayAll(c.reasons)) + '.</p>';
     } else {
       const o = orderFor(c), ask = B(c.amount), rs = c.reasons.map((r) => String(r).split(":")[0]);
       const one = o && o.items && o.items.length === 1 ? o.items[0] : undefined;
@@ -527,7 +531,7 @@ function renderApprovals() {
       const rule = rs.includes("per_payment_limit_exceeded") ? "Your rule lets one payment be up to <b>" + num(L.perPayment) + "</b>; this one is <b>" + num(c.amount) + "</b>."
         : rs.includes("daily_limit_exceeded") ? "Your rule lets " + A + " spend <b>" + num(L.daily) + "</b> a day; with this it would be <b>" + num(netToday() + ask) + "</b>."
         : rs.includes("hard_limit_exceeded") ? "Your rule caps " + A + " at <b>" + num(L.hard) + "</b> in total; with this it would be <b>" + num(netAll() + ask) + "</b>."
-        : "It is " + c.reasons.map(say).join(", ") + ".";
+        : "It is " + sayAll(c.reasons) + ".";
       // A big purchase (over twice the one-payment limit) asks the ID app too, though the mandate only says "over the limit".
       const big = c.step && !rs.some((r) => r === "daily_limit_exceeded" || r === "category_needs_consent" || r === "split_purchase_suspected") ? " It is more than twice that, so it is a big purchase: after your wallet, a verified person confirms in the ID app." : "";
       body += '<p class="quote">' + (a.asked ? "You asked " + A + " to <b>“" + esc(a.asked.label.charAt(0).toLowerCase() + a.asked.label.slice(1)) + "”</b> at " + hm(a.asked.at) + ". " : "") + rule + big + '</p>';
@@ -623,10 +627,10 @@ function event(o) {
   let head, sub, money = '<span class="amt n">' + num(o.total) + '</span>';
   if (o.status === "paid") { head = (by ? by.charAt(0).toUpperCase() + by.slice(1) + " bought " : "Bought ") + thing; sub = shop + (o.approval && o.approval.approved ? ", you approved it" : ", within your rules") + (o.hold ? (o.hold.captured === undefined ? ", held until delivery" : ", paid for what arrived") : ""); }
   else if (o.status === "refunded") { head = "Refunded: " + thing; sub = shop + " paid back " + esc(amt(o.refund && o.refund.amount)); money = '<span class="amt n">+' + num(o.refund && o.refund.amount) + '</span>'; }
-  else if (o.status === "refused") { head = "Refused to buy " + thing; sub = "Because " + o.reasons.map(say).join(", "); money = '<span class="amt zero n">0.00</span>'; }
+  else if (o.status === "refused") { head = "Refused to buy " + thing; sub = cap(sayAll(o.reasons)); money = '<span class="amt zero n">0.00</span>'; }
   else if (o.status === "declined" && o.approval && o.approval.method === "timeout") { head = "You did not answer about " + thing; sub = shop + ", so " + AGENT() + " did not buy it"; money = '<span class="amt zero n">0.00</span>'; }
   else if (o.unconfirmed) { head = "Not confirmed: " + thing; sub = shop + " did not confirm the payment. It may have been paid; check Concordium before buying again"; }
-  else if (o.status === "declined") { head = "You declined " + thing; sub = shop + (o.approval ? ", " + o.approval.reasons.map(say).join(", ") : ""); money = '<span class="amt zero n">0.00</span>'; }
+  else if (o.status === "declined") { head = "You declined " + thing; sub = shop + (o.approval ? ", " + sayAll(o.approval.reasons) : ""); money = '<span class="amt zero n">0.00</span>'; }
   else if (o.status === "waiting") { head = o.approval && o.approval.approved === undefined ? "Asked you about " + thing : "Buying " + thing + "…"; sub = shop; }
   else { head = "Not completed: " + thing; sub = shop + ", stopped before paying"; money = '<span class="amt zero n">0.00</span>'; }
   const [k, sym] = BADGE[o.status] || BADGE.waiting;
@@ -635,8 +639,8 @@ function event(o) {
 function slip(o) {
   const A = AGENT(), L = S.limits, m = o.merchant, shop = esc(m.brand || "the shop"), rows = [];
   const row = (cls, k, v, link) => rows.push('<li class="' + cls + '"><b>' + k + '</b><span>' + v + '</span>' + (link || "<i></i>") + '</li>');
-  if (o.approval) row(o.approval.approved === false ? "x" : o.approval.approved ? "" : "i", "Your rule", o.approval.approved === undefined ? "Waiting for you: " + o.approval.reasons.map(say).join(", ") : (o.approval.approved ? "You approved it" + (o.approval.method && /wallet/.test(o.approval.method) ? " in your Concordium wallet" : "") + (o.approval.verifiedPerson ? ", and confirmed it was you in the ID app" : "") : "Not approved") + ", because it was " + o.approval.reasons.map(say).join(", ") + (o.approval.approvers ? "; " + o.approval.approvers + " directors approved" : ""));
-  else if (o.status === "refused") row("x", "Your rule", "Refused: " + o.reasons.map(say).join(", "));
+  if (o.approval) row(o.approval.approved === false ? "x" : o.approval.approved ? "" : "i", "Your rule", o.approval.approved === undefined ? "Waiting for you: " + sayAll(o.approval.reasons) : (o.approval.approved ? "You approved it" + (o.approval.method && /wallet/.test(o.approval.method) ? " in your Concordium wallet" : "") + (o.approval.verifiedPerson ? ", and confirmed it was you in the ID app" : "") : "Not approved") + ", because it was " + sayAll(o.approval.reasons) + (o.approval.approvers ? "; " + o.approval.approvers + " directors approved" : ""));
+  else if (o.status === "refused") row("x", "Your rule", "Refused: " + sayAll(o.reasons));
   else row("", "Your rule", "Within " + esc(num(L.perPayment)) + " a payment and " + esc(num(L.daily)) + " a day");
   const checks = [m.verified ? "badge active" : m.badge ? "badge not verified" : "", m.legalName ? "business proved (" + esc(m.legalName) + (m.legalCountry ? ", " + esc(m.legalCountry) : "") + ")" : m.business ? "business identity" : "", m.domain ? esc(m.domain) : ""].filter(Boolean);
   if (checks.length) row(m.verified ? "" : "x", "Shop", checks.join(", ").replace(/^./, (x) => x.toUpperCase()), S.trustLinks && S.trustLinks[o.orderId] ? '<a href="' + esc(S.trustLinks[o.orderId]) + '" target="_blank" rel="noopener">Trust card</a>' : "");
@@ -665,7 +669,7 @@ function journal() {
   const dayKey = (iso) => new Date(iso).toDateString();
   const today = new Date().toDateString(), yest = new Date(Date.now() - 864e5).toDateString();
   const rows = S.orders.map((o) => [o.at, o.orderId, '<li><details data-o="' + esc(o.orderId) + '"' + (open.has(o.orderId) ? " open" : "") + '><summary class="ev"><time>' + hm(o.at) + '</time>' + event(o) + '</summary>' + slip(o) + '</details></li>'])
-    .concat(S.standalone.map((r) => [r.at, "", '<li class="ev"><time>' + hm(r.at) + '</time><span class="b r" aria-hidden="true">✕</span><p><b>Refused before shopping</b><span>Because ' + r.reasons.map(say).join(", ") + '</span></p><span class="amt zero n">0.00</span></li>']))
+    .concat(S.standalone.map((r) => [r.at, "", '<li class="ev"><time>' + hm(r.at) + '</time><span class="b r" aria-hidden="true">✕</span><p><b>Refused before shopping</b><span>' + cap(sayAll(r.reasons)) + '</span></p><span class="amt zero n">0.00</span></li>']))
     .sort((a, b) => (a[0] < b[0] ? 1 : -1));
   if (firstOpen) { const p = S.orders.find((o) => o.status === "paid" || o.status === "refunded"); if (p) { open.add(p.orderId); firstOpen = false; return journal(); } }
   const groups = [];
