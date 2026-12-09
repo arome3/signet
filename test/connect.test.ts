@@ -3,6 +3,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { mockApp, type SignetApp } from "../src/app/app.js";
 import { AgentTokens } from "../src/owner/agent-access.js";
+import { OwnerConsole, type OwnerBackend } from "../src/owner/console.js";
+import type { ShoppingToolbox } from "../src/agent/toolbox.js";
 
 /** Another app (Claude Code, Cursor...) shopping through the owner's agent over MCP, with a token from the page. */
 describe("connected agents over MCP", () => {
@@ -51,6 +53,21 @@ describe("connected agents over MCP", () => {
     expect((await p.post(`/api/agents/${made.id}/revoke`)).status).toBe(200);
     await expect(c.callTool({ name: "my_limits", arguments: {} })).rejects.toThrow();
     await c.close();
+  });
+
+  it("works when the backend is filled in after the page exists (as the live app does)", async () => {
+    const backend = { agentName: "Moss", network: "test", decimals: 6, tasks: [] } as unknown as OwnerBackend;
+    const con = new OwnerConsole(backend);
+    const url = await con.start(0);
+    try {
+      Object.assign(backend, { connect: { toolbox: () => ({}) as ShoppingToolbox } });
+      const token = /let TOKEN = "([0-9a-f]+)"/.exec(await (await fetch(url)).text())![1];
+      const r = await fetch(url + "/api/agents", { method: "POST", headers: { "x-signet-owner": token, "content-type": "application/json" }, body: '{"label":"Claude Code"}' });
+      expect(r.status).toBe(200);
+      expect(((await r.json()) as { token: string }).token).toMatch(/^sgn_/);
+    } finally {
+      con.close();
+    }
   });
 
   it("stores only a hash of each token, and checks the header strictly", () => {

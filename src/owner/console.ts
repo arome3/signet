@@ -170,7 +170,15 @@ export class OwnerConsole implements PresentationWallet {
   private wallet?: { at: number; v: { address: string; balance: string; asset: string } | { unreadable: true } };
   /** The last task the owner gave, kept after it ends so the page can show how it went. */
   private run?: { task: string; taskId: string; since: string; ended?: string; result?: string; ok?: boolean; said?: string; via?: string };
-  private readonly tokens?: AgentTokens;
+  private tokenStore?: AgentTokens;
+  /**
+   * Per-app access, made on first use: the live app fills in its backend (connect included) after the page
+   * exists, so deciding in the constructor would leave connections off for good.
+   */
+  private get tokens(): AgentTokens | undefined {
+    if (!this.tokenStore && this.b.connect) this.tokenStore = new AgentTokens(this.b.connect.tokensFile);
+    return this.tokenStore;
+  }
   /** One toolbox per connected app, so its offer handles survive between requests. */
   private readonly boxes = new Map<string, ShoppingToolbox>();
   /** Cancels the running ask, if one is running. */
@@ -180,9 +188,7 @@ export class OwnerConsole implements PresentationWallet {
     private readonly b: OwnerBackend,
     /** notify: phone messages for the owner (approvals waiting, wallet low); pageUrl: where they link. */
     private readonly opts: { signIn?: WalletSignIn; notify?: Notify; pageUrl?: string } = {},
-  ) {
-    if (b.connect) this.tokens = new AgentTokens(b.connect.tokensFile);
-  }
+  ) {}
 
   app() {
     const app = express();
