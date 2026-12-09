@@ -17,7 +17,7 @@ it may spend, at which verified shops, and what happens when the order goes wron
 - **Watch the agent live** at [owner.arnen.ai](https://owner.arnen.ai): signed out, it shows Moss's checks read from the chain.
 - **One transaction to open**: Claude Code asked Moss over MCP and Moss paid FreshMart 2.50 EUDemo, with the order hash in the memo
   ([transaction](https://ccdexplorer.io/testnet/transaction/a3a46aa376873f9f379b7f97e88e185ca330f3b5974d4e4436ec2ee0fdf59ff9)).
-- **One command, offline**: `npm install && npm test && npm run demo` (580 tests, then the scenarios on a mock chain).
+- **One command, offline**: `npm install && npm run demo` runs the scenarios on a mock chain.
 - **Names**: Moss is the shopping agent, the only one that pays; other apps ask it. In the code it is still called `kit`.
 
 **Try it, no wallet needed:**
@@ -265,7 +265,7 @@ The questions builders kept asking each other in the hackathon channel, and what
 
 ```bash
 npm install
-npm test               # 580 tests: unit, property, model-based, chaos, end-to-end
+npm test               # unit, property, model-based, chaos, end-to-end
 npm run demo           # 9 scenarios on a local mock of Concordium
 npm run demo:attacks   # "try to break it": 9 published attacks, a compromised agent, all refused
 npm run app            # owner page http://127.0.0.1:4040, merchant console :4041
