@@ -81,7 +81,7 @@ try {
   await task("groceries", /^Paid .*Delivered as promised/, "1. Groceries inside the mandate: paid without asking you");
   await task("eggs7", /^Paid 22\.40/, "2. Seven boxes of eggs, over the per-payment limit: you approve on the page");
   await task("short", /refunded 3\.20/, "3. Two boxes ordered, one arrives: you approve the refund request");
-  await task("cigarettes", /^Refused: a blocked category/, "4. Cigarettes, a category you blocked: refused without asking you");
+  await task("cigarettes", /^Refused: .*(a blocked category|which you blocked)/, "4. Cigarettes, a category you blocked: refused without asking you");
   await task("wine", /^Paid /, "5. Wine, age-restricted: you prove you are 18+ in your wallet");
   if (!only || only.has("stop")) {
     say(`\n${bold("6. Stop")}`);
