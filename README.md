@@ -65,6 +65,28 @@ More links are in [`docs/production.md`](docs/production.md#7-explorer-links-tes
 Anyone can check a receipt against the chain at [signet.arnen.ai](https://signet.arnen.ai). The route to
 mainnet and real users is in [`docs/production.md`](docs/production.md).
 
+## How people and agents use it
+
+Nobody clicks "buy" on a Signet page. The owner's usual assistant does the shopping; Signet decides
+whether it may pay, and the owner page is where the owner watches, approves and stops.
+
+1. **The owner signs their rules once** (per payment, per day, in total, blocked categories, verified
+   businesses only). The hash goes on the agent's badge on Concordium.
+2. **The owner connects the apps they already use.** On the owner page, *Who can spend for you* →
+   *Connect an app* gives one token per app, and *Disconnect* revokes it. Claude Code, for example:
+   `claude mcp add --transport http signet https://owner.example/mcp --header "Authorization: Bearer sgn_…"`.
+   Cursor or any MCP client takes the same URL and header. The app gets Signet's shopping tools
+   (`find_offers`, `buy`, `check_delivery`, `my_limits`), never the agent's key, which stays in the signer.
+3. **The app asks in plain words** ("buy one sourdough loaf"). The agent checks the merchant on Concordium
+   and the rules, signs the payment, and the purchase shows on the owner page live, labelled with the app
+   that asked. Anything over the rules waits for the owner's wallet (and a Telegram ping, if set).
+4. **The merchant checks everything again before taking money** (badge, signed rules, spending so far on
+   chain) and returns a signed receipt that anyone can check at the public verifier.
+5. **Stop** revokes the agent on chain: every app and every shop refuses it until the owner resumes.
+
+The owner page also has an *Ask Moss* box (the same flow, driven by Claude inside Signet) and a *Test bench*
+of scenarios for trying each rule on testnet.
+
 ## Adopt in one step, speak the standards
 
 - **Merchants**: put any existing route behind Signet with one line,

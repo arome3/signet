@@ -26,6 +26,8 @@ import type { Notify } from "./notify.js";
 import { recentTrouble } from "../core/health.js";
 import { reasonList } from "./words.js";
 import { FAVICON_LINK } from "../core/brand.js";
+import { AgentTokens, buySummary, connectedAgentServer } from "./agent-access.js";
+import type { ShoppingToolbox } from "../agent/toolbox.js";
 
 export type StopState = "active" | "revoked" | "expired" | "not_activated" | "none" | "unverifiable";
 
@@ -63,6 +65,12 @@ export interface OwnerBackend {
    * the server has model credentials. `onText` gets the model's narration; `abort` cancels the run.
    */
   ask?(text: string, opts: { onText: (s: string) => void; abort: AbortController }): Promise<string>;
+  /**
+   * Connected agents: other apps (Claude Code, Cursor, a company bot) shop through this agent over MCP at
+   * /mcp, each with a token the owner creates and can revoke. `toolbox` builds the same tools the agent uses;
+   * `tokensFile` keeps the token hashes across restarts.
+   */
+  connect?: { toolbox: () => ShoppingToolbox; tokensFile?: string };
   /** "What would the agent do?": a task checked against the owner's rules, with nothing bought or written. */
   previewTask?(id: string): unknown;
   /** The order's signed dispute file (with the merchant's receipt proof and clearing record). Default: unsigned, from the ledger alone. */
@@ -161,7 +169,10 @@ export class OwnerConsole implements PresentationWallet {
   private seal?: { at: number; v: Promise<PublicSeal> };
   private wallet?: { at: number; v: { address: string; balance: string; asset: string } | { unreadable: true } };
   /** The last task the owner gave, kept after it ends so the page can show how it went. */
-  private run?: { task: string; taskId: string; since: string; ended?: string; result?: string; ok?: boolean; said?: string };
+  private run?: { task: string; taskId: string; since: string; ended?: string; result?: string; ok?: boolean; said?: string; via?: string };
+  private readonly tokens?: AgentTokens;
+  /** One toolbox per connected app, so its offer handles survive between requests. */
+  private readonly boxes = new Map<string, ShoppingToolbox>();
   /** Cancels the running ask, if one is running. */
   private askAbort?: AbortController;
 
@@ -169,7 +180,9 @@ export class OwnerConsole implements PresentationWallet {
     private readonly b: OwnerBackend,
     /** notify: phone messages for the owner (approvals waiting, wallet low); pageUrl: where they link. */
     private readonly opts: { signIn?: WalletSignIn; notify?: Notify; pageUrl?: string } = {},
-  ) {}
+  ) {
+    if (b.connect) this.tokens = new AgentTokens(b.connect.tokensFile);
+  }
 
   app() {
     const app = express();
@@ -305,6 +318,59 @@ export class OwnerConsole implements PresentationWallet {
       this.askAbort.abort();
       res.json({ cancelled: true });
     });
+    // Connected agents (MCP over Streamable HTTP, stateless). Bearer token per app; no valid token, no tools.
+    app.post("/mcp", async (req, res) => {
+      const who = this.tokens?.check(req.get("authorization"));
+      if (!who) return res.status(401).set("WWW-Authenticate", 'Bearer realm="signet"').json({ jsonrpc: "2.0", error: { code: -32001, message: "unauthorized: create a token on the owner page" }, id: null });
+      let tb = this.boxes.get(who.id);
+      if (!tb) this.boxes.set(who.id, (tb = this.b.connect!.toolbox()));
+      const box = tb;
+      const server = connectedAgentServer({
+        agentName: this.b.agentName,
+        toolbox: box,
+        buy: async (items) => {
+          if (this.running) return { error: `${this.b.agentName} is busy with another purchase; try again in a minute.` };
+          if (!this.tokens?.list().some((t) => t.id === who.id)) return { error: "This app's access was revoked by the owner." };
+          const what = items.map((i) => `${i.qty} × ${box.offer(i.handle)?.title ?? i.handle}`).join(", ");
+          let out: Awaited<ReturnType<ShoppingToolbox["buy"]>> = [];
+          await this.startRun(`Buy ${what}`, "connected", `${who.label} asked ${this.b.agentName} to buy ${what}.`, async () => {
+            out = await box.buy(items);
+            return buySummary(out);
+          }, who.label);
+          return out;
+        },
+      });
+      const { StreamableHTTPServerTransport } = await import("@modelcontextprotocol/sdk/server/streamableHttp.js");
+      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+      res.on("close", () => void transport.close().then(() => server.close()));
+      try {
+        await server.connect(transport);
+        await transport.handleRequest(req, res, req.body);
+      } catch (e) {
+        if (!res.headersSent) res.status(500).json({ jsonrpc: "2.0", error: { code: -32603, message: String((e as Error).message ?? e).slice(0, 200) }, id: null });
+      }
+    });
+    const noSession = (_req: express.Request, res: express.Response) => res.status(405).set("Allow", "POST").json({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed: this server is stateless, use POST." }, id: null });
+    app.get("/mcp", noSession);
+    app.delete("/mcp", noSession);
+    // The owner manages which apps may shop through the agent.
+    app.post("/api/agents", guard, (req, res) => {
+      if (!this.tokens) return res.status(404).json({ error: "connect_unavailable" });
+      try {
+        const { info, token } = this.tokens.create(String(req.body?.label ?? ""));
+        this.note(`You connected ${info.label}: it can ask ${this.b.agentName} to buy, under your rules.`);
+        res.json({ ...info, token });
+      } catch (e) {
+        res.status(400).json({ error: (e as Error).message });
+      }
+    });
+    app.post("/api/agents/:id/revoke", guard, (req, res) => {
+      const t = this.tokens?.list().find((x) => x.id === req.params.id);
+      if (!t || !this.tokens!.revoke(t.id)) return res.status(404).json({ error: "unknown_app" });
+      this.boxes.delete(t.id);
+      this.note(`You disconnected ${t.label}.`);
+      res.json({ revoked: true });
+    });
     // The agent's Web Bot Auth key directory: the URL its Signature-Agent header names (a public host serves
     // the same response in production; this one is for the local run and tests).
     const directory = (req: express.Request, res: express.Response) => {
@@ -393,12 +459,15 @@ export class OwnerConsole implements PresentationWallet {
       walletStop: Boolean(this.b.walletTx) && this.walletBundle() !== undefined,
       tasks: (this.b.tasks ?? []).map((t) => ({ ...t, running: this.running === t.id })),
       canAsk: Boolean(this.b.ask),
+      connected: this.tokens?.list(),
+      others: (this.b.otherAgents?.() ?? []).map((x) => ({ label: x.label })),
+      mcpUrl: this.tokens ? (this.opts.pageUrl ? this.opts.pageUrl.replace(/\/+$/, "") : "") + "/mcp" : undefined,
       busy: Boolean(this.running),
       wallet,
       health: recentTrouble(),
       topUpUrl: this.b.topUpUrl && /^https:\/\//.test(this.b.topUpUrl) ? this.b.topUpUrl : undefined,
       progress: this.run
-        ? { ...progressOf(this.run, this.allLedgers().flatMap((l) => l.all), { decimals: this.b.decimals, waitingForOwner: this.pending.size > 0, explorer: this.b.explorer }), said: this.run.said }
+        ? { ...progressOf(this.run, this.allLedgers().flatMap((l) => l.all), { decimals: this.b.decimals, waitingForOwner: this.pending.size > 0, explorer: this.b.explorer }), said: this.run.said, via: this.run.via }
         : undefined,
       approvals: [...this.pending.values()].map(({ done: _d, ...p }) => p),
       activity: this.activity.slice(-12).reverse(),
@@ -536,14 +605,14 @@ export class OwnerConsole implements PresentationWallet {
 
 
   /** Runs one task or ask as "the run" the page follows; its outcome is noted and approvals it raised are closed. */
-  private startRun(task: string, taskId: string, asked: string, go: () => Promise<string>) {
+  private startRun(task: string, taskId: string, asked: string, go: () => Promise<string>, via?: string): Promise<void> {
     this.running = taskId;
     this.runningSince = new Date().toISOString();
-    const run: NonNullable<OwnerConsole["run"]> = { task, taskId, since: this.runningSince };
+    const run: NonNullable<OwnerConsole["run"]> = { task, taskId, since: this.runningSince, ...(via ? { via } : {}) };
     this.run = run;
     this.note(asked);
     const end = (result: string, ok: boolean) => Object.assign(run, { ended: new Date().toISOString(), result, ok });
-    go()
+    return go()
       .then((r) => {
         // Money moved in this run: never "Not done", whatever the wording says about what followed.
         const paid = this.allLedgers().some((l) => l.all.some((e) => e.type === "payment_settled" && e.ts >= run.since));

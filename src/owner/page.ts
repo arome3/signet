@@ -179,7 +179,7 @@ a.sv-call:hover{text-decoration:none;border-color:var(--hair2);box-shadow:0 8px 
 .idapp{margin-top:14px;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
 .idapp img{width:232px;height:232px;border-radius:12px;background:#fff;padding:8px;border:1px solid var(--hair)}.idapp p{max-width:34ch;font-size:14px}
 code.cmd{display:block;margin-top:12px;padding:10px 12px;border-radius:10px;background:var(--sunk);font-family:var(--mono);font-size:13px;overflow-wrap:anywhere;user-select:all}
-.day h3,.rules h3{font-family:var(--display);font-weight:600;font-size:24px;letter-spacing:-.02em}
+.day h3,.rules h3,.crew h3{font-family:var(--display);font-weight:600;font-size:24px;letter-spacing:-.02em}
 .when{margin:22px 0 6px;font-size:14px;font-weight:700;color:var(--ink3)}
 .log{list-style:none;position:relative}
 .log::before{content:"";position:absolute;left:61px;top:8px;bottom:8px;width:2px;background:var(--hair)}
@@ -248,6 +248,31 @@ body:has(#cmd:not([hidden])){padding-bottom:96px}
 .tpre{font-size:12.5px;font-weight:600;color:var(--cobalt);padding:0;background:none}.tpre:hover{text-decoration:underline}
 .said{margin-top:14px;padding:12px 14px;border-radius:14px;background:var(--sunk);font-size:15px;color:var(--ink2)}.said b{color:var(--ink);margin-right:6px}
 @media (max-width:640px){.launch{right:12px;left:12px;bottom:12px}.lpanel{width:100%}}
+.crew{background:var(--sheet);border-radius:24px;padding:24px 28px 18px;margin-bottom:28px}
+.whead{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.whead .btn{margin:0;padding:9px 16px;font-size:14px}
+.wlede{margin-top:2px;font-size:14px;color:var(--ink2)}
+.wl{list-style:none;margin-top:10px}
+.wr{display:grid;grid-template-columns:36px minmax(0,1fr) auto;gap:12px;align-items:center;padding:12px 0;border-top:1px solid var(--hair)}.wr:first-child{border-top:0}
+.cav{width:36px;height:36px;border-radius:50%;background:var(--ink);color:#fff;display:grid;place-items:center;font-weight:700;font-size:14px}
+.cav.ext{background:var(--cobalt-soft);color:var(--cobalt)}.cav.app{background:var(--sunk);color:var(--ink2);box-shadow:inset 0 0 0 1.5px var(--hair2)}
+.wn{display:block;font-weight:600}.ws{display:block;font-size:13px;color:var(--ink2)}
+.wend{text-align:right;font-size:13px;color:var(--ink2);display:grid;justify-items:end;gap:4px}
+.wend .st{font-weight:700;color:var(--cobalt)}.wend .st.off{color:var(--red)}
+.wx{font-size:13px;font-weight:600;color:var(--red);background:none;padding:0}.wx:hover{text-decoration:underline}
+.wsub{margin-top:14px;font-size:13px;font-weight:700;color:var(--ink3)}
+.wempty{padding:10px 0 4px;font-size:14px;color:var(--ink2)}
+.cx{margin:10px 0 8px;padding:16px 18px;border-radius:16px;background:var(--sunk)}
+.cx form{display:flex;gap:8px;margin-top:8px}.cx form .btn{margin:0;flex:none}
+.cx input{flex:1;min-width:0;font:inherit;font-size:15px;padding:10px 14px;border-radius:12px;border:1.5px solid var(--hair2);background:var(--sheet);color:var(--ink)}
+.cx input:focus{outline:none;border-color:var(--cobalt)}
+.cx h5{font-size:13px;font-weight:700;margin-top:14px}.cx .cmd{margin-top:6px;font-size:12.5px;white-space:pre-wrap}
+.cx .cpy{margin-top:6px;font-size:13px;font-weight:600;color:var(--cobalt);background:none;padding:0}
+.cxok{font-size:14px}.cxok b{color:var(--ink)}.cxn{margin-top:12px;font-size:13px;color:var(--ink2)}.cxerr{margin-top:6px;font-size:13px;color:var(--red)}.cxerr:empty{display:none}
+.asker{margin-top:-4px;margin-bottom:6px;font-size:14px;font-weight:600;color:var(--cobalt)}
+.bench{margin-top:16px;border-top:1px solid var(--hair);padding-top:12px}
+.bench summary{cursor:pointer;font-size:14px;font-weight:700;color:var(--ink2);list-style-position:inside}
+.bench .bnote{margin-top:4px;font-size:13px;color:var(--ink3)}
+@media (max-width:640px){.crew{padding:20px}.wr{grid-template-columns:32px minmax(0,1fr)}.wend{grid-column:2;text-align:left;justify-items:start}}
 @keyframes spin{to{transform:rotate(360deg)}}
 @keyframes lopen{from{opacity:0;transform:translateY(8px) scale(.98)}}
 @keyframes land{from{transform:scale(.3);opacity:0}}
@@ -311,12 +336,13 @@ export function ownerPageHtml(token: string | undefined, agentName: string, wall
 <div id="approvals"></div>
 <div id="alert" role="alert"></div>
 <div id="keybox"></div>
+<section class="crew" id="crew" aria-labelledby="crewTitle" hidden></section>
 <section class="day" aria-labelledby="dayTitle"><h3 id="dayTitle">${a}'s day</h3><div id="orders"></div><button class="more" id="moreBtn" hidden>Show earlier days</button></section>
 <p class="foot" id="foot"></p>
 </div><aside class="rules" id="rules" aria-label="Your rules"></aside></div>
 </div>
 </main>
-<div class="launch" id="cmd" hidden><div class="lpanel" id="askPanel" role="dialog" aria-labelledby="askTitle" hidden><div class="lhead"><h2 id="askTitle">Ask ${a}</h2><button class="lx" id="askClose" aria-label="Close">✕</button></div><form class="lask" id="askForm" hidden><label class="vh" for="askText">Tell ${a} what to buy</label><input id="askText" maxlength="300" autocomplete="off" placeholder="Tell ${a} what to buy, in your own words"><button class="btn blue" type="submit">Ask</button></form><p class="lnote" id="askNote" role="status" aria-live="polite"></p><div id="tasks"></div></div><button class="lpill" id="askBtn" aria-expanded="false" aria-controls="askPanel"><i class="ldot" aria-hidden="true"></i><span id="feed" aria-live="polite">Ask ${a}</span><kbd aria-hidden="true">/</kbd></button></div>
+<div class="launch" id="cmd" hidden><div class="lpanel" id="askPanel" role="dialog" aria-labelledby="askTitle" hidden><div class="lhead"><h2 id="askTitle">Ask ${a}</h2><button class="lx" id="askClose" aria-label="Close">✕</button></div><form class="lask" id="askForm" hidden><label class="vh" for="askText">Tell ${a} what to buy</label><input id="askText" maxlength="300" autocomplete="off" placeholder="Tell ${a} what to buy, in your own words"><button class="btn blue" type="submit">Ask</button></form><p class="lnote" id="askNote" role="status" aria-live="polite"></p><details class="bench" id="bench"><summary>Test bench: scenarios to try</summary><p class="bnote">Each one runs a real purchase on testnet, to see a rule at work.</p><div id="tasks"></div></details></div><button class="lpill" id="askBtn" aria-expanded="false" aria-controls="askPanel"><i class="ldot" aria-hidden="true"></i><span id="feed" aria-live="polite">Ask ${a}</span><kbd aria-hidden="true">/</kbd></button></div>
 ${walletBundle ? '<script src="/owner-wallet.js"></script>' : ""}
 <script>
 let TOKEN = ${JSON.stringify(token ?? null)};
@@ -503,7 +529,7 @@ function renderNow() {
   const tag = end ? (bad ? (/^Refused/.test(P.result || "") ? "Refused" : "Not done") : "Done") : A + " is on it";
   const sealed = end && !bad && P.orderId, verify = sealed && S.trustLinks && S.trustLinks[P.orderId];
   setHTML("now", '<section class="card now' + (end ? " end" : "") + (bad ? " bad" : "") + '" aria-label="What ' + A + ' is doing"><div class="nowhead"><span class="tag">' + tag + '</span><span class="secs n">' + (end ? "took " : "") + secs + ' s</span></div>' +
-    '<h2>' + esc(P.task) + '</h2>' + intentLine(P) + (P.said && !end ? '<p class="said"><b>' + A + '</b>' + esc(P.said) + '</p>' : "") + '<ol class="steps">' + (steps || (!end ? '<li class="now"><b aria-hidden="true"></b><span>Reading the signed merchant directory and your rules</span></li>' : "")) + '</ol>' +
+    '<h2>' + esc(P.task) + '</h2>' + (P.via ? '<p class="asker">Asked by ' + esc(P.via) + ', through ' + A + '</p>' : "") + intentLine(P) + (P.said && !end ? '<p class="said"><b>' + A + '</b>' + esc(P.said) + '</p>' : "") + '<ol class="steps">' + (steps || (!end ? '<li class="now"><b aria-hidden="true"></b><span>Reading the signed merchant directory and your rules</span></li>' : "")) + '</ol>' +
     (end ? resHTML(P.result) + fixLine(P) + '<div class="go">' + fixButtons(P) + (sealed ? '<button class="btn ink" data-see="' + esc(P.orderId) + '">See the receipt</button>' : "") + (verify ? '<a class="btn" href="' + esc(verify) + '" target="_blank" rel="noopener">Verify publicly</a>' : "") + '<button class="btn" data-close="' + esc(P.since) + '">Close</button></div>' +
       (sealed ? nowStamp(justEnded) : "") : P.taskId === "ask" ? '<div class="go"><button class="btn" data-cancelask="1">Cancel this request</button></div>' : "") + '</section>');
   // The wait line keeps its place across re-renders: start it as far along as the step already is.
@@ -728,9 +754,11 @@ function render() {
   setHTML("keybox", K && K.holder !== "file" && K.state === "locked" ? '<article class="card ask"><span class="tag"><span class="dot" aria-hidden="true"></span>Needs you: unlock the key</span><h2>' + A + ' can’t pay until a person unlocks its key.</h2><p>Run this in a terminal on the machine where ' + A + ' runs. The password goes to Concordium’s signer, not to this page.</p><code class="cmd">' + esc(K.unlockCommand || "ccd-config-manager service signer unlock --instance <id>") + '</code></article>' : "");
   setHTML("orders", journal());
   setHTML("rules", rules());
+  renderCrew();
   $("cmd").hidden = !S.tasks.length;
   setHTML("tasks", taskList());
   $("askForm").hidden = !S.canAsk;
+  if (!$("bench").dataset.init) { $("bench").dataset.init = "1"; $("bench").open = !S.canAsk; }
   const P = S.progress, cur = P && !P.ended && P.steps.filter((x) => x.state === "now" || x.state === "you")[0];
   $("cmd").classList.toggle("busy", Boolean(S.busy)); $("cmd").classList.toggle("you", Boolean(cur && cur.state === "you"));
   const pill = S.busy ? (cur ? cur.text.replace(/\\s*\\((?:about )?\\d+(?: to \\d+)? seconds\\)$/, "") : S.agentName + " is working on it") + "…" : "Ask " + S.agentName;
@@ -934,6 +962,61 @@ function resHTML(t) {
   for (const l of lines) { const m = /^[-•]\\s*(.+)$/.exec(l); if (m) items.push(m[1]); else if (items.length) items[items.length - 1] += " " + l; else head.push(l); }
   return '<p class="res">' + esc(head.join(" ")) + '</p>' + (items.length ? '<ul class="resl">' + items.map((x) => '<li>' + esc(x) + '</li>').join("") + '</ul>' : "");
 }
+/** Who can spend for the owner: the agent, their other agents, and the apps that ask the agent to buy. */
+let connectOpen = false, made = null, connectErr = "";
+const STATUS_WORD = { paid: "Paid", refunded: "Refunded", refused: "Refused", declined: "Declined", waiting: "Waiting for you", not_completed: "Not completed" };
+function lastOf(os) {
+  const o = os.slice().sort((x, y) => (x.last < y.last ? 1 : -1))[0];
+  if (!o) return "Nothing yet";
+  return (STATUS_WORD[o.status] || cap(o.status)) + (o.status === "paid" && o.total ? " " + num(o.total) : "") + " · " + hm(o.last);
+}
+function mcpUrl() { const u = S.mcpUrl || "/mcp"; return /^https?:/.test(u) ? u : location.origin + u; }
+function crew() {
+  const A = AGENT(), C = S.connected;
+  if (!C) return "";
+  const stopped = S.credentialState === "revoked";
+  const own = S.orders.filter((o) => !o.by);
+  let h = '<div class="whead"><div><h3 id="crewTitle">Who can spend for you</h3><p class="wlede">All of them answer to your signed rules. Stop ' + A + ' and every one of them is refused.</p></div>' +
+    '<button class="btn" data-connect="1" aria-expanded="' + connectOpen + '">' + (connectOpen ? "Close" : "Connect an app") + '</button></div>';
+  if (connectOpen) h += connectBox();
+  h += '<ul class="wl"><li class="wr"><span class="cav" aria-hidden="true">' + esc(S.agentName.charAt(0)) + '</span><span><span class="wn">' + A + '</span><span class="ws">Your shopping agent · its key never leaves the signer</span></span>' +
+    '<span class="wend"><span class="st' + (stopped ? " off" : "") + '">' + (stopped ? "Stopped" : "Ready") + '</span><span>' + esc(lastOf(own)) + '</span></span></li>';
+  for (const x of S.others || []) {
+    h += '<li class="wr"><span class="cav ext" aria-hidden="true">Ξ</span><span><span class="wn">' + esc(cap(x.label)) + '</span><span class="ws">An Ethereum-key agent, bound to you on Concordium, with its own signed rules</span></span>' +
+      '<span class="wend"><span>' + esc(lastOf(S.orders.filter((o) => o.by === x.label))) + '</span></span></li>';
+  }
+  h += '</ul><p class="wsub">Apps that ask ' + A + ' to buy</p>';
+  if (!C.length) h += '<p class="wempty">None yet. Connect Claude Code, Cursor or your own bot: it asks, ' + A + ' checks your rules and pays.</p>';
+  else h += '<ul class="wl">' + C.map((t) => '<li class="wr"><span class="cav app" aria-hidden="true">' + esc(t.label.charAt(0).toUpperCase()) + '</span><span><span class="wn">' + esc(t.label) + '</span><span class="ws">' +
+    (t.lastUsedAt ? "Last asked " + hm(t.lastUsedAt) + " · " + t.calls + (t.calls === 1 ? " request" : " requests") : "Connected " + hm(t.createdAt) + " · not used yet") + '</span></span>' +
+    '<span class="wend"><button class="wx" data-revoke="' + esc(t.id) + '">Disconnect</button></span></li>').join("") + '</ul>';
+  return h;
+}
+function connectBox() {
+  if (made) {
+    const url = mcpUrl(), cc = 'claude mcp add --transport http signet ' + url + ' --header "Authorization: Bearer ' + made.token + '"';
+    const js = JSON.stringify({ mcpServers: { signet: { type: "http", url, headers: { Authorization: "Bearer " + made.token } } } }, null, 2);
+    return '<div class="cx"><p class="cxok"><b>' + esc(made.label) + ' is connected.</b> Copy this now: the token is shown only once.</p>' +
+      '<h5>Claude Code</h5><code class="cmd">' + esc(cc) + '</code><button class="cpy" data-copy="' + esc(cc) + '">Copy command</button>' +
+      '<h5>Cursor, or any MCP client that takes a URL and headers</h5><code class="cmd">' + esc(js) + '</code><button class="cpy" data-copy="' + esc(js) + '">Copy config</button>' +
+      '<p class="cxn">Then ask it in your own words, for example “use Signet to buy one sourdough loaf”. What it buys shows up here, anything over your rules waits for your wallet, and Disconnect cuts it off.</p></div>';
+  }
+  return '<div class="cx"><p class="cxok">Let another app ask ' + AGENT() + ' to buy. It gets ' + AGENT() + "'s shopping tools, never its key, and your rules still decide every payment." + '</p>' +
+    '<form id="connectForm"><label class="vh" for="cxLabel">Name this app</label><input id="cxLabel" maxlength="40" autocomplete="off" placeholder="Name this app, e.g. Claude Code on my laptop"><button class="btn blue" type="submit">Create access</button></form><p class="cxerr" role="alert">' + esc(connectErr) + '</p></div>';
+}
+function renderCrew() {
+  const v = $("cxLabel") ? $("cxLabel").value : "", f = document.activeElement && document.activeElement.id === "cxLabel";
+  setHTML("crew", crew());
+  $("crew").hidden = !S.connected || !S.orders;
+  if ($("cxLabel")) { if (v) $("cxLabel").value = v; if (f) $("cxLabel").focus(); }
+}
+document.addEventListener("submit", async (e) => {
+  if (e.target.id !== "connectForm") return;
+  e.preventDefault();
+  try { const r = await post("/api/agents", { label: $("cxLabel").value }); made = { label: r.label, token: r.token }; connectErr = ""; }
+  catch (err) { connectErr = err.message; }
+  await load(); renderCrew();
+});
 /** The Ask panel's tasks, grouped by what Signet will do, each with its expected outcome, shop and list price. */
 const GROUPS = { "Everyday": "g-pay", "Needs you": "g-ask", "Should be refused": "g-refuse", "After delivery": "", "Other agents": "" };
 function taskList() {
@@ -1026,6 +1109,8 @@ document.addEventListener("click", async (ev) => {
     return;
   }
   if (el.dataset.unpreview) return renderPreview();
+  if (el.dataset.connect) { connectOpen = !connectOpen; if (!connectOpen) made = null; connectErr = ""; renderCrew(); if (connectOpen && $("cxLabel")) $("cxLabel").focus(); return; }
+  if (el.dataset.revoke) { el.disabled = true; try { await post("/api/agents/" + encodeURIComponent(el.dataset.revoke) + "/revoke"); } catch (e) { $("msg").textContent = e.message; } return load(); }
   if (el.dataset.preview) {
     const t = S.tasks.find((x) => x.id === el.dataset.preview);
     closePanel();

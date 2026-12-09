@@ -10,6 +10,7 @@ import { previewTask, quotedTasks, runTask, TASKS } from "./tasks.js";
 import { WalletSignIn } from "../core/signin.js";
 import type { AccountVerifier } from "../core/types.js";
 import { listenMerchant } from "../seller/merchant.js";
+import { ShoppingToolbox } from "../agent/toolbox.js";
 
 /** The merchant console's port: MERCHANT_CONSOLE_PORT, else the owner page's port + 1 (4041); 0 stays 0 (tests). */
 const merchantPort = (ownerPort: number) => Number(process.env.MERCHANT_CONSOLE_PORT ?? (ownerPort ? ownerPort + 1 : 0));
@@ -135,6 +136,8 @@ export async function mockApp(port = 4040): Promise<SignetApp> {
             return new ShoppingToolbox({ buyer: s.kit, directory: s.directory, web: { pages: [], inbox: [] }, ledger: s.kitLedger, actor: s.kitBadge });
           }, text, opts)
       : undefined,
+    // Other apps (Claude Code, Cursor...) shop through Moss over MCP at /mcp with a token from the page.
+    connect: { toolbox: () => new ShoppingToolbox({ buyer: s.kit, directory: s.directory, web: { pages: [], inbox: [] }, ledger: s.kitLedger, actor: s.kitBadge }) },
     stop: async () => (s.stopKit(), undefined),
     resume: async () => (s.restoreKit(), undefined),
     tasks: quotedTasks(TASKS, [...CATALOG, ...FARM_BOX.catalog, ...MARKET_STALL.catalog]),
@@ -282,6 +285,10 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
             return new ShoppingToolbox({ buyer: kit.buyer, directory: kit.directory, web: { pages: [], inbox: [] }, ledger: kit.ledger, actor: kit.badge, decimals: 6 });
           }, text, opts)
       : undefined,
+    connect: {
+      toolbox: () => new ShoppingToolbox({ buyer: kit.buyer, directory: kit.directory, web: { pages: [], inbox: [] }, ledger: kit.ledger, actor: kit.badge, decimals: 6 }),
+      tokensFile: process.env.SIGNET_AGENT_TOKENS_FILE ?? "out/agent-tokens.json",
+    },
     // Stop and Resume are signed in the owner's wallet from the page; an owner key file is only a fallback.
     stop: sw && owner ? () => sw.stop() : undefined,
     resume: sw && owner ? () => sw.resume() : undefined,
