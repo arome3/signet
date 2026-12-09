@@ -79,8 +79,6 @@ a{color:var(--cobalt);text-decoration:none;font-weight:700}a:hover{text-decorati
 .nowstamp.press{animation:press .7s cubic-bezier(.2,1.3,.4,1) both}
 .health{margin-bottom:24px;padding:16px 20px;border-radius:18px;background:var(--sheet);box-shadow:inset 4px 0 0 var(--red);font-size:15px}
 .health ul{margin:6px 0 0 18px;color:var(--ink2)}.health p{margin-top:6px;font-size:14px;color:var(--ink2)}
-.dry{flex:none;font-size:13px;font-weight:700;padding:7px 12px;border-radius:999px;border:1.5px dashed var(--hair2);color:var(--ink2)}.dry[aria-pressed="true"]{border-color:var(--cobalt);color:var(--cobalt);background:var(--cobalt-soft)}
-.cmd.drymode .chips button{border-style:dashed}
 .preview{box-shadow:0 0 0 1.5px var(--hair2)}.preview.consent{box-shadow:0 0 0 1.5px var(--amber)}.preview.deny{box-shadow:0 0 0 1.5px var(--red)}.preview .tag{background:var(--sunk);color:var(--ink2)}
 .verdict{margin-top:10px;font-size:18px;font-weight:600}.preview.consent .verdict{color:var(--amber-ink)}.preview.deny .verdict{color:var(--red)}
 .intent{margin-top:8px;font-size:16px;color:var(--ink2)}.intent.ask{color:var(--amber-ink)}.intent.refuse{color:var(--red)}
@@ -217,18 +215,38 @@ code.cmd{display:block;margin-top:12px;padding:10px 12px;border-radius:10px;back
 .sig{margin-top:18px;padding-top:18px;border-top:1.5px solid var(--ink);display:flex;gap:12px;align-items:center}
 .sig svg{width:40px;height:40px;flex:none;color:var(--cobalt)}.sig b{display:block;font-size:15px}.sig span{display:block;font-size:13px;color:var(--ink2)}
 .enf{margin-top:16px;font-size:13px;color:var(--ink2);padding:12px 14px;border-radius:12px;background:var(--cobalt-soft)}.enf b{color:var(--ink)}
-.cmd{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);width:min(760px,calc(100% - 32px));z-index:20;background:#FFFFFFF2;backdrop-filter:blur(14px);border-radius:22px;padding:10px 10px 10px 18px;box-shadow:0 0 0 1px var(--hair),0 24px 50px -20px #0F1A3366;display:flex;gap:12px;align-items:center}
-.cmd b,.cmd .dry{flex:none}.cmd b{font-weight:700;white-space:nowrap;font-size:15px}
-.cmd .state{font-size:14px;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto;min-width:0;max-width:38%}
-.chips{display:flex;gap:6px;overflow-x:auto;min-width:160px;scrollbar-width:none;scroll-snap-type:x mandatory;flex:1;-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 40px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 40px),transparent);padding-right:32px}
-body:has(#cmd:not([hidden])){padding-bottom:112px}
-.chips button{flex:none;scroll-snap-align:start;font-size:14px;padding:8px 14px;border-radius:999px;background:var(--sunk);border:1px solid var(--hair);color:var(--ink);font-weight:600}
-.chips button:hover:not(:disabled){border-color:var(--ink3)}
-.chips button.on{background:var(--cobalt-soft);border-color:var(--cobalt);color:var(--cobalt)}
+body:has(#cmd:not([hidden])){padding-bottom:96px}
 @keyframes pulse{50%{box-shadow:0 0 0 6px #D0830022}}
 @keyframes pulseb{50%{box-shadow:0 0 0 6px #2747E022}}
 @keyframes grow{from{transform:scaleX(0)}}
+.launch{position:fixed;right:24px;bottom:22px;z-index:20;display:flex;flex-direction:column;align-items:flex-end;gap:12px}
+.lpill{display:inline-flex;align-items:center;gap:10px;max-width:min(460px,calc(100vw - 48px));padding:12px 14px 12px 18px;border-radius:999px;background:var(--ink);color:#fff;font-weight:700;font-size:15px;box-shadow:0 18px 40px -16px #0F1A3399}
+.lpill span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.lpill kbd{font-family:var(--mono);font-size:12px;padding:1px 7px;border-radius:6px;background:#FFFFFF24}
+.ldot{width:8px;height:8px;border-radius:50%;background:#8FA0FF;flex:none}
+.launch.busy .ldot{background:#fff;animation:beat 1.6s ease-in-out infinite}.launch.you .ldot{background:var(--amber)}.launch.busy kbd{display:none}
+.lpanel{width:min(460px,calc(100vw - 32px));max-height:min(72vh,680px);overflow:auto;background:var(--sheet);border-radius:22px;box-shadow:0 0 0 1px var(--hair),0 30px 70px -28px #0F1A3380;padding:20px 20px 14px;transform-origin:bottom right;animation:lopen .18s ease-out}
+.lhead{display:flex;align-items:center;justify-content:space-between}.lhead h2{font-family:var(--display);font-size:22px;font-weight:600;letter-spacing:-.02em}
+.lx{width:34px;height:34px;border-radius:50%;color:var(--ink2)}.lx:hover{background:var(--sunk)}
+.lask{display:flex;gap:8px;margin-top:14px}.lask .btn{flex:none}
+.lask input{flex:1;min-width:0;font:inherit;font-size:15px;padding:11px 14px;border-radius:12px;border:1.5px solid var(--hair2);background:var(--sunk);color:var(--ink)}
+.lask input:focus{outline:none;border-color:var(--cobalt);background:var(--sheet)}
+.lnote{margin-top:6px;font-size:13px;color:var(--red)}.lnote:empty{display:none}
+.tg{margin-top:16px}.tg h3{font-size:13px;font-weight:700;color:var(--ink3);margin-bottom:4px}
+.trow{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;padding:9px 12px;margin:0 -12px;border-radius:14px}
+.trow:hover{background:var(--sunk)}.trow.on{background:var(--cobalt-soft)}
+.tgo{display:block;text-align:left;min-width:0;padding:0;background:none}.tgo:disabled{opacity:.5;cursor:not-allowed}
+.tl{display:block;font-weight:600;font-size:15px;color:var(--ink)}
+.to{display:flex;align-items:center;gap:7px;margin-top:2px;font-size:13px;color:var(--ink2)}
+.to::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--ink3);flex:none}
+.g-pay .to::before{background:var(--cobalt)}.g-ask .to::before{background:var(--amber)}.g-refuse .to::before{background:var(--red)}
+.tside{text-align:right;display:grid;justify-items:end;gap:1px}
+.tamt{font-weight:700;font-size:14px;font-variant-numeric:tabular-nums}.tshop{font-size:12px;color:var(--ink3)}
+.tpre{font-size:12.5px;font-weight:600;color:var(--cobalt);padding:0;background:none}.tpre:hover{text-decoration:underline}
+.said{margin-top:14px;padding:12px 14px;border-radius:14px;background:var(--sunk);font-size:15px;color:var(--ink2)}.said b{color:var(--ink);margin-right:6px}
+@media (max-width:640px){.launch{right:12px;left:12px;bottom:12px}.lpanel{width:100%}}
 @keyframes spin{to{transform:rotate(360deg)}}
+@keyframes lopen{from{opacity:0;transform:translateY(8px) scale(.98)}}
 @keyframes land{from{transform:scale(.3);opacity:0}}
 @keyframes rail{from{transform:scaleY(0)}}
 @keyframes beat{50%{transform:scale(.55);opacity:.55}}
@@ -248,7 +266,6 @@ main[data-locked]{display:block}main[data-locked] .ribbon{padding:20px;border-ra
 .facts{grid-template-columns:minmax(0,1fr)}.go .btn{flex:1 1 100%}.timer{margin-left:0}
 .slip{margin-left:0;padding:22px 18px}.slip li{grid-template-columns:20px minmax(0,1fr)}.slip li span,.slip li a{grid-column:2}
 .stamp{width:64px;height:64px;right:10px;top:10px}
-.cmd{bottom:12px;padding:8px 8px 8px 14px}.cmd .state{display:none}
 }
 `;
 
@@ -296,7 +313,7 @@ export function ownerPageHtml(token: string | undefined, agentName: string, wall
 </div><aside class="rules" id="rules" aria-label="Your rules"></aside></div>
 </div>
 </main>
-<div class="cmd" id="cmd" hidden><b id="cmdLab">Ask ${a}</b><button class="dry" id="dryBtn" aria-pressed="false" title="Check a task against your rules without buying anything">Preview</button><div class="chips" id="tasks" role="group" aria-label="Tasks you can give ${a}"></div><span class="state" id="feed" aria-live="polite"></span></div>
+<div class="launch" id="cmd" hidden><div class="lpanel" id="askPanel" role="dialog" aria-labelledby="askTitle" hidden><div class="lhead"><h2 id="askTitle">Ask ${a}</h2><button class="lx" id="askClose" aria-label="Close">✕</button></div><form class="lask" id="askForm" hidden><label class="vh" for="askText">Tell ${a} what to buy</label><input id="askText" maxlength="300" autocomplete="off" placeholder="Tell ${a} what to buy, in your own words"><button class="btn blue" type="submit">Ask</button></form><p class="lnote" id="askNote" role="status" aria-live="polite"></p><div id="tasks"></div></div><button class="lpill" id="askBtn" aria-expanded="false" aria-controls="askPanel"><i class="ldot" aria-hidden="true"></i><span id="feed" aria-live="polite">Ask ${a}</span><kbd aria-hidden="true">/</kbd></button></div>
 ${walletBundle ? '<script src="/owner-wallet.js"></script>' : ""}
 <script>
 let TOKEN = ${JSON.stringify(token ?? null)};
@@ -404,7 +421,7 @@ function renderHealth() {
   setHTML("health", lines.length ? '<section class="health"><b>' + (H.length ? "Something outside Signet is not answering." : A + " cannot pay right now.") + '</b><ul>' + lines.map((l) => "<li>" + esc(l) + "</li>").join("") + '</ul>' + (H.length ? '<p>' + A + ' refuses rather than guess, and never pays for the same order twice. Nothing for you to fix: try again in a minute.</p>' : "") + '</section>' : "");
 }
 function ago(iso) { const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000)); return s < 60 ? s + " seconds ago" : Math.round(s / 60) + " minutes ago"; }
-let closedRun = null, showNow = false, dry = false;
+let closedRun = null, showNow = false;
 /** What the task card showed last (per run), so a re-render animates only what changed. */
 let trail = null;
 /** The proof mark beside each step's Concordium part: Signet's ring. */
@@ -482,9 +499,9 @@ function renderNow() {
   const tag = end ? (bad ? (/^Refused/.test(P.result || "") ? "Refused" : "Not done") : "Done") : A + " is on it";
   const sealed = end && !bad && P.orderId, verify = sealed && S.trustLinks && S.trustLinks[P.orderId];
   setHTML("now", '<section class="card now' + (end ? " end" : "") + (bad ? " bad" : "") + '" aria-label="What ' + A + ' is doing"><div class="nowhead"><span class="tag">' + tag + '</span><span class="secs n">' + (end ? "took " : "") + secs + ' s</span></div>' +
-    '<h2>' + esc(P.task) + '</h2>' + intentLine(P) + '<ol class="steps">' + steps + '</ol>' +
+    '<h2>' + esc(P.task) + '</h2>' + intentLine(P) + (P.said && !end ? '<p class="said"><b>' + A + '</b>' + esc(P.said) + '</p>' : "") + '<ol class="steps">' + (steps || (!end ? '<li class="now"><b aria-hidden="true"></b><span>Reading the signed merchant directory and your rules</span></li>' : "")) + '</ol>' +
     (end ? '<p class="res">' + esc(P.result || "") + '</p>' + fixLine(P) + '<div class="go">' + fixButtons(P) + (sealed ? '<button class="btn ink" data-see="' + esc(P.orderId) + '">See the receipt</button>' : "") + (verify ? '<a class="btn" href="' + esc(verify) + '" target="_blank" rel="noopener">Verify publicly</a>' : "") + '<button class="btn" data-close="' + esc(P.since) + '">Close</button></div>' +
-      (sealed ? nowStamp(justEnded) : "") : "") + '</section>');
+      (sealed ? nowStamp(justEnded) : "") : P.taskId === "ask" ? '<div class="go"><button class="btn" data-cancelask="1">Cancel this request</button></div>' : "") + '</section>');
   // The wait line keeps its place across re-renders: start it as far along as the step already is.
   document.querySelectorAll("#now [data-wait]").forEach((el) => { el.style.animationDuration = el.dataset.dur + "s"; el.style.animationDelay = -((Date.now() - nowAt[el.dataset.wait]) / 1000) + "s"; });
   const cur = P.steps.filter((x) => x.state === "now" || x.state === "you").map((x) => x.text)[0] || (end ? P.result : "");
@@ -675,7 +692,7 @@ function journal() {
   const groups = [];
   for (const r of rows) { const k = dayKey(r[0]); if (!groups.length || groups[groups.length - 1][0] !== k) groups.push([k, []]); groups[groups.length - 1][1].push(r[2]); }
   $("moreBtn").hidden = groups.length <= days;
-  if (!groups.length) return '<p class="empty">Nothing yet. Give ' + AGENT() + ' a task below and every step shows up here.</p>';
+  if (!groups.length) return '<p class="empty">Nothing yet. Press Ask ' + AGENT() + ' (bottom right, or the / key) and every step shows up here.</p>';
   return groups.slice(0, days).map(([k, li]) => '<p class="when">' + (k === today ? "Today" : k === yest ? "Yesterday" : new Date(k).toLocaleDateString([], { day: "numeric", month: "long" })) + '</p><ol class="log">' + li.join("") + '</ol>').join("");
 }
 
@@ -707,9 +724,12 @@ function render() {
   setHTML("orders", journal());
   setHTML("rules", rules());
   $("cmd").hidden = !S.tasks.length;
-  setHTML("tasks", S.tasks.map((x) => '<button data-task="' + esc(x.id) + '"' + (x.running ? ' class="on"' : "") + (S.busy ? " disabled" : "") + ' title="' + esc(x.detail || "") + '">' + esc(x.label) + '</button>').join(""));
-  const last = S.activity[0];
-  $("feed").textContent = S.busy ? S.agentName + " is working on it…" : last && Date.now() - Date.parse(last.at) < 5 * 60e3 ? last.text : "";
+  setHTML("tasks", taskList());
+  $("askForm").hidden = !S.canAsk;
+  const P = S.progress, cur = P && !P.ended && P.steps.filter((x) => x.state === "now" || x.state === "you")[0];
+  $("cmd").classList.toggle("busy", Boolean(S.busy)); $("cmd").classList.toggle("you", Boolean(cur && cur.state === "you"));
+  const pill = S.busy ? (cur ? cur.text.replace(/\\s*\\((?:about )?\\d+(?: to \\d+)? seconds\\)$/, "") : S.agentName + " is working on it") + "…" : "Ask " + S.agentName;
+  if ($("feed").textContent !== pill) $("feed").textContent = pill;
   setHTML("foot", "Read from " + A + "'s own log: " + S.ledger.entries + (S.ledger.entries === 1 ? " entry" : " entries") + ", head <span class=\\"mono\\">" + short(S.ledger.head || "") + "</span>. " + esc(S.network) + ". No personal data is shown or stored here.");
 }
 
@@ -903,6 +923,45 @@ $("signinBtn").onclick = async () => {
   $("signinBtn").disabled = false;
 };
 $("signoutBtn").onclick = async () => { await fetch("/api/signout", { method: "POST" }).catch(() => {}); locked(); };
+/** The Ask panel's tasks, grouped by what Signet will do, each with its expected outcome, shop and list price. */
+const GROUPS = { "Everyday": "g-pay", "Needs you": "g-ask", "Should be refused": "g-refuse", "After delivery": "", "Other agents": "" };
+function taskList() {
+  const groups = Object.keys(GROUPS).concat(S.tasks.map((x) => x.group || "Everyday").filter((g) => !(g in GROUPS)));
+  return [...new Set(groups)].map((g) => {
+    const ts = S.tasks.filter((x) => (x.group || "Everyday") === g);
+    if (!ts.length) return "";
+    return '<section class="tg ' + (GROUPS[g] || "") + '"><h3>' + esc(g) + '</h3>' + ts.map((x) =>
+      '<div class="trow' + (x.running ? " on" : "") + '"><button class="tgo" data-task="' + esc(x.id) + '"' + (S.busy ? " disabled" : "") + ' title="' + esc(x.detail || "") + '"><span class="tl">' + esc(x.label) + '</span>' +
+      (x.outcome ? '<span class="to">' + esc(x.outcome) + '</span>' : "") + '</button><span class="tside">' +
+      (x.amount ? '<span class="tamt">' + num(x.amount) + '</span>' : "") + (x.shop ? '<span class="tshop">' + esc(x.shop) + '</span>' : "") +
+      (x.id !== "external" ? '<button class="tpre" data-preview="' + esc(x.id) + '"' + (S.busy ? " disabled" : "") + ' title="Check it against your rules without buying">Preview</button>' : "") + '</span></div>').join("") + '</section>';
+  }).join("");
+}
+const panelOpen = () => !$("askPanel").hidden;
+function openPanel() {
+  $("askPanel").hidden = false; $("askBtn").setAttribute("aria-expanded", "true"); $("askNote").textContent = "";
+  const f = S && S.canAsk && !S.busy ? $("askText") : document.querySelector("#tasks .tgo:not(:disabled)");
+  if (f) f.focus();
+}
+function closePanel() { $("askPanel").hidden = true; $("askBtn").setAttribute("aria-expanded", "false"); }
+$("askBtn").onclick = (e) => { e.stopPropagation(); panelOpen() ? closePanel() : openPanel(); };
+$("askClose").onclick = () => { closePanel(); $("askBtn").focus(); };
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && panelOpen()) { closePanel(); $("askBtn").focus(); return; }
+  const t = e.target, typing = t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
+  if (e.key === "/" && !typing && !e.metaKey && !e.ctrlKey && !$("cmd").hidden && !panelOpen()) { e.preventDefault(); openPanel(); }
+});
+document.addEventListener("click", (e) => { if (panelOpen() && !e.target.closest("#cmd")) closePanel(); });
+$("askForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const text = $("askText").value.trim();
+  if (!text) return;
+  try {
+    await post("/api/ask", { text });
+    $("askText").value = ""; closePanel(); renderPreview(); showNow = true; closedRun = null;
+  } catch (err) { $("askNote").textContent = err.message; }
+  return load();
+};
 async function post(path, body) {
   const r = await fetch(path, { method: "POST", headers: { "x-signet-owner": TOKEN, "content-type": "application/json" }, body: JSON.stringify(body || {}) });
   const j = await r.json().catch(() => ({}));
@@ -955,20 +1014,17 @@ document.addEventListener("click", async (ev) => {
     if (d) { d.open = true; d.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" }); }
     return;
   }
-  if (el.id === "dryBtn") {
-    dry = !dry; el.setAttribute("aria-pressed", String(dry));
-    $("cmdLab").textContent = dry ? "What would " + AGENT() + " do?" : "Ask " + AGENT();
-    $("cmd").classList.toggle("drymode", dry);
-    return;
-  }
   if (el.dataset.unpreview) return renderPreview();
-  if (el.dataset.task && dry && !el.closest(".card")) {
-    const label = el.textContent;
-    try { renderPreview(el.dataset.task, label, await post("/api/preview/" + encodeURIComponent(el.dataset.task))); } catch (e) { $("msg").textContent = e.message; }
+  if (el.dataset.preview) {
+    const t = S.tasks.find((x) => x.id === el.dataset.preview);
+    closePanel();
+    try { renderPreview(el.dataset.preview, t ? t.label : el.dataset.preview, await post("/api/preview/" + encodeURIComponent(el.dataset.preview))); } catch (e) { $("msg").textContent = e.message; }
+    const pv = document.querySelector("#preview .card"); if (pv) pv.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
     return;
   }
+  if (el.dataset.cancelask) { el.disabled = true; try { await post("/api/ask/cancel"); } catch (e) { $("msg").textContent = e.message; } return load(); }
   if (el.dataset.task) {
-    renderPreview();
+    closePanel(); renderPreview();
     el.disabled = true; showNow = true; closedRun = null;
     try { await post("/api/tasks/" + encodeURIComponent(el.dataset.task)); } catch (e) { $("msg").textContent = e.message; }
     return load();

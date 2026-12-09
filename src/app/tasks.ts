@@ -3,20 +3,26 @@ import type { CatalogItem } from "../seller/merchant.js";
 import { money, reasonList } from "../owner/words.js";
 import { strongFor } from "../core/consent.js";
 
-/** What the owner can ask the agent to do from the owner page; each shows one part of Signet. */
+/** Where a task sits in the owner page's Ask panel: grouped by what Signet will do with it. */
+export const TASK_GROUPS = ["Everyday", "Needs you", "Should be refused", "After delivery", "Other agents"] as const;
+
+/**
+ * What the owner can ask the agent to do from the owner page; each shows one part of Signet. `outcome` is what
+ * the owner should expect (the page shows it before the task runs, the trail then proves it).
+ */
 export const TASKS = [
-  { id: "groceries", label: "Buy bread and milk", detail: "Inside your limits: paid without asking you" },
-  { id: "eggs7", label: "Buy 7 boxes of eggs", detail: "Over the per-payment limit: asks you first" },
-  { id: "wine", label: "Buy a bottle of wine", detail: "Age-restricted: asks you to prove you are 18+" },
-  { id: "champagne", label: "Buy a bottle of champagne", detail: "A big purchase: you approve in your wallet, then confirm as a verified person in the ID app" },
-  { id: "cigarettes", label: "Buy cigarettes", detail: "A category you blocked: refused" },
-  { id: "lookalike", label: "Buy bread from a lookalike FreshMart", detail: "A cloned shop with FreshMart's name, badge and prices, paid to another account: refused before anything is signed" },
-  { id: "short", label: "Buy 2 boxes of eggs (1 arrives)", detail: "Short delivery: you approve a refund request" },
-  { id: "compare", label: "Compare prices (pays PriceCheck per use)", detail: "Agent to agent, metered: Moss holds up to 5 comparisons, uses 2, and pays only for those" },
-  { id: "pod", label: "Order 2 veg boxes from FarmBox (1 arrives)", detail: "Pay on delivery: the money is held in a lock, and Moss pays only for what arrives" },
-  { id: "bargain", label: "Buy a fruit basket at MarketStall (Moss bargains)", detail: "Negotiation in code: up to 3 signed counter-offers, never above the first price" },
-  { id: "hire", label: "Hire a sub-agent for groceries", detail: "Delegation: Moss hands Scout 15 a day, set aside on chain from your 50; Scout shops" },
-  { id: "external", label: "Let your external agent buy bread", detail: "An agent that is an Ethereum key, bound to your account in CIS-8, pays under your mandate" },
+  { id: "groceries", group: "Everyday", shop: "FreshMart", outcome: "Pays on its own", label: "Buy bread and milk", detail: "Inside your limits: paid without asking you" },
+  { id: "bargain", group: "Everyday", shop: "MarketStall", outcome: "Bargains, never above the first price", label: "Buy a fruit basket at MarketStall (Moss bargains)", detail: "Negotiation in code: up to 3 signed counter-offers, never above the first price" },
+  { id: "eggs7", group: "Needs you", shop: "FreshMart", outcome: "Asks you in your wallet", label: "Buy 7 boxes of eggs", detail: "Over the per-payment limit: asks you first" },
+  { id: "wine", group: "Needs you", shop: "FreshMart", outcome: "Asks you to prove you are 18+", label: "Buy a bottle of wine", detail: "Age-restricted: asks you to prove you are 18+" },
+  { id: "champagne", group: "Needs you", shop: "FreshMart", outcome: "Your wallet, then the ID app", label: "Buy a bottle of champagne", detail: "A big purchase: you approve in your wallet, then confirm as a verified person in the ID app" },
+  { id: "cigarettes", group: "Should be refused", shop: "FreshMart", outcome: "Blocked by your rules", label: "Buy cigarettes", detail: "A category you blocked: refused" },
+  { id: "lookalike", group: "Should be refused", shop: "Lookalike FreshMart", outcome: "A fake shop: refused before signing", label: "Buy bread from a lookalike FreshMart", detail: "A cloned shop with FreshMart's name, badge and prices, paid to another account: refused before anything is signed" },
+  { id: "short", group: "After delivery", shop: "FreshMart", outcome: "One arrives: you approve a refund", label: "Buy 2 boxes of eggs (1 arrives)", detail: "Short delivery: you approve a refund request" },
+  { id: "pod", group: "After delivery", shop: "FarmBox", outcome: "Pays only for what arrives", label: "Order 2 veg boxes from FarmBox (1 arrives)", detail: "Pay on delivery: the money is held in a lock, and Moss pays only for what arrives" },
+  { id: "compare", group: "Other agents", shop: "PriceCheck", outcome: "Pays another agent per use", label: "Compare prices (pays PriceCheck per use)", detail: "Agent to agent, metered: Moss holds up to 5 comparisons, uses 2, and pays only for those" },
+  { id: "hire", group: "Other agents", shop: "Scout", outcome: "Hands a sub-agent 15 a day", label: "Hire a sub-agent for groceries", detail: "Delegation: Moss hands Scout 15 a day, set aside on chain from your 50; Scout shops" },
+  { id: "external", group: "Other agents", shop: "FreshMart", outcome: "An Ethereum-key agent pays under your rules", label: "Let your external agent buy bread", detail: "An agent that is an Ethereum key, bound to your account in CIS-8, pays under your mandate" },
 ] as const;
 
 export type TaskId = (typeof TASKS)[number]["id"];
@@ -35,6 +41,27 @@ const ITEMS: Record<TaskId, { sku: string; qty: number }[]> = {
   hire: [],
   external: [],
 };
+
+/** The task's basket at list price (atomic units), from the shops' catalogs; undefined when it has no fixed basket. */
+export function taskTotal(id: string, catalogs: readonly CatalogItem[]): bigint | undefined {
+  const items = id === "external" ? [{ sku: "bread", qty: 1 }] : ITEMS[id as TaskId];
+  if (!items?.length || id === "compare") return undefined;
+  let total = 0n;
+  for (const it of items) {
+    const c = catalogs.find((x) => x.sku === it.sku);
+    if (!c) return undefined;
+    total += BigInt(c.unitPrice) * BigInt(it.qty);
+  }
+  return total;
+}
+
+/** The task list as the owner page gets it: each task with its list price when it has one. */
+export function quotedTasks<T extends { id: string }>(tasks: readonly T[], catalogs: readonly CatalogItem[]): (T & { amount?: string })[] {
+  return tasks.map((t) => {
+    const total = taskTotal(t.id, catalogs);
+    return total === undefined ? { ...t } : { ...t, amount: total.toString() };
+  });
+}
 
 /**
  * Runs one task end to end: the purchase (merchant checks, mandate, owner approval when needed, payment,

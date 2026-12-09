@@ -6,7 +6,7 @@ import { buildDisputeFile } from "../core/dispute.js";
 import { OwnerConsole, type OwnerBackend } from "../owner/console.js";
 import { checkOwnIdentity, MerchantConsole } from "../seller/console.js";
 import { MOCK_IDP } from "../mock/world.js";
-import { previewTask, runTask, TASKS } from "./tasks.js";
+import { previewTask, quotedTasks, runTask, TASKS } from "./tasks.js";
 import { WalletSignIn } from "../core/signin.js";
 import type { AccountVerifier } from "../core/types.js";
 import { listenMerchant } from "../seller/merchant.js";
@@ -68,6 +68,27 @@ async function hireScout(s: Scenario): Promise<string> {
 }
 
 /** Offline: a mock Concordium; every flow works without keys or a network. */
+/**
+ * The owner page's "ask Moss in your own words": on when the server has model credentials (ANTHROPIC_API_KEY,
+ * or SIGNET_ASK=1 for another credential the Agent SDK resolves); SIGNET_ASK=0 turns it off. The key is never
+ * read here, only whether one is set.
+ */
+const askOn = () => process.env.SIGNET_ASK !== "0" && (Boolean(process.env.ANTHROPIC_API_KEY) || process.env.SIGNET_ASK === "1");
+
+/** Moss's model with Signet's shopping tools only, on one request; what it costs is capped per request. */
+async function askMoss(toolbox: () => Promise<import("../agent/toolbox.js").ShoppingToolbox>, text: string, opts: { onText: (s: string) => void; abort: AbortController }): Promise<string> {
+  const { runClaudeAgent } = await import("../agent/claude.js");
+  const run = await runClaudeAgent(await toolbox(), `The owner asks: ${text}`, {
+    onText: opts.onText,
+    abort: opts.abort,
+    maxTurns: 12,
+    maxBudgetUsd: Number(process.env.SIGNET_ASK_BUDGET_USD ?? 1),
+  });
+  // The summary is shown as the run's result: plain text, one paragraph.
+  const plain = run.summary.replace(/[*#`_]+/g, "").replace(/\s+/g, " ").trim();
+  return plain.length > 600 ? plain.slice(0, 597) + "…" : plain || "Done.";
+}
+
 export async function mockApp(port = 4040): Promise<SignetApp> {
   let page!: OwnerConsole;
   const short: string[] = [];
@@ -102,9 +123,16 @@ export async function mockApp(port = 4040): Promise<SignetApp> {
     badgeStatus: async () => s.world.registry().check(s.signedMandate.mandate.agent).then((v) => ({ active: v.verified, mandateHash: v.mandateHash })),
     agentWallet: async () => ({ address: s.kitAccount.address, asset: "USDR", balance: s.world.balance(s.kitAccount.address, "USDR").toString() }),
     previewTask: (id: string) => previewTask(s.kit, id, CATALOG, { badge: s.shopBadge, name: "FreshMart" }),
+    ask: askOn()
+      ? (text, opts) =>
+          askMoss(async () => {
+            const { ShoppingToolbox } = await import("../agent/toolbox.js");
+            return new ShoppingToolbox({ buyer: s.kit, directory: s.directory, web: { pages: [], inbox: [] }, ledger: s.kitLedger, actor: s.kitBadge });
+          }, text, opts)
+      : undefined,
     stop: async () => (s.stopKit(), undefined),
     resume: async () => (s.restoreKit(), undefined),
-    tasks: [...TASKS],
+    tasks: quotedTasks(TASKS, [...CATALOG, ...FARM_BOX.catalog, ...MARKET_STALL.catalog]),
     runTask: (id) =>
       runTask(s.kit, s.shopUrl, id, {
         shortNext: (on) => (on ? short.push("eggs", "vegbox") : short.splice(0)),
@@ -186,7 +214,7 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
   // Live: no data agent runs on testnet yet, so the agent-to-agent task is offered offline only. The external
   // agent's task is offered once its key and mandate are set up (npm run external-agent).
   const offline = ["compare", "pod", "bargain", "hire", ...(withExternal ? [] : ["external"])];
-  const backend = { agentName: process.env.AGENT_NAME ?? "Moss", network: "Concordium testnet", decimals: 6, tasks: TASKS.filter((t) => !offline.includes(t.id)) } as OwnerBackend;
+  const backend = { agentName: process.env.AGENT_NAME ?? "Moss", network: "Concordium testnet", decimals: 6, tasks: quotedTasks(TASKS.filter((t) => !offline.includes(t.id)), CATALOG) } as OwnerBackend;
   // Public: OWNER_PAGE_URL (e.g. https://owner.arnen.ai) turns on wallet sign-in; only the mandate's owner gets in.
   const ownerSignIn = publicSignIn(process.env.OWNER_PAGE_URL, `${backend.agentName}'s owner page`);
   const { telegramFromEnv } = await import("../owner/notify.js");
@@ -220,6 +248,13 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
     agentWallet: async () => ({ address: kit.agent.address, asset: kit.cfg.asset, balance: (await accountBalance(kit.grpc, kit.agent.address, kit.cfg.asset)).toString() }),
     topUpUrl: process.env.SIGNET_TOPUP_URL,
     previewTask: (id: string) => previewTask(kit.buyer, id, CATALOG, { badge: shop.badge, name: shop.name }),
+    ask: askOn()
+      ? (text: string, opts: { onText: (s: string) => void; abort: AbortController }) =>
+          askMoss(async () => {
+            const { ShoppingToolbox } = await import("../agent/toolbox.js");
+            return new ShoppingToolbox({ buyer: kit.buyer, directory: kit.directory, web: { pages: [], inbox: [] }, ledger: kit.ledger, actor: kit.badge, decimals: 6 });
+          }, text, opts)
+      : undefined,
     // Stop and Resume are signed in the owner's wallet from the page; an owner key file is only a fallback.
     stop: sw && owner ? () => sw.stop() : undefined,
     resume: sw && owner ? () => sw.resume() : undefined,

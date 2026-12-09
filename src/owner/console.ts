@@ -19,6 +19,9 @@ import { loopbackOnly, mountSignIn, needSession, needSessionAndToken, sessionOf,
 import { money } from "./words.js";
 import { ownerPageHtml } from "./page.js";
 import { progressOf } from "./progress.js";
+
+/** An ask that runs longer than this is cancelled (the model is waiting on nothing a person can answer faster). */
+const ASK_TIME_LIMIT_MS = 6 * 60_000;
 import type { Notify } from "./notify.js";
 import { recentTrouble } from "../core/health.js";
 import { reasonList } from "./words.js";
@@ -51,8 +54,14 @@ export interface OwnerBackend {
   /** Stop and Resume signed in the owner's own wallet: the server plans and dry-runs, the wallet signs. */
   walletTx?: { plan(kind: "stop" | "resume"): Promise<WalletTxPlan>; settle(kind: "stop" | "resume", tx: string): Promise<string> };
   /** Things the owner can ask the agent to do from the page; each run returns a one-line outcome. */
-  tasks?: { id: string; label: string; detail?: string }[];
+  /** Tasks the page offers, grouped by what Signet will do; `amount` is the basket at list price (atomic units). */
+  tasks?: { id: string; label: string; detail?: string; group?: string; shop?: string; outcome?: string; amount?: string }[];
   runTask?(id: string): Promise<string>;
+  /**
+   * The owner's own words to the agent (a language model with Signet's shopping tools only). Present only when
+   * the server has model credentials. `onText` gets the model's narration; `abort` cancels the run.
+   */
+  ask?(text: string, opts: { onText: (s: string) => void; abort: AbortController }): Promise<string>;
   /** "What would the agent do?": a task checked against the owner's rules, with nothing bought or written. */
   previewTask?(id: string): unknown;
   /** The order's signed dispute file (with the merchant's receipt proof and clearing record). Default: unsigned, from the ledger alone. */
@@ -151,7 +160,9 @@ export class OwnerConsole implements PresentationWallet {
   private seal?: { at: number; v: Promise<PublicSeal> };
   private wallet?: { at: number; v: { address: string; balance: string; asset: string } | { unreadable: true } };
   /** The last task the owner gave, kept after it ends so the page can show how it went. */
-  private run?: { task: string; taskId: string; since: string; ended?: string; result?: string; ok?: boolean };
+  private run?: { task: string; taskId: string; since: string; ended?: string; result?: string; ok?: boolean; said?: string };
+  /** Cancels the running ask, if one is running. */
+  private askAbort?: AbortController;
 
   constructor(
     private readonly b: OwnerBackend,
@@ -266,34 +277,32 @@ export class OwnerConsole implements PresentationWallet {
       const t = this.b.tasks?.find((x) => x.id === req.params.id);
       if (!t || !this.b.runTask) return res.status(404).json({ error: "unknown_task" });
       if (this.running) return res.status(409).json({ error: "busy" });
-      this.running = t.id;
-      this.runningSince = new Date().toISOString();
-      const run: NonNullable<OwnerConsole["run"]> = { task: t.label, taskId: t.id, since: this.runningSince };
-      this.run = run;
-      this.note(`You asked ${this.b.agentName}: ${t.label}.`);
-      const end = (result: string, ok: boolean) => Object.assign(run, { ended: new Date().toISOString(), result, ok });
-      this.b
-        .runTask(t.id)
-        .then((r) => {
-          // Money moved in this run: never "Not done", whatever the wording says about what followed.
-          const paid = this.allLedgers().some((l) => l.all.some((e) => e.type === "payment_settled" && e.ts >= run.since));
-          const ok = paid || !/refused|declined|not /i.test(r);
-          this.note(r, ok ? "ok" : "bad");
-          end(r, ok);
-        })
-        .catch((e) => {
-          const r = `${t.label}: failed (${String((e as Error).message ?? e).slice(0, 120)}).`;
-          this.note(r, "bad");
-          end(r, false);
-        })
-        .finally(() => {
-          // An approval this task raised cannot outlive it (the agent has stopped waiting for it).
-          for (const p of [...this.pending.values()]) if (p.asked?.at === run.since && this.pending.delete(p.id)) p.done({});
-          this.running = undefined;
-          this.wallet = undefined;
-          void this.agentWallet();
-        });
+      const runTask = this.b.runTask.bind(this.b);
+      this.startRun(t.label, t.id, `You asked ${this.b.agentName}: ${t.label}.`, () => runTask(t.id));
       res.json({ started: true });
+    });
+    // The owner's own words: the model chooses among signed offers; Signet checks every payment exactly as for a task.
+    app.post("/api/ask", guard, (req, res) => {
+      if (!this.b.ask) return res.status(404).json({ error: "ask_unavailable" });
+      const text = typeof req.body?.text === "string" ? req.body.text.replace(/\s+/g, " ").trim() : "";
+      if (text.length < 2 || text.length > 300) return res.status(400).json({ error: "Say what to buy in 2 to 300 characters." });
+      if (this.running) return res.status(409).json({ error: "busy" });
+      const ask = this.b.ask.bind(this.b);
+      const abort = new AbortController();
+      this.askAbort = abort;
+      const timer = setTimeout(() => abort.abort(), ASK_TIME_LIMIT_MS);
+      this.startRun(`“${text}”`, "ask", `You asked ${this.b.agentName}: “${text}”.`, () =>
+        ask(text, { abort, onText: (s) => this.run && (this.run.said = s.replace(/\s+/g, " ").slice(0, 400)) }).finally(() => {
+          clearTimeout(timer);
+          if (this.askAbort === abort) this.askAbort = undefined;
+        }),
+      );
+      res.json({ started: true });
+    });
+    app.post("/api/ask/cancel", guard, (_req, res) => {
+      if (!this.askAbort) return res.status(409).json({ error: "nothing_to_cancel" });
+      this.askAbort.abort();
+      res.json({ cancelled: true });
     });
     // The agent's Web Bot Auth key directory: the URL its Signature-Agent header names (a public host serves
     // the same response in production; this one is for the local run and tests).
@@ -382,12 +391,13 @@ export class OwnerConsole implements PresentationWallet {
       canStop: Boolean(this.b.stop),
       walletStop: Boolean(this.b.walletTx) && this.walletBundle() !== undefined,
       tasks: (this.b.tasks ?? []).map((t) => ({ ...t, running: this.running === t.id })),
+      canAsk: Boolean(this.b.ask),
       busy: Boolean(this.running),
       wallet,
       health: recentTrouble(),
       topUpUrl: this.b.topUpUrl && /^https:\/\//.test(this.b.topUpUrl) ? this.b.topUpUrl : undefined,
       progress: this.run
-        ? progressOf(this.run, this.allLedgers().flatMap((l) => l.all), { decimals: this.b.decimals, waitingForOwner: this.pending.size > 0, explorer: this.b.explorer })
+        ? { ...progressOf(this.run, this.allLedgers().flatMap((l) => l.all), { decimals: this.b.decimals, waitingForOwner: this.pending.size > 0, explorer: this.b.explorer }), said: this.run.said }
         : undefined,
       approvals: [...this.pending.values()].map(({ done: _d, ...p }) => p),
       activity: this.activity.slice(-12).reverse(),
@@ -521,6 +531,37 @@ export class OwnerConsole implements PresentationWallet {
     if (c.kind === "refund") return `refund request to ${c.merchant ?? "the merchant"}${amount}`;
     if (c.kind === "person") return `ID app confirmation for ${c.merchant ?? "a merchant"}${amount}`;
     return `${c.merchant ?? "a merchant"}${amount}`;
+  }
+
+
+  /** Runs one task or ask as "the run" the page follows; its outcome is noted and approvals it raised are closed. */
+  private startRun(task: string, taskId: string, asked: string, go: () => Promise<string>) {
+    this.running = taskId;
+    this.runningSince = new Date().toISOString();
+    const run: NonNullable<OwnerConsole["run"]> = { task, taskId, since: this.runningSince };
+    this.run = run;
+    this.note(asked);
+    const end = (result: string, ok: boolean) => Object.assign(run, { ended: new Date().toISOString(), result, ok });
+    go()
+      .then((r) => {
+        // Money moved in this run: never "Not done", whatever the wording says about what followed.
+        const paid = this.allLedgers().some((l) => l.all.some((e) => e.type === "payment_settled" && e.ts >= run.since));
+        const ok = paid || !/refused|declined|not /i.test(r);
+        this.note(r, ok ? "ok" : "bad");
+        end(r, ok);
+      })
+      .catch((e) => {
+        const r = `${task}: failed (${String((e as Error).message ?? e).slice(0, 120)}).`;
+        this.note(r, "bad");
+        end(r, false);
+      })
+      .finally(() => {
+        // An approval this run raised cannot outlive it (the agent has stopped waiting for it).
+        for (const p of [...this.pending.values()]) if (p.asked?.at === run.since && this.pending.delete(p.id)) p.done({});
+        this.running = undefined;
+        this.wallet = undefined;
+        void this.agentWallet();
+      });
   }
 
   private note(text: string, tone?: "ok" | "bad") {

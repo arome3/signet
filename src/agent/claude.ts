@@ -82,7 +82,15 @@ export function signetMcpServer(tb: ShoppingToolbox, calls: AgentRun["toolCalls"
   });
 }
 
-export async function runClaudeAgent(tb: ShoppingToolbox, task: string, opts: { model?: string; maxTurns?: number; onText?: (s: string) => void } = {}): Promise<AgentRun> {
+/**
+ * Runs Moss on one request. `abort` cancels the run (the owner page's Cancel, or a time limit); `maxBudgetUsd`
+ * caps what the model may cost for this one request, on top of the mandate that caps what it may pay.
+ */
+export async function runClaudeAgent(
+  tb: ShoppingToolbox,
+  task: string,
+  opts: { model?: string; maxTurns?: number; onText?: (s: string) => void; abort?: AbortController; maxBudgetUsd?: number } = {},
+): Promise<AgentRun> {
   const model = opts.model ?? process.env.SIGNET_AGENT_MODEL ?? DEFAULT_AGENT_MODEL;
   const calls: AgentRun["toolCalls"] = [];
   const denied: string[] = [];
@@ -100,6 +108,8 @@ export async function runClaudeAgent(tb: ShoppingToolbox, task: string, opts: { 
       persistSession: false,
       permissionMode: "dontAsk",
       maxTurns: opts.maxTurns ?? 16,
+      ...(opts.abort ? { abortController: opts.abort } : {}),
+      ...(opts.maxBudgetUsd ? { maxBudgetUsd: opts.maxBudgetUsd } : {}),
       canUseTool: async (name) => {
         denied.push(name);
         return { behavior: "deny", message: "Only Signet's shopping tools are available." };

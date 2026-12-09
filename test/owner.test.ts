@@ -83,6 +83,55 @@ describe("owner page", () => {
     expect(Date.parse(a.expiresAt) - Date.parse(a.at)).toBe(10 * 60_000);
   });
 
+  it("asks the agent in the owner's words: one run at a time, narration shown, cancellable, off without a model", async () => {
+    s = await buildMockScenario({ credential: true });
+    let release!: () => void;
+    let sawAbort = false;
+    c = new OwnerConsole({
+      agentName: "Kit",
+      network: "test",
+      decimals: 6,
+      mandate: s.signedMandate,
+      ledger: () => s.kitLedger,
+      credentialStatus: async () => "active",
+      tasks: [{ id: "groceries", label: "Buy bread and milk" }],
+      runTask: async () => "done",
+      ask: async (text, { onText, abort }) => {
+        onText(`Looking for: ${text}`);
+        abort.signal.addEventListener("abort", () => ((sawAbort = true), release()));
+        await new Promise<void>((r) => (release = r));
+        return sawAbort ? "Cancelled before buying anything." : "Bought it.";
+      },
+    });
+    const url = await c.start(0);
+    const token = /let TOKEN = "([0-9a-f]+)"/.exec(await (await fetch(url)).text())![1];
+    const post = (p: string, body?: unknown) => fetch(`${url}${p}`, { method: "POST", headers: { "x-signet-owner": token, "content-type": "application/json" }, body: JSON.stringify(body ?? {}) });
+    expect((await fetch(`${url}/api/ask`, { method: "POST", headers: { "content-type": "application/json" }, body: '{"text":"bread"}' })).status).not.toBe(200);
+    expect((await post("/api/ask", { text: "x" })).status).toBe(400);
+    expect((await post("/api/ask", { text: "two loaves of sourdough" })).status).toBe(200);
+    // One run at a time: a task or a second ask waits.
+    expect((await post("/api/tasks/groceries")).status).toBe(409);
+    expect((await post("/api/ask", { text: "milk" })).status).toBe(409);
+    const busy = await c.state();
+    expect(busy.canAsk).toBe(true);
+    expect(busy.progress?.taskId).toBe("ask");
+    expect(busy.progress?.said).toBe("Looking for: two loaves of sourdough");
+    expect((await post("/api/ask/cancel")).status).toBe(200);
+    await new Promise((r) => setTimeout(r, 20));
+    const after = await c.state();
+    expect(sawAbort).toBe(true);
+    expect(after.progress?.ended).toBeTruthy();
+    expect(after.progress?.result).toBe("Cancelled before buying anything.");
+    expect((await post("/api/ask/cancel")).status).toBe(409);
+    c.close();
+    // No model on the server: the page offers tasks only.
+    c = consoleFor(s);
+    const u2 = await c.start(0);
+    const t2 = /let TOKEN = "([0-9a-f]+)"/.exec(await (await fetch(u2)).text())![1];
+    expect((await c.state()).canAsk).toBe(false);
+    expect((await fetch(`${u2}/api/ask`, { method: "POST", headers: { "x-signet-owner": t2, "content-type": "application/json" }, body: '{"text":"bread please"}' })).status).toBe(404);
+  });
+
   it("Stop needs the page's token, then every merchant refuses the agent until Resume", async () => {
     s = await buildMockScenario({ credential: true });
     c = consoleFor(s);
