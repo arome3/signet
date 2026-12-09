@@ -248,7 +248,7 @@ export function evaluateChain(
   levels: Mandate[],
   intent: PaymentIntent,
   /** The PAYER's own figures: its spending today plus its own valid reservations, and its recent payments. */
-  payer: { spentToday: bigint; paymentsLastHour?: number; recent?: { amount: bigint; time: number }[] },
+  payer: { spentToday: bigint; paymentsLastHour?: number; recent?: { amount: bigint; time: number }[]; spentTotal?: bigint },
   now = new Date(),
 ): MandateEvaluation {
   const deny: string[] = [];
@@ -259,7 +259,7 @@ export function evaluateChain(
     // Ancestors' budgets are covered by the reservations on the path (checked separately); every level's
     // other rules (categories, merchants, per-payment, expiry, approvals) still apply to this payment.
     const own = k === levels.length - 1;
-    const ev = evaluateMandate(m, intent, own ? payer.spentToday : 0n, now, own ? { paymentsLastHour: payer.paymentsLastHour, recent: payer.recent } : {});
+    const ev = evaluateMandate(m, intent, own ? payer.spentToday : 0n, now, own ? { paymentsLastHour: payer.paymentsLastHour, recent: payer.recent, spentTotal: payer.spentTotal } : {});
     first ??= ev;
     if (own) payerEv = ev;
     if (ev.decision === "deny") deny.push(...ev.reasons);

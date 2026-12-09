@@ -5,7 +5,7 @@ import { orderMemo } from "../core/memo.js";
 import { Mutex, withTimeout } from "../core/lock.js";
 import { checkBadgeProof, decodeHeader, encodeHeader, proveBadge } from "../core/challenge.js";
 import { checkMerchantListing, checkPrices, type SignedDirectory } from "../core/directory.js";
-import { checkSignedMandate, evaluateMandate, type Mandate, type MandateEvaluation, mandateHash, type SignedMandate, signSpend, utcDay } from "../core/mandate.js";
+import { checkSignedMandate, evaluateMandate, type Mandate, type MandateEvaluation, mandateHash, type PaymentIntent, type SignedMandate, signSpend, utcDay } from "../core/mandate.js";
 import { checkDelegationChain, delegationAnchorBytes, delegationHash, effectiveMandate, evaluateChain, signDelegation, wideningIssues, type ChainCheck, type Delegation, type SignedDelegation } from "../core/delegation.js";
 import { checkTrackRecord } from "../core/trackrecord.js";
 import { ap2Currency, closePayment, toMinor } from "../core/ap2.js";
@@ -13,7 +13,7 @@ import { checkBond, type LockBook } from "../core/bond.js";
 import { captureAmount, checkHold, HOLD_SCHEME, holdExtraIssues } from "../core/hold.js";
 import { SETTLEMENT_UNKNOWN } from "../core/settlement.js";
 import { agentCounter, MAX_ROUNDS, signCounter } from "../core/negotiation.js";
-import type { AuditLedger } from "../core/ledger.js";
+import type { AuditLedger, LedgerEntry } from "../core/ledger.js";
 import { H, type DigitalDelivery, type MandateHeader, type Order, type Receipt, type ReceiptProof, type SignetOffer } from "../core/protocol.js";
 import { receiptBody } from "../core/receipt.js";
 import { verifySigned } from "../core/signing.js";
@@ -218,6 +218,15 @@ export class SignetBuyer {
     return { chain: [...own, signed], issues: [], anchorTx };
   }
 
+  /**
+   * What the owner's rules would say about a purchase right now, without shopping: nothing is reserved,
+   * written to the ledger or sent. The owner page's "What would Moss do?" uses it; the real purchase
+   * still checks everything again (the shop's badge, the signed price, the chain).
+   */
+  whatIf(intent: { merchant: PaymentIntent["merchant"]; amount: bigint; categories: string[]; description: string }): MandateEvaluation {
+    return evaluateMandate(this.mandate, { ...intent, asset: this.mandate.asset }, this.spentToday() + this.reservedToday(), new Date(), { paymentsLastHour: this.paymentsLastHour(), recent: this.recentPayments(), spentTotal: this.spentTotal() });
+  }
+
   /** This agent's own spend proof, for sub-agents it delegates to (they send it with their payments). */
   async ownSpendProof(): Promise<SpendProof | undefined> {
     return this.mandate.spendFrom ? this.spendProof(this.mandate.spendFrom) : undefined;
@@ -274,6 +283,21 @@ export class SignetBuyer {
    */
   private readonly payLock = new Mutex();
 
+  /**
+   * Paid out under this mandate since it was signed, plus every hold in progress: the total limit's count. Orders
+   * are this mandate's when its check named them (a re-signed mandate starts again from zero, as its spend proof
+   * does on chain). Merchants count the same from chain, so this is the agent refusing early, not the only check.
+   */
+  spentTotal(opts: { settledOnly?: boolean } = {}): bigint {
+    const mine = new Set(this.cfg.ledger.all.filter((e) => e.type === "mandate_check" && e.actor === this.cfg.badge && e.orderId && e.data?.mandate === this.mandateHash).map((e) => e.orderId!));
+    const paid = this.cfg.ledger.all
+      .filter((e) => e.type === "payment_settled" && e.actor === this.cfg.badge && e.orderId && mine.has(e.orderId) && e.data?.direction !== "in" && e.data?.asset === this.mandate.asset)
+      .reduce((t, e) => t + BigInt(String(e.data.amount)), 0n);
+    let held = 0n;
+    if (!opts.settledOnly) for (const r of this.reservations.values()) if (r.asset === this.mandate.asset) held += r.amount;
+    return paid + held;
+  }
+
   /** Amount held for purchases in progress today (excluding `except`). */
   reservedToday(except?: string): bigint {
     const day = utcDay();
@@ -282,10 +306,11 @@ export class SignetBuyer {
     return sum;
   }
 
-  async purchase(merchantUrl: string, items: { sku: string; qty: number }[]): Promise<PurchaseOutcome> {
+  /** `via`: the connected app that asked for this purchase (owner page "Connect an app"), kept in the agent's log. */
+  async purchase(merchantUrl: string, items: { sku: string; qty: number }[], opts: { via?: string } = {}): Promise<PurchaseOutcome> {
     const hold: Hold = { keep: false };
     try {
-      return await this.purchaseNow(merchantUrl, items, hold);
+      return await this.purchaseNow(merchantUrl, items, hold, opts);
     } finally {
       if (hold.id && !hold.keep) this.reservations.delete(hold.id);
     }
@@ -300,26 +325,46 @@ export class SignetBuyer {
     const account = this.cfg.prover.account;
     const seen = new Set<string>();
     const txs: string[] = [];
-    for (const e of this.cfg.ledger.all) {
+    // Other agents paying from this same account: their transactions count too (only with chain reads, which
+    // keep just the ones this account sent; their actors are not ours, so the actor rule below is waived).
+    const shared = this.cfg.spendReader ? this.payerLedgers.flatMap((l) => l.all.map((e) => ({ e, own: false }))) : [];
+    for (const { e, own } of [...this.cfg.ledger.all.map((e) => ({ e, own: true })), ...shared]) {
+      const mine = (actor: string) => !own || actor === this.cfg.badge;
       // Our payments, our log anchors, and approval-request anchors when our own account paid for them
       // (the chain check below keeps only transactions this account actually sent).
-      const h = e.type === "consent_result" ? e.data.requestAnchorTx : e.type === "clearing" ? e.data.captureTx : e.data.txHash;
+      // A strong approval anchors two requests: the owner's and the verified person's.
+      const hs = e.type === "consent_result" ? [e.data.requestAnchorTx, e.data.personRequestAnchorTx] : [e.type === "clearing" ? e.data.captureTx : e.data.txHash];
       const ours =
-        (e.type === "payment_settled" && e.actor === this.cfg.badge && e.data.direction !== "in") ||
-        (e.type === "payment_unknown" && e.actor === this.cfg.badge) ||
-        (e.type === "clearing" && e.data.event === "captured" && e.actor === this.cfg.badge) ||
-        (e.type === "anchor" && e.actor === this.cfg.badge) ||
-        (e.type === "delegation" && e.actor === this.cfg.badge) ||
-        (e.type === "consent_result" && e.actor === this.cfg.badge);
-      if (!ours || typeof h !== "string" || seen.has(h)) continue;
-      seen.add(h);
-      if (this.cfg.spendReader) {
-        const tx = await this.cfg.spendReader.accountTx(h).catch(() => undefined);
-        if (!tx || tx.sender !== account || tx.blockHeight <= BigInt(from.height)) continue;
+        mine(e.actor) &&
+        ((e.type === "payment_settled" && e.data.direction !== "in") ||
+          e.type === "payment_unknown" ||
+          (e.type === "clearing" && e.data.event === "captured") ||
+          e.type === "anchor" ||
+          e.type === "delegation" ||
+          e.type === "consent_result");
+      if (!ours) continue;
+      for (const h of hs) {
+        if (typeof h !== "string" || seen.has(h)) continue;
+        seen.add(h);
+        if (this.cfg.spendReader) {
+          const tx = await this.cfg.spendReader.accountTx(h).catch(() => undefined);
+          if (!tx || tx.sender !== account || tx.blockHeight <= BigInt(from.height)) continue;
+        }
+        txs.push(h);
       }
-      txs.push(h);
     }
     return { v: 1, account, txs };
+  }
+
+  private readonly payerLedgers: { all: readonly LedgerEntry[] }[] = [];
+
+  /**
+   * Another Signet agent pays from this agent's account (the owner's external agent names it in CIS-8): its
+   * ledger's transactions from this account go into this agent's spend proof, which merchants require to
+   * list everything the account sent since the mandate's spendFrom.
+   */
+  sharePayerWith(ledger: { all: readonly LedgerEntry[] }) {
+    if (ledger !== this.cfg.ledger && !this.payerLedgers.includes(ledger)) this.payerLedgers.push(ledger);
   }
 
   private readonly logViews = new Map<string, LogView>();
@@ -612,7 +657,7 @@ export class SignetBuyer {
     return checkCompanyProof(await fetchCompanyProof(this.f, merchantUrl), { badge: merchant.badge, accounts: [merchant.owner, merchant.agentWallet], businessIssuers: p.businessIssuers }, p.checker);
   }
 
-  private async purchaseNow(merchantUrl: string, items: { sku: string; qty: number }[], hold: Hold): Promise<PurchaseOutcome> {
+  private async purchaseNow(merchantUrl: string, items: { sku: string; qty: number }[], hold: Hold, opts: { via?: string } = {}): Promise<PurchaseOutcome> {
     const { badge, ledger } = this.cfg;
     const nonce = randomHex(16);
 
@@ -622,7 +667,9 @@ export class SignetBuyer {
     const rootBadge = this.cfg.delegation ? root.agent : badge;
     const ext = root.external;
     const own = isExternalAgentId(rootBadge) ? await externalVerdict(rootBadge, ext && keyOf(ext), this.cfg.external?.reader) : await this.cfg.registry.check(rootBadge);
-    const mandateIssues = (await checkSignedMandate(this.cfg.mandate, { agent: rootBadge, owner: own.owner, publishedHash: own.mandateHash }, this.cfg.verifier)).issues;
+    // A badge that could not be read says so, rather than reading as "owner mismatch, not published" (still a refusal).
+    const unreadable = own.issues.some((x) => x === "registry_read_failed" || x === "registry_unreachable");
+    const mandateIssues = unreadable ? [...own.issues] : (await checkSignedMandate(this.cfg.mandate, { agent: rootBadge, owner: own.owner, publishedHash: own.mandateHash }, this.cfg.verifier)).issues;
     if (isExternalAgentId(rootBadge) && !own.verified) mandateIssues.push(...own.issues);
     // External agent: our EVM key must be the one the mandate names, still bound to the owner in CIS-8.
     if (mandateIssues.length === 0 && (ext || isExternalAgentId(rootBadge))) {
@@ -697,7 +744,7 @@ export class SignetBuyer {
       }
     }
     const orderId = offer.order.id;
-    ledger.append({ type: "request", actor: badge, orderId, data: { merchant: offer.merchant.badge, total: offer.order.total, asset: offer.order.asset, categories: offer.order.categories, ...(this.cfg.delegation ? { delegated: this.cfg.delegation.chain.length } : {}), ...(offer.order.promise?.bonded ? { bonded: true } : {}), ...(offer.order.promise?.metered ? { metered: true } : {}), ...(listedTotal ? { negotiatedFrom: listedTotal } : {}) }, privateRecord: offer.order });
+    ledger.append({ type: "request", actor: badge, orderId, data: { merchant: offer.merchant.badge, total: offer.order.total, asset: offer.order.asset, categories: offer.order.categories, ...(this.cfg.delegation ? { delegated: this.cfg.delegation.chain.length } : {}), ...(offer.order.promise?.bonded ? { bonded: true } : {}), ...(offer.order.promise?.metered ? { metered: true } : {}), ...(listedTotal ? { negotiatedFrom: listedTotal } : {}), ...(opts.via ? { via: opts.via.slice(0, 40) } : {}) }, privateRecord: offer.order });
 
     // 2. Verify the merchant: registry verdict + proof it controls the badge + offer integrity.
     const merchant = await this.cfg.registry.check(offer.merchant.badge);
@@ -801,12 +848,12 @@ export class SignetBuyer {
       return { status: "denied", stage: "mandate", reasons: ancestors.issues };
     }
     // Reservation: ancestors' budgets are covered by the reserved slices on our path; we check our own.
-    const judge = (spent: bigint, hour: number, recent: { amount: bigint; time: number }[]) =>
+    const judge = (spent: bigint, hour: number, recent: { amount: bigint; time: number }[], total: bigint) =>
       chain && ancestors && !("issues" in ancestors)
-        ? evaluateChain(chain.levels, intent, { spentToday: spent, paymentsLastHour: hour, recent })
-        : evaluateMandate(this.mandate, intent, spent, new Date(), { paymentsLastHour: hour, recent });
+        ? evaluateChain(chain.levels, intent, { spentToday: spent, paymentsLastHour: hour, recent, spentTotal: total })
+        : evaluateMandate(this.mandate, intent, spent, new Date(), { paymentsLastHour: hour, recent, spentTotal: total });
     const evaluation = await this.reserveLock.run(() => {
-      const ev = judge(this.spentToday() + this.reservedToday(), this.paymentsLastHour(), this.recentPayments());
+      const ev = judge(this.spentToday() + this.reservedToday(), this.paymentsLastHour(), this.recentPayments(), this.spentTotal());
       if (ev.decision !== "deny") {
         this.reservations.set(orderId, { amount, asset: this.mandate.asset, day: utcDay() });
         hold.id = orderId;
@@ -817,6 +864,14 @@ export class SignetBuyer {
     if (evaluation.decision === "deny") {
       const reasons = merchantOk ? evaluation.reasons : [...evaluation.reasons, ...merchantIssues.filter((i) => !evaluation.reasons.includes(i))];
       return { status: "denied", stage: merchantOk ? "mandate" : "merchant", reasons, evaluation };
+    }
+
+    // 3b. Can the account pay at all (balance, allow list, pause)? Checked before the owner is asked, so nobody
+    // approves a payment that cannot happen. Unreadable reads as a refusal (fail closed), as at signing.
+    const cannotPay = await this.cfg.rail.fundsIssue?.(req);
+    if (cannotPay) {
+      ledger.append({ type: "payment_rejected", actor: badge, orderId, data: { reasons: [cannotPay], before: "approval" } });
+      return { status: "denied", stage: "seller", reasons: [cannotPay], evaluation };
     }
 
     // 4. Owner consent when outside the mandate (no lock held while waiting).
@@ -840,7 +895,7 @@ export class SignetBuyer {
         return { status: "denied", stage: "consent", reasons: ["approval_timeout", ...reasons], evaluation };
       }
       // The approval itself (owner signature or wallet proof) is kept privately, for a dispute file.
-      ledger.append({ type: "consent_result", actor: badge, orderId, data: { approved: answer.approved, method: answer.method, textHash: answer.textHash, ...(answer.approver ? { approvers: [answer.approver, ...(answer.quorum ?? []).map((q) => q.approver).filter((a): a is string => typeof a === "string")] } : {}), requestAnchorTx: answer.requestAnchorTx, auditAnchorTx: answer.auditAnchorTx }, privateRecord: answer.approved ? answer : undefined });
+      ledger.append({ type: "consent_result", actor: badge, orderId, data: { approved: answer.approved, method: answer.method, textHash: answer.textHash, ...(answer.approver ? { approvers: [answer.approver, ...(answer.quorum ?? []).map((q) => q.approver).filter((a): a is string => typeof a === "string")] } : {}), requestAnchorTx: answer.requestAnchorTx, auditAnchorTx: answer.auditAnchorTx, ...(answer.personRequestAnchorTx ? { personRequestAnchorTx: answer.personRequestAnchorTx } : {}), ...(answer.person ? { verifiedPerson: true } : {}) }, privateRecord: answer.approved ? answer : undefined });
       if (!answer.approved) return { status: "denied", stage: "consent", reasons: ["owner_declined", ...reasons], evaluation };
       return answer;
     };
@@ -875,7 +930,7 @@ export class SignetBuyer {
       this.payLock.run(async (): Promise<Attempt> => {
         const spentBefore = this.spentToday();
         // This purchase holds a reservation already; count everything else (settled + other holds).
-        const now = judge(spentBefore, Math.max(0, this.paymentsLastHour() - 1), this.recentPayments(Date.now(), orderId));
+        const now = judge(spentBefore, Math.max(0, this.paymentsLastHour() - 1), this.recentPayments(Date.now(), orderId), this.spentTotal({ settledOnly: true }));
         if (now.decision === "deny") return { kind: "done", outcome: { status: "denied", stage: "mandate", reasons: now.reasons, evaluation: now } };
         if (now.decision === "consent" && !consent) return { kind: "needs_approval", reasons: now.reasons };
         const spend = await signSpend({ agent: badge, asset: this.mandate.asset, day: utcDay(), spent: spentBefore.toString(), orderHash: offer.orderHash }, this.cfg.prover);
@@ -888,8 +943,11 @@ export class SignetBuyer {
         try {
           payment = await this.cfg.rail.createPayment(req);
         } catch (e) {
-          ledger.append({ type: "payment_rejected", actor: badge, orderId, data: { reasons: ["payment_not_signed"], error: String((e as Error).message).slice(0, 120) } });
-          return { kind: "done", outcome: { status: "denied", stage: "seller", reasons: ["payment_not_signed"], evaluation: now } };
+          // The rail names why it would not sign (e.g. asset_insufficient_funds): report that, not just "not signed".
+          const why = /refused before signing: ([a-z_]+)/.exec(String((e as Error).message))?.[1];
+          const reasons = why ? [why] : ["payment_not_signed"];
+          ledger.append({ type: "payment_rejected", actor: badge, orderId, data: { reasons, error: String((e as Error).message).slice(0, 120) } });
+          return { kind: "done", outcome: { status: "denied", stage: "seller", reasons, evaluation: now } };
         }
         ledger.append({ type: "payment_signed", actor: badge, orderId, data: { amount: req.amount, asset: req.asset, payTo: req.payTo, network: req.network } });
         const delegation = this.cfg.delegation ? { chain: this.cfg.delegation.chain, spendProofs: await this.cfg.delegation.ancestorSpendProofs() } : undefined;

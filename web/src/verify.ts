@@ -1,6 +1,9 @@
 import { ConcordiumGRPCWebClient } from "@concordium/web-sdk";
 import { ConcordiumAccountVerifier } from "../../src/concordium/account.js";
 import { ConcordiumChainReader } from "../../src/concordium/chain.js";
+import { CIS8_DEFAULT, GrpcExternalKeyReader } from "../../src/concordium/cis8.js";
+import { withFreshReads } from "../../src/concordium/fresh.js";
+import { withReadCache, withReadRetries } from "../../src/concordium/retry.js";
 import type { LiveConfig } from "../../src/concordium/config.js";
 import { ConcordiumCredentialReader } from "../../src/concordium/credential.js";
 import { GrpcAgentRegistry } from "../../src/concordium/registry-grpc.js";
@@ -38,6 +41,17 @@ export const webEd25519: Ed25519Verify = async (pubHex, message, signature) => {
   return crypto.subtle.verify({ name: "Ed25519" }, key, new Uint8Array(signature), new Uint8Array(message));
 };
 
+/**
+ * The browser's chain client, wrapped like the server's (concordium/config.ts): transient failures and rate
+ * limits (the public node answers a burst of reads with HTTP 429) are retried with backoff, finalized reads
+ * are cached, and state reads are pinned to the newest finalized block seen. A read that still fails fails
+ * its check: a retry can turn a flaky "failed" into "passed" only by getting a real answer from the chain.
+ */
+function chainClient(): ConcordiumGRPCWebClient {
+  const grpc = new ConcordiumGRPCWebClient(NETWORK.grpcHost, NETWORK.grpcPort, { timeout: 15000 });
+  return withFreshReads(withReadCache(withReadRetries(grpc, { tries: 5, log: (m) => console.warn(m) })));
+}
+
 export interface VerifyResult {
   verification: ReceiptVerification;
   merchant?: BadgeVerdict;
@@ -45,7 +59,7 @@ export interface VerifyResult {
 }
 
 export async function verifyInBrowser(proof: ReceiptProof): Promise<VerifyResult> {
-  const grpc = new ConcordiumGRPCWebClient(NETWORK.grpcHost, NETWORK.grpcPort, { timeout: 15000 });
+  const grpc = chainClient();
   const registry = new GrpcAgentRegistry(grpc, NETWORK.registry, NETWORK.caip2);
   const chain = new ConcordiumChainReader({ caip2: NETWORK.caip2, network: NETWORK.name } as LiveConfig, grpc);
   const verification = await verifyReceipt(proof, { registry, verifier: new ConcordiumAccountVerifier(grpc), chain });
@@ -60,7 +74,7 @@ export async function verifyInBrowser(proof: ReceiptProof): Promise<VerifyResult
  * which runs in Node; and a ruling counts only for an arbiter the reader names (none is trusted here).
  */
 export async function verifyDisputeInBrowser(file: DisputeFile): Promise<DisputeVerification> {
-  const grpc = new ConcordiumGRPCWebClient(NETWORK.grpcHost, NETWORK.grpcPort, { timeout: 15000 });
+  const grpc = chainClient();
   const registry = new GrpcAgentRegistry(grpc, NETWORK.registry, NETWORK.caip2);
   const chain = new ConcordiumChainReader({ caip2: NETWORK.caip2, network: NETWORK.name } as LiveConfig, grpc);
   return verifyDisputeFile(file, { registry, verifier: new ConcordiumAccountVerifier(grpc), chain });
@@ -71,12 +85,20 @@ export async function verifyDisputeInBrowser(file: DisputeFile): Promise<Dispute
  * credential's status in the payment's own block, and every clearing step, all read from chain here.
  */
 export async function verifyTrustInBrowser(bundle: unknown, expectHash?: string): Promise<TrustCard> {
-  const grpc = new ConcordiumGRPCWebClient(NETWORK.grpcHost, NETWORK.grpcPort, { timeout: 15000 });
+  const grpc = chainClient();
   const registry = new GrpcAgentRegistry(grpc, NETWORK.registry, NETWORK.caip2);
   const chain = new ConcordiumChainReader({ caip2: NETWORK.caip2, network: NETWORK.name } as LiveConfig, grpc);
   return verifyTrustBundle(
     bundle,
-    { registry, verifier: new ConcordiumAccountVerifier(grpc), chain, credentials: new ConcordiumCredentialReader(grpc), witnessVkeys: NETWORK.witnessVkeys, ed25519: webEd25519 },
+    {
+      registry,
+      verifier: new ConcordiumAccountVerifier(grpc),
+      chain,
+      credentials: new ConcordiumCredentialReader(grpc),
+      external: new GrpcExternalKeyReader(grpc, CIS8_DEFAULT.testnet, NETWORK.caip2),
+      witnessVkeys: NETWORK.witnessVkeys,
+      ed25519: webEd25519,
+    },
     expectHash,
   );
 }

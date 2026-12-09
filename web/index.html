@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Signet verifier</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="description" content="Check a Signet receipt or dispute file for an AI agent payment against Concordium, in your browser." />
     <style>
       :root {
@@ -54,6 +55,8 @@
       .muted { color: var(--muted); }
       .small { font-size: 13px; }
       .error { color: var(--bad); background: var(--bad-bg); padding: 10px 12px; border-radius: 8px; }
+      .tampered { color: var(--warn); border: 1px solid var(--warn); padding: 10px 12px; border-radius: 8px; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+      .tampered button { color: inherit; }
       .card { margin-top: 32px; padding: 24px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); }
       .card.good { border-color: color-mix(in srgb, var(--good) 40%, var(--line)); }
       .card.bad { border-color: color-mix(in srgb, var(--bad) 40%, var(--line)); }

@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { AccountAddress, buildAccountSigner, parseWallet, type AccountSigner } from "@concordium/web-sdk";
 import { ConcordiumGRPCNodeClient, credentials } from "@concordium/web-sdk/nodejs";
 import { CONCORDIUM_TESTNET_CAIP2, CONCORDIUM_MAINNET_CAIP2 } from "@x402/concordium";
-import { withReadRetries } from "./retry.js";
+import { withFreshReads } from "./fresh.js";
+import { withReadCache, withReadRetries } from "./retry.js";
 
 export type NetworkName = "testnet" | "mainnet";
 
@@ -57,9 +58,22 @@ function contractRef(v: string): string {
   return `${c.index},${c.subindex}`;
 }
 
+/**
+ * Keep the node connection alive while idle: a merchant waits minutes for an owner's approval on the phone,
+ * and the first reads after that ran into a connection the network had dropped (refusals: spend proof
+ * unverifiable, token decimals lookup failed). A ping a minute is gentle; grpc-js backs off if a server objects.
+ */
+export const GRPC_CHANNEL_OPTIONS = {
+  "grpc.keepalive_time_ms": 60_000,
+  "grpc.keepalive_timeout_ms": 20_000,
+  "grpc.keepalive_permit_without_calls": 1,
+} as const;
+
 export function grpcClient(cfg: LiveConfig): ConcordiumGRPCNodeClient {
   // Reads are retried on transient transport errors; sends never are (see retry.ts).
-  return withReadRetries(new ConcordiumGRPCNodeClient(cfg.grpcHost, cfg.grpcPort, credentials.createSsl(), { timeout: 15000 }));
+  // Immutable reads (finalized transactions, blocks) are answered from memory; see withReadCache.
+  // State reads are pinned to the newest finalized block seen, so a lagging node cannot answer from the past (fresh.ts).
+  return withFreshReads(withReadCache(withReadRetries(new ConcordiumGRPCNodeClient(cfg.grpcHost, cfg.grpcPort, credentials.createSsl(), { timeout: 15000, clientOptions: { ...GRPC_CHANNEL_OPTIONS } }))));
 }
 
 export interface LoadedAccount {
@@ -85,6 +99,12 @@ export function loadWalletExport(path: string): LoadedAccount {
     signer: buildAccountSigner(wallet),
     privateKeyHex: first,
   };
+}
+
+/** A contract instance on the explorer; `contract` is "index,subindex". */
+export function explorerInstance(cfg: LiveConfig, contract: string) {
+  const [i, sub] = contract.split(",");
+  return `https://ccdexplorer.io/${cfg.network}/instance/${i}/${sub}`;
 }
 
 export function explorerTx(cfg: LiveConfig, hash: string) {

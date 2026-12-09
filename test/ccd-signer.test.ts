@@ -16,6 +16,7 @@ import {
 import { Transaction } from "@concordium/web-sdk/transactions";
 import { ConcordiumAccountProver } from "../src/concordium/account.js";
 import { ConcordiumAnchorSink } from "../src/concordium/anchor.js";
+import { ConcordiumProofRequester } from "../src/concordium/proofs.js";
 import { CcdSignerCli, CcdSignerMcp, ccdSignerAccount, parseSignerStatus, signerEnv } from "../src/concordium/ccd-signer.js";
 import { unlockAgentKey } from "../src/live.js";
 import { loadConfig } from "../src/concordium/config.js";
@@ -96,6 +97,22 @@ describe("the agent's key in ccd-signer", () => {
     expect(r.txHash).toBe("aa".repeat(32));
     expect(fake.seen).toEqual([expect.objectContaining({ version: 0 })]);
     expect(sent).toBeDefined();
+  });
+
+  it("approval requests: the agent's CCDVRA anchor is shown to the signer, and the request names that transaction", async () => {
+    // Hosted, the owner's key is not on the server, so the agent anchors the owner's approval request.
+    const fake = new FakeCcdSigner();
+    let sent: unknown;
+    const grpc = {
+      getNextAccountNonce: async () => ({ nonce: SequenceNumber.create(5n) }),
+      sendTransaction: async (t: unknown) => ((sent = t), TransactionHash.fromHexString("bb".repeat(32))),
+    };
+    const requester = new ConcordiumProofRequester(loadConfig({ SIGNET_NETWORK: "testnet" }), grpc as never, { address: ADDRESS, accountAddress: account, signer: new ReviewedAccountSigner(ADDRESS, fake, accountInfo), privateKeyHex: "" });
+    const req = (await requester.create({ resourceId: "signet:order:ab", contextString: "signet-approval:test", issuers: [0, 4], statements: [{ type: "valid_id" }], info: { app: "signet", kind: "approval" } })) as { transactionRef: string };
+    expect(fake.seen).toEqual([expect.objectContaining({ version: 0 })]);
+    expect(JSON.stringify(fake.seen[0].payload)).toMatch(/data/i);
+    expect(sent).toBeDefined();
+    expect(req.transactionRef).toBe("bb".repeat(32));
   });
 
   it("refuses to sign what it was not shown, or a different transaction", async () => {

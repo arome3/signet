@@ -48,6 +48,9 @@ export function approvalContext(a: { agent: string; orderHash: string; merchant:
   return "signet-approve:v1:" + hashOf({ agent: a.agent, orderHash: a.orderHash, merchant: a.merchant, amount: a.amount.toString(), asset: a.asset, textHash: a.textHash });
 }
 
+/** The same approval, confirmed by a verified person (identity credential, ID app): a separate context, so neither proof can stand in for the other. */
+export const personContext = (a: Parameters<typeof approvalContext>[0]) => approvalContext(a).replace(/^signet-approve:v1:/, "signet-person:v1:");
+
 export const ageContext = (threshold: number, orderHash: string) => `signet-age:v1:${threshold}:${orderHash}`;
 export const companyContext = (badge: string) => `signet-company:v1:${badge}`;
 
@@ -135,6 +138,34 @@ export async function checkWalletApproval(
   const subject = r.subjects.find((s) => s.account === expected.owner);
   if (!subject) return { issues: ["approval_not_by_owner"], auditAnchorTx: r.auditAnchorTx };
   return { issues: [], auditAnchorTx: r.auditAnchorTx, subject };
+}
+
+/**
+ * Strong approvals: when a payment is a strong case (see core/consent strongCase), the owner's wallet
+ * approval is joined by a second proof from the ID app: "a person with a valid identity approved exactly
+ * this". It names no account (the ID app answers with identity credentials only, Concordium 7 Dec), so it
+ * never replaces the owner's approval; it adds a verified human to it.
+ */
+export function personSpec(a: Parameters<typeof approvalContext>[0], issuers: number[]): ProofSpec {
+  return { resourceId: orderResource(a.orderHash), contextString: personContext(a), issuers, statements: [{ type: "valid_id" }], source: "identity", info: { app: "signet", kind: "person", order: a.orderHash } };
+}
+
+/** Is this presentation a verified person (trusted issuer, valid ID) confirming exactly this approval? */
+export async function checkPersonApproval(
+  person: { request: unknown; presentation: unknown },
+  expected: Parameters<typeof approvalContext>[0],
+  checker: PresentationChecker,
+): Promise<{ issues: string[]; auditAnchorTx?: string; issuer?: number }> {
+  const v = readRequest(person.request);
+  if (!v) return { issues: ["person_request_malformed"] };
+  if (v.resourceId !== orderResource(expected.orderHash) || v.contextString !== personContext(expected)) return { issues: ["person_context_mismatch"] };
+  if (!v.anchorTx) return { issues: ["person_request_not_anchored"] };
+  const r = await checked(checker, person.request, person.presentation, { app: "signet", kind: "person", order: expected.orderHash });
+  if (!r.ok) return { issues: ["person_proof_invalid"] };
+  const accepted = new Set(v.claims.flatMap((c) => c.issuers.map(issuerIndex)));
+  const s = r.subjects.find((x) => accepted.has(x.issuer));
+  if (!s) return { issues: ["person_issuer_not_accepted"], auditAnchorTx: r.auditAnchorTx };
+  return { issues: [], auditAnchorTx: r.auditAnchorTx, issuer: s.issuer };
 }
 
 // ---- Verify & Pay (age) ---------------------------------------------------------------------------

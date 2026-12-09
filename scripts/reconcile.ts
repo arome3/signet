@@ -9,6 +9,7 @@
  */
 import { existsSync } from "node:fs";
 import { CATALOG } from "../demo/scenario.js";
+import { listenMerchant } from "../src/seller/merchant.js";
 
 if (existsSync(".env")) process.loadEnvFile(".env");
 process.env.SIGNET_CLEARING ??= "1";
@@ -20,7 +21,7 @@ if (!orderId || !/^(0x)?[0-9a-f]{64}$/i.test(txHash ?? "")) {
 const { liveBuyer, liveMerchant } = await import("../src/live.js");
 const shop = liveMerchant(CATALOG);
 const port = Number(process.env.MERCHANT_PORT ?? 4021);
-const server = shop.app.listen(port, "127.0.0.1");
+const server = await listenMerchant(shop.app, port, "127.0.0.1");
 const kit = liveBuyer();
 const merchantUrl = process.env.MERCHANT_URL ?? `http://127.0.0.1:${port}`;
 try {

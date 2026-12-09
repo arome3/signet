@@ -125,6 +125,27 @@ describe("trust card (GET /r/<receipt-hash>, checked like the public verifier do
     expect(failed(await verifyTrustBundle(greedy, deps()))).toEqual(expect.arrayContaining(["clearing.capture_on_chain:capture_does_not_match"]));
   }, 30_000);
 
+  it("an external (EVM key) agent: its CIS-8 binding stands in for the badge and, unchanged since the payment, for the credential", async () => {
+    s = await buildMockScenario({ witness: true, externalAgent: {} });
+    const b = s.base!;
+    const o = await b.buyer.purchase(s.shopUrl, [{ sku: "bread", qty: 1 }]);
+    expect(o.status).toBe("paid");
+    if (o.status !== "paid") return;
+    const bundle = await bundleFor(o.receipt);
+    const ext = { external: s.world.externalKeyReader() };
+    const card = await verifyTrustBundle(bundle, deps(ext), hashOf(o.receipt));
+    expect(failed(card)).toEqual([]);
+    expect(card.checks.map((c) => c.check)).toEqual(expect.arrayContaining(["authority.buyer_key", "authority.binding_at_payment"]));
+    expect(card.checks.map((c) => c.check)).not.toContain("authority.credential_at_payment");
+    // No CIS-8 reader: the key cannot be checked, so it fails (never passes).
+    expect(failed(await verifyTrustBundle(bundle, deps()))).toEqual(
+      expect.arrayContaining(["authority.buyer_key:external_key_unverifiable", "receipt.payer_bound_to_buyer:payer_not_buyer_account"]),
+    );
+    // The owner revokes the binding (Stop for an external agent): its state at payment can no longer be read.
+    s.world.revokeExternalKey(s.ada.address, b.key);
+    expect(failed(await verifyTrustBundle(bundle, deps(ext)))).toEqual(expect.arrayContaining(["authority.binding_at_payment:external_key_not_bound"]));
+  }, 30_000);
+
   it("404 for an unknown receipt, 400 for a malformed hash", async () => {
     s = await buildMockScenario({});
     expect((await fetch(new URL(`/r/${"ab".repeat(32)}`, s.shopUrl))).status).toBe(404);

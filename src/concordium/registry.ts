@@ -1,6 +1,7 @@
 import { AccountAddress, tokenAddressFromBase58, type ConcordiumGRPCClient } from "@concordium/web-sdk";
 import { createHash } from "node:crypto";
 import { cardBytesIssues } from "../core/a2a.js";
+import { noteTrouble } from "../core/health.js";
 import type { AgentRegistry, BadgeVerdict, OwnerKind } from "../core/types.js";
 import type { LiveConfig } from "./config.js";
 
@@ -30,7 +31,8 @@ export class ConcordiumRegistry implements AgentRegistry {
     const hit = this.cache.get(badge);
     if (hit && Date.now() - hit.at < this.ttlMs) return hit.v;
     const v = await this.resolve(badge);
-    this.cache.set(badge, { at: Date.now(), v });
+    // A failed read is not an answer: never keep it, so the next check asks again.
+    if (!v.issues.includes("registry_unreachable")) this.cache.set(badge, { at: Date.now(), v });
     return v;
   }
 
@@ -40,6 +42,7 @@ export class ConcordiumRegistry implements AgentRegistry {
     const contractIssue = badgeContractIssue(badge, this.cfg.registryContract);
     if (contractIssue) return { ...base, issues: [contractIssue] };
     const rec = await this.tool("agent_by_token_address", { token_address: badge, network: this.cfg.network });
+    if (rec.unreachable) return { ...base, issues: ["registry_unreachable", (rec.error ?? "").slice(0, 160)] };
     if (rec.error || !rec.data || typeof rec.data !== "object") return { ...base, issues: ["not_registered", ...(rec.error ? [rec.error.slice(0, 160)] : [])] };
     const d = rec.data as Record<string, any>;
     const v: BadgeVerdict = {
@@ -58,20 +61,29 @@ export class ConcordiumRegistry implements AgentRegistry {
     else {
       // Fetch the card ourselves and hash it against the on-chain hash (the hosted verify_agent_card returns
       // only a preview of the bytes), then check what the card claims against the chain record.
+      // A card host that does not answer (429, 5xx, timeout) is not a tampered card: say "unreachable" (not
+      // cached, so the next check asks again), and keep "mismatch" for bytes that really differ.
+      let unreachable = false;
       try {
-        const bytes = new Uint8Array(await (await fetch(v.agentUri, { cache: "no-store" })).arrayBuffer());
+        const res = await fetch(v.agentUri, { cache: "no-store", signal: AbortSignal.timeout(10_000) });
+        if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { unreachable: true });
+        const bytes = new Uint8Array(await res.arrayBuffer());
         const want = typeof d.metadata_hash_hex === "string" ? d.metadata_hash_hex.toLowerCase() : undefined;
         v.cardHashMatches = !!want && createHash("sha256").update(bytes).digest("hex") === want;
         if (v.cardHashMatches) cardIssues = cardBytesIssues(bytes, { badge, owner: v.owner, agentWallet: v.agentWallet, caip2: this.cfg.caip2 });
-      } catch {
+      } catch (e) {
         v.cardHashMatches = false;
+        unreachable = true;
+        noteTrouble("registry", `agent card: ${String((e as Error).message ?? e).slice(0, 60)}`);
       }
-      if (!v.cardHashMatches) v.issues.push("card_hash_mismatch");
+      if (unreachable) v.issues.push("registry_unreachable");
+      else if (!v.cardHashMatches) v.issues.push("card_hash_mismatch");
       v.issues.push(...cardIssues);
     }
     if (tokenId !== undefined) {
       const meta = await this.tool("get_metadata", { token_id: String(tokenId), key: "signet.mandate", network: this.cfg.network });
-      if (!meta.error) v.mandateHash = mandateFromMetadata(meta.data);
+      if (meta.unreachable) v.issues.push("registry_unreachable");
+      else if (!meta.error) v.mandateHash = mandateFromMetadata(meta.data);
     }
     if (v.owner) {
       const ip = await this.identityProviderOf(v.owner);
@@ -129,7 +141,20 @@ export function badgeContractIssue(badge: string, trusted: { index: bigint; subi
 }
 
 /** Calls one tool on the hosted Agent Registry MCP server (stateless JSON-RPC over Streamable HTTP). */
-export async function registryTool(url: string, name: string, args: Record<string, unknown>, id = 1): Promise<{ data?: unknown; error?: string }> {
+export async function registryTool(url: string, name: string, args: Record<string, unknown>, id = 1, waitMs = 1500): Promise<{ data?: unknown; error?: string; unreachable?: boolean }> {
+  // The hosted server limits requests per IP: a refused or failed call is retried twice, then reported as
+  // "unreachable" (a refusal, but an honest one), never as "not registered".
+  for (let attempt = 1; ; attempt++) {
+    const r = await registryToolOnce(url, name, args, id);
+    if (r.unreachable && attempt >= 3) noteTrouble("registry", `${name}: ${(r.error ?? "unreachable").slice(0, 80)}`);
+    if (!r.unreachable || attempt >= 3) return r;
+    await new Promise((ok) => setTimeout(ok, waitMs * 2 ** (attempt - 1)));
+  }
+}
+
+const BUSY = /\b(429|502|503|504)\b|rate.?limit|too many requests|timed? ?out|unavailable|ECONNRESET|ECONNREFUSED|fetch failed/i;
+
+async function registryToolOnce(url: string, name: string, args: Record<string, unknown>, id: number): Promise<{ data?: unknown; error?: string; unreachable?: boolean }> {
   try {
     const res = await fetch(url, {
       method: "POST",
@@ -137,12 +162,16 @@ export async function registryTool(url: string, name: string, args: Record<strin
       body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }),
       signal: AbortSignal.timeout(15_000),
     });
+    if (res.status === 429 || res.status >= 500) return { error: `HTTP ${res.status}`, unreachable: true };
     let body = await res.text();
     if (body.startsWith("event:") || body.startsWith("data:")) body = body.split("\n").find((l) => l.startsWith("data:"))?.slice(5).trim() ?? body;
     const msg = JSON.parse(body);
-    if (msg.error) return { error: msg.error.message ?? JSON.stringify(msg.error) };
+    if (msg.error) {
+      const error = String(msg.error.message ?? JSON.stringify(msg.error));
+      return { error, unreachable: BUSY.test(error) || undefined };
+    }
     const text = msg.result?.content?.[0]?.text ?? "";
-    if (msg.result?.isError) return { error: text };
+    if (msg.result?.isError) return { error: text, unreachable: BUSY.test(text) || undefined };
     if (msg.result?.structuredContent) return { data: msg.result.structuredContent };
     try {
       return { data: JSON.parse(text) };
@@ -150,7 +179,7 @@ export async function registryTool(url: string, name: string, args: Record<strin
       return { data: text };
     }
   } catch (e) {
-    return { error: (e as Error).message };
+    return { error: (e as Error).message, unreachable: true };
   }
 }
 

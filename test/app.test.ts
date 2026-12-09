@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { mockApp, type SignetApp } from "../src/app/app.js";
-import { money, reasonWords } from "../src/owner/words.js";
+import { money, reasonList, reasonWords } from "../src/owner/words.js";
 import { jwkThumbprint } from "../src/core/httpsig.js";
 
 /** The one app, driven the way an owner drives it: tasks, approval cards, Stop, all over the page's API. */
@@ -73,7 +73,7 @@ describe("the one app (offline)", () => {
     app = await mockApp(0);
     const c = await client(app);
     await c.post("/api/tasks/cigarettes");
-    expect((await c.until((x) => !x.busy && x.activity.length > 1)).activity[0].text).toBe("Refused: a blocked category (tobacco).");
+    expect((await c.until((x) => !x.busy && x.activity.length > 1)).activity[0].text).toBe("Refused: tobacco, which you blocked.");
     await c.post("/api/stop");
     expect((await c.state()).credentialState).toBe("revoked");
     await c.post("/api/tasks/groceries");
@@ -111,7 +111,8 @@ describe("owner wording", () => {
     expect(money("22400000", 6, "USDR")).toBe("22.40 USDR");
     expect(money(3_200_000n, 6, "CCD")).toBe("3.20 CCD");
     expect(money("5", 6, "CCD")).toBe("0.000005 CCD");
-    expect(reasonWords("category_blocked:tobacco")).toBe("a blocked category (tobacco)");
+    expect(reasonWords("category_blocked:tobacco")).toBe("tobacco, which you blocked");
+    expect(reasonList(["merchant_not_verified", "merchant_not_business", "merchant_not_business"])).toBe("the merchant is not a verified business");
     expect(reasonWords("some_new_code")).toBe("some new code");
   });
 });
@@ -150,14 +151,14 @@ describe("the app shows every feature (offline)", () => {
     app = await mockApp(0);
     const s = await run("bargain");
     const paid = Number(/paid ([\d.]+) USDR/.exec(s.activity[0].text)?.[1]);
-    expect(s.activity[0].text).toMatch(/^MarketStall asked 16.00 USDR; Kit bargained/);
+    expect(s.activity[0].text).toMatch(/^MarketStall asked 16.00 USDR; Moss bargained/);
     expect(paid < 16 && paid >= 14.4).toBe(true);
   });
 
   it("hires Scout with a slice reserved on chain; Scout's purchase shows in the owner's one budget", async () => {
     app = await mockApp(0);
     const s = (await run("hire")) as unknown as { activity: { text: string }[]; orders: { status: string; delegated?: number }[] };
-    expect(s.activity[0].text).toBe("Kit hired Scout: 15.00 USDR a day, groceries only, set aside from your 50 on chain. Scout paid 5.00 USDR for 2 loaves, inside its slice.");
+    expect(s.activity[0].text).toBe("Moss hired Scout: 15.00 USDR a day, groceries only, set aside from your 50 on chain. Scout paid 5.00 USDR for 2 loaves, inside its slice.");
     expect(s.orders[0]).toMatchObject({ status: "paid", delegated: 1 });
     // Ada's day: the 15 set aside for Scout counts (Scout's 5.00 is inside it), so 35.00 is left for Kit.
     expect((s as unknown as { today: { reserved?: string; remaining: string } }).today).toMatchObject({ reserved: "15000000", remaining: "35000000" });
@@ -173,6 +174,7 @@ describe("the app shows every feature (offline)", () => {
     expect(ext).toMatchObject({ status: "paid" });
     expect((await fetch(`${app.url}/evidence/${ext!.orderId}`)).status).toBe(200);
     const page = await (await fetch(app.url)).text();
-    expect(page).toContain("'<span class=\"pill jas\">Bought by ' + esc(o.by)");
+    // The page names the buyer in the order's line and on its receipt ("Your external agent bought …").
+    expect(page).toContain('o.by ? esc(o.by) + ", under its own rules"');
   });
 });

@@ -13,13 +13,14 @@ import { accountabilityReport } from "../src/core/report.js";
 import { liveBuyer, liveMerchant } from "../src/live.js";
 import { explorerTx } from "../src/concordium/config.js";
 import { CATALOG } from "./scenario.js";
+import { listenMerchant } from "../src/seller/merchant.js";
 
 if (existsSync(".env")) process.loadEnvFile(".env");
 mkdirSync("out", { recursive: true });
 
 const port = Number(process.env.MERCHANT_PORT ?? 4021);
 const shop = liveMerchant(CATALOG);
-const server = shop.app.listen(port, "127.0.0.1");
+const server = await listenMerchant(shop.app, port, "127.0.0.1");
 const url = process.env.MERCHANT_URL ?? `http://127.0.0.1:${port}`;
 const kit = liveBuyer();
 const links: string[] = [];

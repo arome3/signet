@@ -1,3 +1,4 @@
+import { mandateHash } from "../src/core/mandate.js";
 import { request } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildMockScenario, type Scenario } from "../demo/scenario.js";
@@ -89,12 +90,42 @@ describe("owner page behind wallet sign-in", () => {
     const { url } = await page();
     const html = await (await fetch(url)).text();
     expect(html).toContain("let TOKEN = null");
-    expect(html).toContain("Sign in with your Concordium wallet");
+    expect(html).toContain("Sign in with your wallet");
     for (const m of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) expect(() => new Function(m[1])).not.toThrow();
     expect((await fetch(`${url}/api/state`)).status).toBe(401);
     expect((await fetch(`${url}/evidence/ord_x`)).status).toBe(401);
     expect((await fetch(`${url}/dispute/ord_x`)).status).toBe(401);
     expect((await fetch(`${url}/api/stop`, { method: "POST" })).status).toBe(401);
+  });
+
+  it("the signed-out seal shows only public chain facts, and an unread check is never shown as passed", async () => {
+    s = await buildMockScenario({ credential: true });
+    const owner = s.signedMandate.mandate.owner;
+    const signIn = new WalletSignIn({ site: "http://127.0.0.1", purpose: "Kit's owner page", accounts: () => [owner], verifier: s.world.verifier() });
+    let badge: () => Promise<{ active: boolean; mandateHash?: string }> = async () => ({ active: true, mandateHash: mandateHash(s!.signedMandate.mandate) });
+    s.kitLedger.append({ type: "payment_settled", actor: "kit", data: { orderId: "ord_1", amount: "4300000", txHash: "ab".repeat(32) } });
+    c = new OwnerConsole(
+      { agentName: "Kit", network: "test", decimals: 6, mandate: s.signedMandate, ledger: () => s!.kitLedger, credentialStatus: async () => "active", badgeStatus: () => badge(), publicLinks: { badge: "https://ccdexplorer.io/testnet/instance/12802/0" } },
+      { signIn },
+    );
+    const url = await c.start(0);
+    const res = await fetch(`${url}/api/seal`);
+    expect(res.status).toBe(200);
+    const d = await res.json();
+    expect(d).toMatchObject({ agentName: "Kit", mandateHash: mandateHash(s.signedMandate.mandate), owner, badgeActive: true, rulesMatch: true, stop: "active", key: "unlocked" });
+    expect(Date.parse(d.lastPaid)).toBeGreaterThan(0);
+    // Time only: no amounts, orders, shops or transactions.
+    expect(Object.keys(d).sort()).toEqual(["agentName", "badgeActive", "key", "lastPaid", "links", "mandateHash", "network", "owner", "rulesMatch", "stop"]);
+    expect(JSON.stringify(d)).not.toMatch(/ord_1|4300000|abab/);
+
+    // A badge publishing other rules, then a badge that cannot be read: mismatch is false, unread is null.
+    const fresh = () => new OwnerConsole(
+      { agentName: "Kit", network: "test", decimals: 6, mandate: s!.signedMandate, ledger: () => s!.kitLedger, credentialStatus: async () => "unverifiable", badgeStatus: () => badge() },
+    );
+    badge = async () => ({ active: true, mandateHash: "00".repeat(32) });
+    expect(await fresh().publicSeal()).toMatchObject({ badgeActive: true, rulesMatch: false, stop: "unverifiable" });
+    badge = async () => { throw new Error("node down"); };
+    expect(await fresh().publicSeal()).toMatchObject({ badgeActive: null, rulesMatch: null });
   });
 
   it("signs in with the wallet, then reads and acts with the session and its token", async () => {

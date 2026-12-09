@@ -5,6 +5,7 @@ import type { ReceiptProof } from "../../src/core/protocol.js";
 import { DISPUTE_CHECK_LABELS, type DisputeFile, type DisputeVerification } from "../../src/core/dispute.js";
 import { formatAmount } from "../../src/core/mandate.js";
 import { isTrustBundle, TRUST_LABELS, type TrustCard, type TrustSection } from "../../src/core/trustcard.js";
+import { changeOneByte } from "./tamper.js";
 import { fetchTrustBundle, NETWORK, verifyDisputeInBrowser, verifyInBrowser, verifyTrustInBrowser, type VerifyResult } from "./verify.js";
 
 const SAMPLES = ["ord_936ded396b24", "ord_5456e039c4dd", "ord_03eae0ebd2d7"];
@@ -59,6 +60,7 @@ function App() {
   const [proof, setProof] = useState<ReceiptProof>();
   const [dispute, setDispute] = useState<{ file: DisputeFile; v: DisputeVerification }>();
   const [trust, setTrust] = useState<{ card: TrustCard; from?: string }>();
+  const [changed, setChanged] = useState<{ original: string; what: string }>();
 
   const run = async (json: string, expectHash?: string, from?: string) => {
     setError(undefined);
@@ -89,7 +91,23 @@ function App() {
     }
   };
 
+  const tamper = async () => {
+    const c = changeOneByte(text);
+    if (!c) return setError("Nothing to change here: load a receipt or a dispute file first.");
+    setChanged({ original: text, what: c.what });
+    setText(c.text);
+    await run(c.text);
+  };
+  const putBack = async () => {
+    if (!changed) return;
+    const t = changed.original;
+    setChanged(undefined);
+    setText(t);
+    await run(t);
+  };
+
   const load = async (url: string) => {
+    setChanged(undefined);
     try {
       const r = await fetch(url, { cache: "no-store" });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -103,6 +121,7 @@ function App() {
 
   const upload = async (f: File | undefined) => {
     if (!f) return;
+    setChanged(undefined);
     if (f.size > 4 * 1024 * 1024) return setError("That file is over 4 MB; a dispute file is much smaller.");
     const t = await f.text();
     setText(t);
@@ -111,6 +130,7 @@ function App() {
 
   // signet.arnen.ai/r/<receipt-hash>?m=<merchant origin>: the receipt's trust card, from its merchant.
   const openLink = async (hash: string, merchant?: string) => {
+    setChanged(undefined);
     setBusy(true);
     setError(undefined);
     try {
@@ -157,6 +177,11 @@ function App() {
             or upload a file
             <input type="file" accept="application/json,.json" disabled={busy} onChange={(e) => void upload(e.target.files?.[0])} />
           </label>
+          {(result || dispute || trust) && !changed && (
+            <button className="ghost" disabled={busy} onClick={() => void tamper()} title="Edit one character of this record and check it again">
+              Change one byte
+            </button>
+          )}
           <span className="muted">· real testnet receipts:</span>
           {SAMPLES.map((id) => (
             <button key={id} className="ghost" disabled={busy} onClick={() => load(`/samples/${id}.json`)}>
@@ -168,6 +193,16 @@ function App() {
           No sample dispute file here: the ones the offline demo exports are signed by mock accounts and anchored on a mock chain, so against testnet they
           would fail every chain check. Export one from a testnet owner page (each order's "Dispute file") to check it here.
         </p>
+        {changed && (
+          <p className="tampered" aria-live="polite">
+            <span>
+              Changed one character: {changed.what}. The checks below that depend on it now fail, so an edited record cannot pass for the real one.
+            </span>
+            <button className="ghost" disabled={busy} onClick={() => void putBack()}>
+              Put it back
+            </button>
+          </p>
+        )}
         {error && <p className="error">{error}</p>}
       </section>
 
