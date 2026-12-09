@@ -12,6 +12,14 @@ payment protocol is proved against a network attacker (Tamarin), and model-based
 found two real budget flaws in an earlier design, now fixed. A Verified-by-Concordium badge says a real person stands behind the agent; Signet says how much
 it may spend, at which verified shops, and what happens when the order goes wrong.
 
+**For judges, in two minutes:**
+- **Verify a real payment** at [signet.arnen.ai](https://signet.arnen.ai): pick a sample, then change one byte and watch it fail.
+- **Watch the agent live** at [owner.arnen.ai](https://owner.arnen.ai): signed out, it shows Moss's checks read from the chain.
+- **One transaction to open**: Claude Code asked Moss over MCP and Moss paid FreshMart 2.50 EUDemo, with the order hash in the memo
+  ([transaction](https://ccdexplorer.io/testnet/transaction/a3a46aa376873f9f379b7f97e88e185ca330f3b5974d4e4436ec2ee0fdf59ff9)).
+- **One command, offline**: `npm install && npm test && npm run demo` (580 tests, then the scenarios on a mock chain).
+- **Names**: Moss is the shopping agent, the only one that pays; other apps ask it. In the code it is still called `kit`.
+
 **Try it, no wallet needed:**
 - **[signet.arnen.ai](https://signet.arnen.ai)**: the public verifier. It runs in your browser and reads
   Concordium testnet directly. Click a sample to verify a real payment, or change one byte and watch it fail.
@@ -57,7 +65,7 @@ More links are in [`docs/production.md`](docs/production.md#7-explorer-links-tes
 | **Sponsored transactions** | The merchant sponsors each payment, so agents and owners hold no CCD for fees | Live |
 | **Protocol-Level Tokens** | Payments in EUDemo, an EU stablecoin with an allow list; token rules checked before signing | Live |
 | **Web3 ID (CIS-4) credential** | The mandate is a revocable credential: **Stop** is one revocation, checked by every merchant | Live |
-| **CIS-8 external keys** | An agent that is an Ethereum key, bound to the owner's verified account, pays under the owner's mandate; the merchant checks the binding on chain for every payment | Live on Concordium; Base and XDC payments offline |
+| **CIS-8 external keys** | An agent that is an Ethereum key, bound to the owner's verified account, signs its orders under its own owner-signed mandate and pays from the account its binding names (`signet.payer`); the merchant checks the binding on chain for every payment | Live on Concordium; Base and XDC payments offline |
 | **CCD Agent Kit (ccd-signer)** | The agent's key never leaves Concordium's signer, which a person unlocks | Live |
 | **RegisterData anchors** | The merchant's hash-chained ledger and witnessed log checkpoints are anchored on chain | Live |
 | **Protocol-Level Locks** | Pay on delivery and metered sessions: hold, capture what arrived, release the rest | Devnet dry run; testnet in Jan 2027 |
@@ -257,7 +265,7 @@ The questions builders kept asking each other in the hackathon channel, and what
 
 ```bash
 npm install
-npm test               # 505 tests: unit, property, model-based, chaos, end-to-end
+npm test               # 580 tests: unit, property, model-based, chaos, end-to-end
 npm run demo           # 9 scenarios on a local mock of Concordium
 npm run demo:attacks   # "try to break it": 9 published attacks, a compromised agent, all refused
 npm run app            # owner page http://127.0.0.1:4040, merchant console :4041
@@ -301,8 +309,17 @@ A badge also needs its Agent Card to agree with the chain: the card's hash must 
 the badge, owner, payment wallet and network it names must be the ones on chain. A pinned card that goes stale
 (say the wallet moved) is refused, so an A2A client can't be pointed at an old payment account.
 
-## Status (8 Dec 2026)
+## Status (9 Dec 2026)
 
+- **Connected apps, live** (9 Dec 2026): the owner connects an app on the owner page and gives it its own
+  revocable token; the app then asks Moss over MCP (`owner.arnen.ai/mcp`), and Moss checks the rules and pays.
+  Claude Code, with no code changes and no money of its own, asked Moss for a sourdough loaf, and Moss paid
+  FreshMart 2.50 EUDemo ([transaction](https://ccdexplorer.io/testnet/transaction/a3a46aa376873f9f379b7f97e88e185ca330f3b5974d4e4436ec2ee0fdf59ff9)).
+  The order and its record in Moss's log name the app that asked.
+- **Ask Moss, live** (9 Dec 2026): the owner types a task on the owner page; Claude (Agent SDK, Signet tools
+  only, capped at $1 and 6 minutes per ask) carries it out under the same rules.
+- **Public verifier checks external agents** (9 Dec 2026): a receipt from the Ethereum-key agent passes every
+  check, including that its CIS-8 binding was in place, unchanged, when the payment finalized.
 - **Hosted on testnet**: FreshMart (freshmart.arnen.ai), the owner's page (owner.arnen.ai) and the merchant's
   console (merchant.arnen.ai) run on a server behind wallet sign-in, with the agent's key in ccd-signer;
   the log witness runs at witness.arnen.ai and cosigns every checkpoint.
@@ -311,8 +328,8 @@ the badge, owner, payment wallet and network it names must be the ones on chain.
   ([transaction](https://ccdexplorer.io/testnet/transaction/e4d68bb6b5be72f33da815f658dcf47160f01debb19926d0a9a4e1d8bf7b7f6d)).
 - **Concordium ID App**: the app answers every proof request with an identity-based proof, which shows a
   verified person but not which account. Concordium confirmed account proofs are not planned for the app, so
-  approvals stay owner-bound in the Browser Wallet, and the ID App adds a second, person-level confirmation
-  for big purchases.
+  approvals stay owner-bound in the Browser Wallet. A second, person-level confirmation in the ID App for big
+  purchases is built and tested offline, not yet run live.
 - **Chain reads pinned to the newest block seen** (8 Dec 2026): a lagging node can no longer answer from
   the past; see "Edge cases, answered".
 - **Live on testnet, in EUDemo** (an EU stablecoin with an allow list): payments inside the limits, an
@@ -326,8 +343,9 @@ the badge, owner, payment wallet and network it names must be the ones on chain.
   a person ([transaction](https://ccdexplorer.io/testnet/transaction/1d29353d61095dea1595ae177a90ca9a2e66fa32a7269d70a03502fda8707354)).
 - **External agent, live** (4 Dec 2026): an Ethereum key bound to the owner's account in CIS-8
   ([registration](https://ccdexplorer.io/testnet/transaction/406759d255d923810bd832cc4381bbc0546c296505033d8e4442a4268ad14628))
-  bought bread from FreshMart for 2.50 EUDemo under its own owner-signed mandate; FreshMart checked the binding
-  on chain and sponsored the fee ([payment](https://ccdexplorer.io/testnet/transaction/a483b9200aa4307f054fb59cd7f35f46f13bc9c0d14fc89d73df139b453fe4b2)).
+  bought bread from FreshMart for 2.50 EUDemo under its own owner-signed mandate, signing the order with its
+  Ethereum key and paying from the account its binding names; FreshMart checked the binding on chain and
+  sponsored the fee ([payment](https://ccdexplorer.io/testnet/transaction/a483b9200aa4307f054fb59cd7f35f46f13bc9c0d14fc89d73df139b453fe4b2)).
 - **Company proof, live** (5 Dec 2026): Arnen Technologies proved its legal name and country
   (ARNEN TECHNOLOGIES LIMITED, NG) from its Global FinReg company identity, in its own Browser Wallet, with zero
   knowledge: nothing else is revealed. The request is anchored on chain
@@ -342,7 +360,7 @@ the badge, owner, payment wallet and network it names must be the ones on chain.
   Deploy: `npm run web:deploy`.
 - **Dry-run accepted on chain, not yet sent**: the mandate lock and a pay-on-delivery hold (devnet).
 - **Offline only so far**: pay on delivery, metered sessions and refund bonds (locks reach testnet in January
-  2027), company mode, delegation, negotiation, Base payments (needs Base Sepolia USDC), the hosted MCP server.
+  2027), company mode, delegation, negotiation, Base payments (needs Base Sepolia USDC).
 
 ## Layout
 
