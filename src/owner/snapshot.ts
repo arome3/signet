@@ -32,6 +32,8 @@ export interface OwnerOrder {
   delegated?: number;
   /** Bought by another of the owner's agents (e.g. "your external agent"), from its own log and mandate. */
   by?: string;
+  /** The connected app that asked the agent to buy this (its name on the owner page), from the agent's log. */
+  askedBy?: string;
   /** The merchant promised a refund bond; `ok` is set once the agent has checked the lock on chain. */
   bond?: { ok?: boolean; issues: string[]; lockId?: string };
   /** Pay on delivery: held in a lock, then captured for what arrived; the rest came back. */
@@ -169,6 +171,7 @@ export function ownerSnapshot(entries: readonly LedgerEntry[], signed: SignedMan
         if (d.bonded === true) o.bond ??= { issues: [] };
         if (d.metered === true) o.metered = true;
         if (typeof d.negotiatedFrom === "string") o.negotiatedFrom = d.negotiatedFrom;
+        if (typeof d.via === "string" && d.via) o.askedBy = d.via;
         break;
       case "counterparty_check": {
         const company = d.company as { ok?: boolean; legalName?: string; legalCountry?: string } | undefined;

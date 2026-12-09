@@ -681,6 +681,7 @@ function event(o) {
   else if (o.status === "declined") { head = "You declined " + thing; sub = shop + (o.approval ? ", " + sayAll(o.approval.reasons) : ""); money = '<span class="amt zero n">0.00</span>'; }
   else if (o.status === "waiting") { head = o.approval && o.approval.approved === undefined ? "Asked you about " + thing : "Buying " + thing + "…"; sub = shop; }
   else { head = "Not completed: " + thing; sub = shop + ", stopped before paying"; money = '<span class="amt zero n">0.00</span>'; }
+  if (o.askedBy) sub += ". Asked by " + esc(o.askedBy);
   const [k, sym] = BADGE[o.status] || BADGE.waiting;
   return '<span class="b ' + k + '" aria-hidden="true">' + sym + '</span><p><b>' + head + '</b><span>' + sub + '</span></p>' + money;
 }
@@ -703,6 +704,7 @@ function slip(o) {
   }
   if (o.paymentTx) row("", "Payment", esc(amt(o.total)) + " to " + shop + ", tagged with this order", txLink(o.paymentTx));
   if (o.refund) row("", "Refund", (o.refund.failed && o.refund.failed.length ? esc(o.refund.failed.map((f) => { const p = f.split(":"); return p[0] === "missing" ? p[2] + " × " + p[1] + " missing" : f; }).join(", ")) + ". " : "") + (o.refund.tx ? esc(amt(o.refund.amount)) + " refunded" : "Refund of " + esc(amt(o.refund.amount)) + " requested"), txLink(o.refund.tx));
+  if (o.askedBy && !o.by) row("i", "Asked by", esc(o.askedBy) + ", an app you connected. " + A + " checked your rules and paid");
   if (o.by || o.delegated) row("i", "Bought by", o.by ? esc(o.by) + ", under its own rules" : "a sub-agent, " + o.delegated + " link" + (o.delegated === 1 ? "" : "s") + " below " + A);
   const id = encodeURIComponent(o.orderId);
   const stamp = o.receipt ? '<svg class="stamp" viewBox="0 0 120 120" aria-hidden="true"><defs><path id="ring-' + esc(o.orderId) + '" d="M60 60m-44 0a44 44 0 1 1 88 0a44 44 0 1 1-88 0"/></defs><circle cx="60" cy="60" r="56" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="60" cy="60" r="33" fill="none" stroke="currentColor" stroke-width="1.5"/><text font-family="Instrument Sans" font-size="10.5" font-weight="700" fill="currentColor" letter-spacing="1.2"><textPath href="#ring-' + esc(o.orderId) + '">signed receipt · anyone can check it ·</textPath></text><path d="M47 61l9 9 17-18" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>' : "";

@@ -156,7 +156,8 @@ export class ShoppingToolbox {
    * Buys the given offers. Offers from the same shop go in one order. Every payment field comes from the
    * merchant's signed offer and passes SignetBuyer's checks; the model only chose handles and quantities.
    */
-  async buy(items: { handle: string; qty: number }[]): Promise<BuyResult[]> {
+  /** `via`: the connected app asking (recorded in the agent's log with each order). */
+  async buy(items: { handle: string; qty: number }[], opts: { via?: string } = {}): Promise<BuyResult[]> {
     const groups = new Map<string, { r: Resolved; qty: number }[]>();
     const unknown: string[] = [];
     for (const it of items) {
@@ -183,7 +184,7 @@ export class ShoppingToolbox {
       const shop = lines[0].r.shop;
       let o: PurchaseOutcome;
       try {
-        o = await this.deps.buyer.purchase(lines[0].r.url, lines.map((l) => ({ sku: l.r.sku, qty: l.qty })));
+        o = await this.deps.buyer.purchase(lines[0].r.url, lines.map((l) => ({ sku: l.r.sku, qty: l.qty })), opts);
       } catch (e) {
         o = { status: "denied", stage: "seller", reasons: [`unreachable:${(e as Error).message}`] };
       }

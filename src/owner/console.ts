@@ -340,7 +340,7 @@ export class OwnerConsole implements PresentationWallet {
           const what = items.map((i) => `${i.qty} × ${box.offer(i.handle)?.title ?? i.handle}`).join(", ");
           let out: Awaited<ReturnType<ShoppingToolbox["buy"]>> = [];
           await this.startRun(`Buy ${what}`, "connected", `${who.label} asked ${this.b.agentName} to buy ${what}.`, async () => {
-            out = await box.buy(items);
+            out = await box.buy(items, { via: who.label });
             return buySummary(out);
           }, who.label);
           return out;

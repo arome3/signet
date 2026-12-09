@@ -48,6 +48,8 @@ describe("connected agents over MCP", () => {
     expect(after.progress.via).toBe("Claude Code on my laptop");
     expect(after.progress.result).toMatch(/^Paid /);
     expect(after.connected[0].calls).toBeGreaterThan(0);
+    // The asking app is kept in the agent's own log, so the order says who asked after the run is over.
+    expect(after.orders.find((o: any) => o.status === "paid")?.askedBy).toBe("Claude Code on my laptop");
 
     // Revoked: the next request is refused.
     expect((await p.post(`/api/agents/${made.id}/revoke`)).status).toBe(200);

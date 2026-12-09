@@ -306,10 +306,11 @@ export class SignetBuyer {
     return sum;
   }
 
-  async purchase(merchantUrl: string, items: { sku: string; qty: number }[]): Promise<PurchaseOutcome> {
+  /** `via`: the connected app that asked for this purchase (owner page "Connect an app"), kept in the agent's log. */
+  async purchase(merchantUrl: string, items: { sku: string; qty: number }[], opts: { via?: string } = {}): Promise<PurchaseOutcome> {
     const hold: Hold = { keep: false };
     try {
-      return await this.purchaseNow(merchantUrl, items, hold);
+      return await this.purchaseNow(merchantUrl, items, hold, opts);
     } finally {
       if (hold.id && !hold.keep) this.reservations.delete(hold.id);
     }
@@ -656,7 +657,7 @@ export class SignetBuyer {
     return checkCompanyProof(await fetchCompanyProof(this.f, merchantUrl), { badge: merchant.badge, accounts: [merchant.owner, merchant.agentWallet], businessIssuers: p.businessIssuers }, p.checker);
   }
 
-  private async purchaseNow(merchantUrl: string, items: { sku: string; qty: number }[], hold: Hold): Promise<PurchaseOutcome> {
+  private async purchaseNow(merchantUrl: string, items: { sku: string; qty: number }[], hold: Hold, opts: { via?: string } = {}): Promise<PurchaseOutcome> {
     const { badge, ledger } = this.cfg;
     const nonce = randomHex(16);
 
@@ -743,7 +744,7 @@ export class SignetBuyer {
       }
     }
     const orderId = offer.order.id;
-    ledger.append({ type: "request", actor: badge, orderId, data: { merchant: offer.merchant.badge, total: offer.order.total, asset: offer.order.asset, categories: offer.order.categories, ...(this.cfg.delegation ? { delegated: this.cfg.delegation.chain.length } : {}), ...(offer.order.promise?.bonded ? { bonded: true } : {}), ...(offer.order.promise?.metered ? { metered: true } : {}), ...(listedTotal ? { negotiatedFrom: listedTotal } : {}) }, privateRecord: offer.order });
+    ledger.append({ type: "request", actor: badge, orderId, data: { merchant: offer.merchant.badge, total: offer.order.total, asset: offer.order.asset, categories: offer.order.categories, ...(this.cfg.delegation ? { delegated: this.cfg.delegation.chain.length } : {}), ...(offer.order.promise?.bonded ? { bonded: true } : {}), ...(offer.order.promise?.metered ? { metered: true } : {}), ...(listedTotal ? { negotiatedFrom: listedTotal } : {}), ...(opts.via ? { via: opts.via.slice(0, 40) } : {}) }, privateRecord: offer.order });
 
     // 2. Verify the merchant: registry verdict + proof it controls the badge + offer integrity.
     const merchant = await this.cfg.registry.check(offer.merchant.badge);
