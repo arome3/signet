@@ -25,6 +25,7 @@ const ASK_TIME_LIMIT_MS = 6 * 60_000;
 import type { Notify } from "./notify.js";
 import { recentTrouble } from "../core/health.js";
 import { reasonList } from "./words.js";
+import { FAVICON_LINK } from "../core/brand.js";
 
 export type StopState = "active" | "revoked" | "expired" | "not_activated" | "none" | "unverifiable";
 
@@ -665,7 +666,7 @@ export function markdownToHtml(md: string): string {
 
 function evidenceHtml(orderId: string, markdown: string): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Evidence · ${esc(orderId)}</title>
+<title>Evidence · ${esc(orderId)}</title>${FAVICON_LINK}
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Marcellus&family=Hanken+Grotesk:wght@400;600&family=Red+Hat+Mono:wght@400&display=swap">
 <style>${TOKENS}
 main{max-width:820px;margin:0 auto;padding:40px 24px 64px}

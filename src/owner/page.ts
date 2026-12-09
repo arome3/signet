@@ -1,5 +1,6 @@
 import { SIGNIN_SCRIPT } from "./signin-http.js";
 import { CATEGORY_WORDS, IMPLIED_BY, REASON_WORDS } from "./words.js";
+import { FAVICON_LINK } from "../core/brand.js";
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
@@ -274,7 +275,7 @@ main[data-locked]{display:block}main[data-locked] .ribbon{padding:20px;border-ra
 export function ownerPageHtml(token: string | undefined, agentName: string, walletBundle = false): string {
   const a = esc(agentName);
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Signet · ${a}</title>
+<title>Signet · ${a}</title>${FAVICON_LINK}
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..700&family=Instrument+Sans:wght@400;500;600;700&family=Atkinson+Hyperlegible+Mono:wght@400&display=swap">
 <style>${STYLE}</style></head><body>
 <header class="top"><div class="wrap">

@@ -12,6 +12,7 @@ import { loopbackOnly, mountSignIn, needSession, SIGNIN_SCRIPT, signInHttp } fro
 import { REASON_WORDS } from "../owner/words.js";
 import type { MerchantView } from "./merchant.js";
 import { merchantSnapshot } from "./snapshot.js";
+import { FAVICON_LINK } from "../core/brand.js";
 
 /** The merchant's own identity, as a buyer would check it: registry badge, business identity provider, company proof. */
 export interface MerchantIdentity {
@@ -193,7 +194,7 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&
 
 function pageHtml(name: string, signIn = false): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Signet · ${esc(name)}</title>
+<title>Signet · ${esc(name)}</title>${FAVICON_LINK}
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Marcellus&family=Hanken+Grotesk:wght@400;500;600&family=Red+Hat+Mono:wght@400;500&display=swap">
 <style>${TOKENS}
 header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:20px 24px;border-bottom:1px solid var(--line)}

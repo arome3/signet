@@ -3,6 +3,7 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { randomHex } from "../core/canonical.js";
 import type { PresentationWallet } from "../core/types.js";
+import { FAVICON_LINK } from "../core/brand.js";
 
 /**
  * The owner's side of a proof request, in the Concordium Browser Wallet. Each request gets a page at
@@ -29,7 +30,7 @@ export class BrowserWalletPage implements PresentationWallet {
     app.use((_req, res, next) => {
       // 'wasm-unsafe-eval': the Concordium wallet's injected provider compiles WebAssembly inside the page;
       // without it, window.concordium never appears (found in the first live run, 17 Nov 2026).
-      res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src 'self'");
+      res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:");
       res.setHeader("X-Frame-Options", "DENY");
       res.setHeader("Referrer-Policy", "no-referrer");
       next();
@@ -90,7 +91,7 @@ const jsonBlock = (v: unknown) => JSON.stringify(v).replace(/</g, "\\u003c");
 
 function page(title: string, text: string, request: unknown): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Signet approval</title>
+<title>Signet approval</title>${FAVICON_LINK}
 <style>
 :root{--bg:#f6f5f1;--fg:#16181d;--muted:#5b616e;--card:#fff;--line:#e3e1da;--accent:#1f4fd1;--ok:#11734b;--bad:#a4262c}
 @media (prefers-color-scheme:dark){:root{--bg:#121316;--fg:#eceae4;--muted:#a3a7b0;--card:#1b1d22;--line:#2c2f36;--accent:#7aa2ff;--ok:#4cc38a;--bad:#ff7a7f}}
