@@ -1,6 +1,7 @@
 import { ConcordiumGRPCWebClient } from "@concordium/web-sdk";
 import { ConcordiumAccountVerifier } from "../../src/concordium/account.js";
 import { ConcordiumChainReader } from "../../src/concordium/chain.js";
+import { CIS8_DEFAULT, GrpcExternalKeyReader } from "../../src/concordium/cis8.js";
 import type { LiveConfig } from "../../src/concordium/config.js";
 import { ConcordiumCredentialReader } from "../../src/concordium/credential.js";
 import { GrpcAgentRegistry } from "../../src/concordium/registry-grpc.js";
@@ -76,7 +77,15 @@ export async function verifyTrustInBrowser(bundle: unknown, expectHash?: string)
   const chain = new ConcordiumChainReader({ caip2: NETWORK.caip2, network: NETWORK.name } as LiveConfig, grpc);
   return verifyTrustBundle(
     bundle,
-    { registry, verifier: new ConcordiumAccountVerifier(grpc), chain, credentials: new ConcordiumCredentialReader(grpc), witnessVkeys: NETWORK.witnessVkeys, ed25519: webEd25519 },
+    {
+      registry,
+      verifier: new ConcordiumAccountVerifier(grpc),
+      chain,
+      credentials: new ConcordiumCredentialReader(grpc),
+      external: new GrpcExternalKeyReader(grpc, CIS8_DEFAULT.testnet, NETWORK.caip2),
+      witnessVkeys: NETWORK.witnessVkeys,
+      ed25519: webEd25519,
+    },
     expectHash,
   );
 }

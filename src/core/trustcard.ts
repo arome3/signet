@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { hashOf } from "./canonical.js";
 import { finality, refundMemo, type ClearingRecord } from "./clearing.js";
 import { credentialMetadataHash, type CredentialRegistryReader, type CredentialState } from "./credential.js";
+import { checkExternalBinding, externalVerdict, isExternalAgentId, keyOf, META_MANDATE, type ExternalKeyReader } from "./external-agent.js";
 import { mandateHash, type SignedMandate } from "./mandate.js";
 import { orderMemo } from "./memo.js";
 import type { ReceiptProof } from "./protocol.js";
@@ -19,7 +20,9 @@ import type { AccountVerifier, AgentRegistry, BadgeVerdict, ChainReader } from "
  *   2. log: the receipt's entry is in a checkpoint of the merchant's transparency log, signed by the log,
  *      cosigned by a witness whose key the reader pinned, and anchored on chain by the merchant;
  *   3. authority: both badges active now, the mandate the receipt names, and its credential's status at
- *      the block the payment finalized in (the owner had not pressed Stop when the agent paid);
+ *      the block the payment finalized in (the owner had not pressed Stop when the agent paid). An external
+ *      agent (an EVM key, CAIP-10 id) has no badge: its key's CIS-8 binding to the owner stands in for the
+ *      badge, and that binding, unchanged since before the payment, stands in for the credential;
  *   4. clearing: every step after payment (hold, delivery, capture, refund), each with its signature or
  *      transaction checked.
  */
@@ -75,6 +78,8 @@ export interface TrustDeps {
   /** Witness keys the reader trusts (C2SP vkeys, cosignature/v1). None pinned: the witness check fails. */
   witnessVkeys: string[];
   ed25519: Ed25519Verify;
+  /** The CIS-8 contract the reader trusts, for external agents (EVM keys bound to their owner). None: they fail. */
+  external?: ExternalKeyReader;
   /** EVM receipts: the merchant's listed address on that network. */
   listedPayTo?: (merchantBadge: string, network: string) => string | undefined;
   now?: Date;
@@ -96,7 +101,9 @@ export const TRUST_LABELS: Record<string, string> = {
   "authority.merchant_badge": "The merchant's badge is active in the agent registry",
   "authority.buyer_badge": "The buyer agent's badge is active in the agent registry",
   "authority.mandate_matches_receipt": "The owner signed the mandate the receipt names",
+  "authority.buyer_key": "The buyer agent's key is bound to its owner on Concordium (CIS-8)",
   "authority.credential_at_payment": "The mandate's credential was active in the block the payment finalized in",
+  "authority.binding_at_payment": "That binding was in place, unchanged, when the payment finalized",
   "clearing.record_for_order": "The clearing record is for this order",
   "clearing.delivery_note": "The merchant signed the delivery note",
   "clearing.capture_on_chain": "The capture moved the agreed amount from the hold to the merchant, for this order",
@@ -143,6 +150,15 @@ export async function verifyTrustBundle(bundle: unknown, deps: TrustDeps, expect
   const proof = b.proof;
   const r = proof.receipt;
   const receiptHash = hashOf(r);
+  // An external agent (CAIP-10 id) resolves through CIS-8 with the key its mandate names, so the receipt
+  // and authority checks below see the owner and the paying account the owner set (signet.payer).
+  const extRef = b.mandate?.mandate?.external;
+  const external = isExternalAgentId(r.buyer);
+  if (external) {
+    const badges = deps.registry;
+    const registry: AgentRegistry = { check: (id) => (id === r.buyer ? externalVerdict(id, extRef ? keyOf(extRef) : undefined, deps.external) : badges.check(id)) };
+    deps = { ...deps, registry };
+  }
 
   // ---- 1. receipt ----
   if (expectHash !== undefined) await run("receipt", "receipt.link", () => (receiptHash === expectHash.toLowerCase() ? undefined : "receipt_hash_not_link"));
@@ -196,7 +212,9 @@ export async function verifyTrustBundle(bundle: unknown, deps: TrustDeps, expect
 
   // ---- 3. authority ----
   await run("authority", "authority.merchant_badge", () => (merchant?.verified ? { detail: "active, card hash matches" } : (merchant?.issues.join(",") || "merchant_badge_unknown")));
-  await run("authority", "authority.buyer_badge", () => (buyer?.verified ? { detail: buyer.mandateHash ? `active, mandate ${buyer.mandateHash.slice(0, 12)}…` : "active" } : (buyer?.issues.join(",") || "buyer_badge_unknown")));
+  await run("authority", external ? "authority.buyer_key" : "authority.buyer_badge", () =>
+    buyer?.verified ? { detail: `${external ? `CIS-8 ${deps.external?.registry}, active` : "active"}${buyer.mandateHash ? `, mandate ${buyer.mandateHash.slice(0, 12)}…` : ""}` } : buyer?.issues.join(",") || "buyer_badge_unknown",
+  );
   const m = b.mandate?.mandate;
   await run("authority", "authority.mandate_matches_receipt", async () => {
     if (!m) return "mandate_not_shown";
@@ -205,7 +223,21 @@ export async function verifyTrustBundle(bundle: unknown, deps: TrustDeps, expect
     return (await verifySigned(deps.verifier, b.mandate!.ownerSignature, "signet-mandate", { mandateHash: r.mandateHash }, [m.owner])) ? { detail: `owner ${m.owner}` } : "bad_owner_signature";
   });
   let credential: TrustCard["credential"];
-  await run("authority", "authority.credential_at_payment", async () => {
+  if (external)
+    await run("authority", "authority.binding_at_payment", async () => {
+      if (!m || !r.mandateHash || mandateHash(m) !== r.mandateHash) return "mandate_not_shown";
+      if (!deps.chain.txBlock) return "binding_at_payment_unverifiable";
+      const block = await deps.chain.txBlock(r.txHash);
+      if (!block) return "payment_block_unknown";
+      const bind = await checkExternalBinding(m.external, m.owner, deps.external);
+      if (bind.issues.length || !bind.registration) return bind.issues.join(",") || "external_key_not_bound";
+      // CIS-8 keeps only the current state: a binding last changed before the payment was in place then.
+      // Changed since (revoked and re-bound, new metadata): its state at payment cannot be read, so fail.
+      if (bind.registration.lastUpdated > block.time) return "binding_changed_since_payment";
+      if (bind.registration.metadata[META_MANDATE]?.toLowerCase() !== r.mandateHash) return "binding_names_another_mandate";
+      return { detail: `in place at block ${block.height}, last changed ${new Date(bind.registration.lastUpdated).toISOString().slice(0, 10)}` };
+    });
+  else await run("authority", "authority.credential_at_payment", async () => {
     if (!m || !r.mandateHash || mandateHash(m) !== r.mandateHash) return "mandate_not_shown";
     const ref = m.credential;
     if (!ref) return "mandate_has_no_credential";
