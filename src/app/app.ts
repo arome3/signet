@@ -209,6 +209,28 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
   const shopPort = Number(process.env.MERCHANT_PORT ?? 4021);
   const server = await listenMerchant(shop.app, shopPort, "127.0.0.1");
   const merchantUrl = process.env.MERCHANT_URL ?? `http://127.0.0.1:${shopPort}`;
+  // FreshMart commits its receipt log to Concordium (one RegisterData from the merchant account) shortly after
+  // anything new, so every receipt becomes checkable by anyone, and "Verify publicly" works without a script.
+  // SIGNET_ANCHOR_EVERY_MS=0 turns it off.
+  const { anchorPending } = await import("../core/anchor.js");
+  const anchorEvery = Number(process.env.SIGNET_ANCHOR_EVERY_MS ?? 20_000);
+  let anchoring = false;
+  const anchorTimer =
+    anchorEvery > 0
+      ? setInterval(async () => {
+          if (anchoring) return;
+          anchoring = true;
+          try {
+            const a = await anchorPending(shop.ledger, shop.anchorSink, shop.badge);
+            if (a) console.log(`[signet] ${shop.name} anchored its log, entries ${a.anchor.from} to ${a.anchor.to - 1}: ${a.receipt.txHash}`);
+          } catch (e) {
+            console.warn(`[signet] ${shop.name} could not anchor its log yet (will retry): ${(e as Error).message}`);
+          } finally {
+            anchoring = false;
+          }
+        }, anchorEvery)
+      : undefined;
+  anchorTimer?.unref();
   // A lookalike FreshMart on this machine only (never public): the agent must refuse it.
   const { lookalikeMerchant } = await import("../live.js");
   const clone = lookalikeMerchant(CATALOG);
@@ -297,5 +319,5 @@ export async function liveApp(port = 4040): Promise<SignetApp> {
     { signIn: shopSignIn?.(() => shop.accounts, () => shop.verifier) },
   );
   const merchant = { console: shopConsole, url: await shopConsole.start(merchantPort(port)) };
-  return { console: page, backend, url, merchant, live: { kit, shop, merchantUrl }, close: () => (page.close(), shopConsole.close(), server.close(), cloneServer.close()) };
+  return { console: page, backend, url, merchant, live: { kit, shop, merchantUrl }, close: () => (clearInterval(anchorTimer), page.close(), shopConsole.close(), server.close(), cloneServer.close()) };
 }
