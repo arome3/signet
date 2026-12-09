@@ -33,3 +33,4 @@ export const sign = nodeOnly("crypto.sign");
 export const createPublicKey = nodeOnly("crypto.createPublicKey");
 export const createPrivateKey = nodeOnly("crypto.createPrivateKey");
 export const generateKeyPairSync = nodeOnly("crypto.generateKeyPairSync");
+export const createHmac = nodeOnly("crypto.createHmac");
