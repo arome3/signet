@@ -89,7 +89,7 @@ export function progressOf(
         // The intent line above the steps says what the rules mean for this purchase; the step just records the check.
         if (d.decision === "allow") steps.push({ text: "Checked your rules: within them", state: "done", chip: "Signed mandate" });
         else if (d.decision === "consent") steps.push({ text: "Checked your rules: this one needs you", state: "done", chip: "Signed mandate" });
-        else steps.push({ text: `Against your rules: ${reasons(d)}`, state: "bad", chip: "Signed mandate" });
+        else steps.push({ text: `Against your rules: ${reasons(d)}`, state: "bad", chip: Array.isArray(d.reasons) && d.reasons.includes("credential_revoked") ? "Stop, recorded on Concordium" : "Signed mandate" });
         break;
       case "consent_result":
         steps.push(

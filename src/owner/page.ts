@@ -597,7 +597,8 @@ function purse() {
   if (W.unreadable) return '<section class="purse"><h4>' + A + "'s wallet</h4>" + '<p class="pnote">Its balance could not be read from Concordium just now.</p></section>';
   const bal = B(W.balance), left = B(L.daily) - netToday(), per = B(L.perPayment);
   const low = bal < per, can = bal < left ? bal : left > 0n ? left : 0n;
-  const note = bal === 0n ? A + " has nothing to pay with. Send " + esc(W.asset) + " to its wallet to keep shopping."
+  const note = S.credentialState === "revoked" ? A + " is stopped: it cannot spend anything until you resume it."
+    : bal === 0n ? A + " has nothing to pay with. Send " + esc(W.asset) + " to its wallet to keep shopping."
     : low ? "Low: " + num(W.balance) + " left, enough for small orders. Anything over " + num(W.balance) + " needs a top-up first (your one-payment limit is " + num(L.perPayment) + ")."
     : A + " can spend up to " + num(can.toString()) + " more today.";
   return '<section class="purse' + (low ? " low" : "") + '"><h4>' + A + "'s wallet</h4>" +
