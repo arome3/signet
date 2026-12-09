@@ -84,9 +84,14 @@ async function askMoss(toolbox: () => Promise<import("../agent/toolbox.js").Shop
     maxTurns: 12,
     maxBudgetUsd: Number(process.env.SIGNET_ASK_BUDGET_USD ?? 1),
   });
-  // The summary is shown as the run's result: plain text, one paragraph.
-  const plain = run.summary.replace(/[*#`_]+/g, "").replace(/\s+/g, " ").trim();
-  return plain.length > 600 ? plain.slice(0, 597) + "…" : plain || "Done.";
+  // The summary is shown as the run's result: plain text, its line breaks kept so a list stays a list.
+  const plain = run.summary
+    .replace(/[*#`_]+/g, "")
+    .split("\n")
+    .map((l) => l.replace(/[ \t]+/g, " ").trim())
+    .filter(Boolean)
+    .join("\n");
+  return plain.length > 900 ? plain.slice(0, 897) + "…" : plain || "Done.";
 }
 
 export async function mockApp(port = 4040): Promise<SignetApp> {

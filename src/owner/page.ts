@@ -75,6 +75,8 @@ a{color:var(--cobalt);text-decoration:none;font-weight:700}a:hover{text-decorati
 .steps .waitlab{display:block;margin-top:5px;font-size:12.5px;font-weight:500;color:var(--ink3)}
 .now .res{margin-top:20px;font-weight:600;font-size:17px}.now.bad .res{color:var(--red)}
 .now.end:not(.bad) .res{padding-right:110px}
+.resl{margin:10px 0 0;padding:0 110px 0 0;list-style:none;display:grid;gap:6px;font-size:15px;color:var(--ink2)}.resl li{position:relative;padding-left:16px}.resl li::before{content:"";position:absolute;left:2px;top:.62em;width:5px;height:5px;border-radius:50%;background:var(--ink3)}
+@media (max-width:640px){.resl{padding-right:0}}
 .card.now{position:relative}
 .nowstamp{position:absolute;right:26px;bottom:78px;width:96px;height:96px;color:var(--cobalt);transform:rotate(-12deg);opacity:.92;pointer-events:none}
 .nowstamp.press{animation:press .7s cubic-bezier(.2,1.3,.4,1) both}
@@ -501,7 +503,7 @@ function renderNow() {
   const sealed = end && !bad && P.orderId, verify = sealed && S.trustLinks && S.trustLinks[P.orderId];
   setHTML("now", '<section class="card now' + (end ? " end" : "") + (bad ? " bad" : "") + '" aria-label="What ' + A + ' is doing"><div class="nowhead"><span class="tag">' + tag + '</span><span class="secs n">' + (end ? "took " : "") + secs + ' s</span></div>' +
     '<h2>' + esc(P.task) + '</h2>' + intentLine(P) + (P.said && !end ? '<p class="said"><b>' + A + '</b>' + esc(P.said) + '</p>' : "") + '<ol class="steps">' + (steps || (!end ? '<li class="now"><b aria-hidden="true"></b><span>Reading the signed merchant directory and your rules</span></li>' : "")) + '</ol>' +
-    (end ? '<p class="res">' + esc(P.result || "") + '</p>' + fixLine(P) + '<div class="go">' + fixButtons(P) + (sealed ? '<button class="btn ink" data-see="' + esc(P.orderId) + '">See the receipt</button>' : "") + (verify ? '<a class="btn" href="' + esc(verify) + '" target="_blank" rel="noopener">Verify publicly</a>' : "") + '<button class="btn" data-close="' + esc(P.since) + '">Close</button></div>' +
+    (end ? resHTML(P.result) + fixLine(P) + '<div class="go">' + fixButtons(P) + (sealed ? '<button class="btn ink" data-see="' + esc(P.orderId) + '">See the receipt</button>' : "") + (verify ? '<a class="btn" href="' + esc(verify) + '" target="_blank" rel="noopener">Verify publicly</a>' : "") + '<button class="btn" data-close="' + esc(P.since) + '">Close</button></div>' +
       (sealed ? nowStamp(justEnded) : "") : P.taskId === "ask" ? '<div class="go"><button class="btn" data-cancelask="1">Cancel this request</button></div>' : "") + '</section>');
   // The wait line keeps its place across re-renders: start it as far along as the step already is.
   document.querySelectorAll("#now [data-wait]").forEach((el) => { el.style.animationDuration = el.dataset.dur + "s"; el.style.animationDelay = -((Date.now() - nowAt[el.dataset.wait]) / 1000) + "s"; });
@@ -925,6 +927,12 @@ $("signinBtn").onclick = async () => {
   $("signinBtn").disabled = false;
 };
 $("signoutBtn").onclick = async () => { await fetch("/api/signout", { method: "POST" }).catch(() => {}); locked(); };
+/** A run's result: the first line as the headline; a model's "- item" lines below it as a quiet list. */
+function resHTML(t) {
+  const lines = String(t || "").split("\\n"), head = [], items = [];
+  for (const l of lines) { const m = /^[-•]\\s*(.+)$/.exec(l); if (m) items.push(m[1]); else if (items.length) items[items.length - 1] += " " + l; else head.push(l); }
+  return '<p class="res">' + esc(head.join(" ")) + '</p>' + (items.length ? '<ul class="resl">' + items.map((x) => '<li>' + esc(x) + '</li>').join("") + '</ul>' : "");
+}
 /** The Ask panel's tasks, grouped by what Signet will do, each with its expected outcome, shop and list price. */
 const GROUPS = { "Everyday": "g-pay", "Needs you": "g-ask", "Should be refused": "g-refuse", "After delivery": "", "Other agents": "" };
 function taskList() {
