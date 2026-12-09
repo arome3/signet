@@ -339,7 +339,7 @@ const TAG = { per_payment_limit_exceeded: "over your one-payment limit", daily_l
 
 function hero() {
   const L = S.limits, c = S.credentialState, A = AGENT(), first = S.approvals[0], K = S.agentKey;
-  if (c === "revoked") return [A + " is stopped.", "Every shop reads this on Concordium and refuses " + A + ", wherever it shops. Resume when you are ready."];
+  if (c === "revoked") return [A + " is stopped.", "Every shop reads this on Concordium and refuses " + A + ", wherever it shops. Ask " + A + " to buy something to see it refused, then resume when you are ready."];
   if (c === "expired") return [A + "'s rules have expired.", "Shops refuse " + A + " until you sign new rules."];
   if (c === "unverifiable") return [A + "'s Stop switch can't be checked.", "Shops refuse " + A + " while its status can't be read on Concordium, so nothing is paid. This usually clears in a minute."];
   if (first) {
@@ -707,7 +707,7 @@ function render() {
   setHTML("orders", journal());
   setHTML("rules", rules());
   $("cmd").hidden = !S.tasks.length;
-  setHTML("tasks", S.tasks.map((x) => '<button data-task="' + esc(x.id) + '"' + (x.running ? ' class="on"' : "") + (S.busy || stopped ? " disabled" : "") + ' title="' + esc(x.detail || "") + '">' + esc(x.label) + '</button>').join(""));
+  setHTML("tasks", S.tasks.map((x) => '<button data-task="' + esc(x.id) + '"' + (x.running ? ' class="on"' : "") + (S.busy ? " disabled" : "") + ' title="' + esc(x.detail || "") + '">' + esc(x.label) + '</button>').join(""));
   const last = S.activity[0];
   $("feed").textContent = S.busy ? S.agentName + " is working on it…" : last && Date.now() - Date.parse(last.at) < 5 * 60e3 ? last.text : "";
   setHTML("foot", "Read from " + A + "'s own log: " + S.ledger.entries + (S.ledger.entries === 1 ? " entry" : " entries") + ", head <span class=\\"mono\\">" + short(S.ledger.head || "") + "</span>. " + esc(S.network) + ". No personal data is shown or stored here.");

@@ -52,6 +52,8 @@ export const REASON_WORDS: Record<string, string> = {
   endpoint_not_listed: "its web address is not the one in the signed merchant directory",
   endpoint_not_on_domain: "its web address is not on its verified domain",
   log_unavailable: "its receipt log could not be read",
+  mandate_owner_not_badge_owner: "your rules were signed by an account that does not own the badge",
+  mandate_not_published: "your rules were not published on Concordium",
 };
 
 /** Category reasons read best with the category first: "tobacco, which you blocked". */
