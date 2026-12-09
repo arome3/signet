@@ -456,7 +456,8 @@ function renderPreview(id, label, P) {
 }
 /** What the agent is about to do, said as soon as it knows the price: so an ask is never a surprise. */
 function intentLine(P) {
-  const I = P.intent, A = AGENT();
+  // The external (Ethereum-key) agent pays under its own signed mandate, not as Moss.
+  const I = P.intent, A = P.taskId === "external" ? "your external agent" : AGENT();
   if (!I) return "";
   const where = esc(I.amount) + (I.shop ? " at " + esc(I.shop) : "") + ".";
   const after = I.todayAfter ? " Today after this: " + esc(I.todayAfter) + " of " + num(S.limits.daily) + "." : "";
